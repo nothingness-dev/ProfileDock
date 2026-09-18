@@ -245,13 +245,59 @@ TOOL_SPECS: list[dict[str, Any]] = [
 
 _TOOL_NAMES = frozenset(spec["name"] for spec in TOOL_SPECS)
 
+# Protocol versions this server can honor. A client proposing one of these
+# gets it echoed back; anything else (including future versions) downgrades
+# to the server's latest supported version per the MCP negotiation rules.
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
+SERVER_PROTOCOL_VERSION = max(SUPPORTED_PROTOCOL_VERSIONS)
+
+# Text mirrors of successful tool results are capped; the full payload always
+# lives in structuredContent. Prevents doubling large results on the wire.
+_TEXT_MIRROR_LIMIT = 200_000
+
+# Per-tool MCP annotations. These are hints for client auto-approval UX, not
+# security boundaries: every tool still runs with the data root's authority.
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "profile_list",
+        "profile_read_state",
+        "profile_get_snapshot",
+        "profile_tabs",
+        "profile_coherence",
+        "profile_config_get",
+    }
+)
+_DESTRUCTIVE_TOOLS = frozenset(
+    {
+        "profile_cookies_delete",
+        "profile_close",
+        "profile_config_set",
+    }
+)
+
+
+def _annotations_for(name: str) -> dict[str, bool]:
+    return {
+        "readOnlyHint": name in _READ_ONLY_TOOLS and name not in _DESTRUCTIVE_TOOLS,
+        "destructiveHint": name in _DESTRUCTIVE_TOOLS,
+    }
+
+
+def negotiate_protocol_version(client_version: Any) -> str:
+    if isinstance(client_version, str) and client_version in SUPPORTED_PROTOCOL_VERSIONS:
+        return client_version
+    return SERVER_PROTOCOL_VERSION
+
 
 class ToolDispatcher(Protocol):
     def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
 def list_tools() -> list[dict[str, Any]]:
-    return deepcopy(TOOL_SPECS)
+    tools = deepcopy(TOOL_SPECS)
+    for spec in tools:
+        spec["annotations"] = _annotations_for(spec["name"])
+    return tools
 
 
 def render_snapshot(ax_tree: dict[str, Any]) -> str:
@@ -306,6 +352,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
     if request.get("jsonrpc") != "2.0" or not isinstance(method, str):
         return {**envelope, "error": {"code": -32600, "message": "invalid request"}}
     if "id" not in request:
+        # Notifications never produce responses, regardless of method or params.
         return None
     params = request.get("params", {})
     if not isinstance(params, dict):
@@ -314,7 +361,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         return {
             **envelope,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiate_protocol_version(params.get("protocolVersion")),
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "profiledock", "version": __version__},
             },
@@ -333,24 +380,37 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
             return {**envelope, "error": {"code": -32602, "message": str(exc)}}
         try:
             result = dispatcher.call_tool(name, arguments)
-            content = json.dumps(result, allow_nan=False)
-            blocks = [{"type": "text", "text": content}]
-            if name in {"profile_screenshot", "profile_pdf"}:
-                metadata = {key: value for key, value in result.items() if key != "content"}
-                blocks = [{"type": "text", "text": json.dumps(metadata, allow_nan=False)}]
+            blocks: list[dict[str, Any]]
+            structured: dict[str, Any] | None
+            if isinstance(result, dict) and isinstance(result.get("content"), list):
+                structured = {key: value for key, value in result.items() if key != "content"}
+                blocks = [{"type": "text", "text": json.dumps(structured, allow_nan=False)}]
                 blocks.extend(result["content"])
+            else:
+                structured = result
+                payload_text = json.dumps(result, allow_nan=False)
+                # structuredContent already carries the full payload; the text
+                # mirror is a fallback for text-only clients, so cap it to
+                # avoid doubling large results (big cookie jars, long pages).
+                if len(payload_text) > _TEXT_MIRROR_LIMIT:
+                    payload_text = (
+                        payload_text[:_TEXT_MIRROR_LIMIT]
+                        + "... [truncated; full result in structuredContent]"
+                    )
+                blocks = [{"type": "text", "text": payload_text}]
             failed = False
         except Exception as exc:
             content = redact_proxy(str(exc)) or "tool execution failed"
             blocks = [{"type": "text", "text": content}]
+            structured = None
             failed = True
-        return {
-            **envelope,
-            "result": {
-                "content": blocks,
-                "isError": failed,
-            },
+        result_body: dict[str, Any] = {
+            "content": blocks,
+            "isError": failed,
         }
+        if structured is not None:
+            result_body["structuredContent"] = structured
+        return {**envelope, "result": result_body}
     return {**envelope, "error": {"code": -32601, "message": "unknown method"}}
 
 

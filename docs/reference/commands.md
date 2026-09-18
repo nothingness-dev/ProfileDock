@@ -177,14 +177,25 @@ profiledock mcp serve
 ```
 
 Serves ProfileDock's persistent browser sessions to AI agents over stdio using
-MCP protocol version `2024-11-05`. Configure the client's executable as
+the MCP protocol. Supported protocol versions are `2024-11-05`, `2025-03-26`,
+and `2025-06-18`: `initialize` echoes a client-proposed supported version and
+downgrades unknown or future versions to `2025-06-18` per the MCP negotiation
+rules. Configure the client's executable as
 `profiledock` and its arguments as `["--data-root", "/absolute/data/root", "mcp", "serve"]`.
 The transport uses newline-delimited JSON-RPC 2.0; Content-Length framing is
 not supported. It handles `initialize`, `ping`, `tools/list`, and `tools/call`.
-Notifications produce no response. Tool results use MCP text content blocks;
-execution failures set `isError: true`. Invalid parameters return `-32602`,
-malformed JSON returns `-32700`, and the loop continues. Input lines are limited
-to 65,536 characters. No MCP SDK dependency is required.
+Notifications (including `notifications/cancelled`) produce no response. Tool
+results carry both a `structuredContent` object and MCP text content blocks
+(capture tools additionally embed a native image or resource block); execution
+failures set `isError: true` and omit `structuredContent`. Every tool declares
+MCP annotations (`readOnlyHint`, `destructiveHint`) for client auto-approval
+UX; they are hints, not security boundaries. Invalid parameters return
+`-32602`, malformed JSON returns `-32700`, and the loop continues. Input lines
+are limited to 65,536 characters. No MCP SDK dependency is required.
+
+`profile_cookies_get` redacts cookie values by default. Supplying
+`redact_values: false` returns values only in a text content block and excludes
+them from `structuredContent`; clients must treat that block as credential material.
 
 Tools: `profile_list`, `profile_launch`, `profile_read_state`,
 `profile_get_snapshot` (deterministic `@eN` accessibility refs, pre-order

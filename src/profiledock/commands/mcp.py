@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import typer
@@ -166,7 +167,24 @@ class MCPToolDispatcher:
             )
             if args.get("redact_values", True):
                 cookies = [{**c, "value": ""} for c in cookies]
-            return {"profile_id": profile.id, "cookies": cookies}
+                return {"profile_id": profile.id, "cookies": cookies}
+            # Unredacted values are credential material: hand them to the
+            # client once, in the text block only, and never mirror them into
+            # structuredContent (which agents may persist or re-serialize).
+            return {
+                "profile_id": profile.id,
+                "cookies": [],
+                "values_in_text_only": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"profile_id": profile.id, "cookies": cookies},
+                            allow_nan=False,
+                        ),
+                    }
+                ],
+            }
         if name == "profile_cookies_set":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
