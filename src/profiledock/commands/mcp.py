@@ -347,11 +347,69 @@ def _default_launch_config_dict() -> dict[str, Any]:
     return LaunchConfig().to_dict()
 
 
-def mcp_serve_command() -> None:
-    """Serve the MCP tool contract over stdio (one JSON-RPC line per message)."""
-    from ..mcp_server import serve_stdio
+def mcp_serve_command(
+    http: bool = typer.Option(
+        False,
+        "--http",
+        help="Serve over Streamable HTTP on /mcp instead of stdio.",
+    ),
+    host: str | None = typer.Option(
+        None,
+        "--host",
+        help="Bind address (default 127.0.0.1; non-loopback needs --allow-remote).",
+    ),
+    port: int = typer.Option(
+        8765,
+        "--port",
+        min=0,
+        max=65535,
+        help="TCP port for the HTTP transport.",
+    ),
+    token: str | None = typer.Option(
+        None,
+        "--token",
+        help="Bearer token clients must present. Generated and printed when omitted.",
+    ),
+    allow_remote: bool = typer.Option(
+        False,
+        "--allow-remote",
+        help="Permit binding to a non-loopback host.",
+    ),
+) -> None:
+    """Serve the MCP tool contract over stdio or Streamable HTTP."""
+    if not http:
+        from ..mcp_server import serve_stdio
 
-    serve_stdio(MCPToolDispatcher())
+        serve_stdio(MCPToolDispatcher())
+        return
+    import secrets
+    import time
+
+    from ..cli_support import fail_exception
+    from ..mcp_http import MCPSecurityError, serve_http
+
+    generated = token is None
+    resolved_token = token if token is not None else secrets.token_urlsafe(32)
+    try:
+        server = serve_http(MCPToolDispatcher(), host, port, resolved_token, allow_remote=allow_remote)
+    except (MCPSecurityError, OSError, ValueError) as exc:
+        fail_exception(exc)
+        return
+    if generated:
+        typer.echo(
+            "Generated bearer token (pass it to clients as 'Authorization: Bearer <token>'; "
+            "it will not be shown again):",
+            err=True,
+        )
+        typer.echo(resolved_token, err=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 mcp_app = typer.Typer(help="Model Context Protocol server for AI agents.")

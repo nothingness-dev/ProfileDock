@@ -525,7 +525,23 @@
       "commands": {
         "serve": {
           "arguments": [],
-          "options": {}
+          "options": {
+            "http": [
+              "--http"
+            ],
+            "host": [
+              "--host"
+            ],
+            "port": [
+              "--port"
+            ],
+            "token": [
+              "--token"
+            ],
+            "allow_remote": [
+              "--allow-remote"
+            ]
+          }
         }
       }
     },

@@ -173,25 +173,49 @@ Clears the complete launch preset and restores inherited/default launch behavior
 ## `mcp`
 
 ```text
-profiledock mcp serve
+profiledock mcp serve [--http] [--host HOST] [--port PORT] [--token TOKEN] [--allow-remote]
 ```
 
-Serves ProfileDock's persistent browser sessions to AI agents over stdio using
-the MCP protocol. Supported protocol versions are `2024-11-05`, `2025-03-26`,
-and `2025-06-18`: `initialize` echoes a client-proposed supported version and
-downgrades unknown or future versions to `2025-06-18` per the MCP negotiation
-rules. Configure the client's executable as
+Serves ProfileDock's persistent browser sessions to AI agents over stdio (the
+default) or Streamable HTTP (`--http`) using the MCP protocol. Supported
+protocol versions are `2024-11-05`, `2025-03-26`, and `2025-06-18`:
+`initialize` echoes a client-proposed supported version and downgrades unknown
+or future versions to `2025-06-18` per the MCP negotiation rules. Configure a
+stdio client's executable as
 `profiledock` and its arguments as `["--data-root", "/absolute/data/root", "mcp", "serve"]`.
-The transport uses newline-delimited JSON-RPC 2.0; Content-Length framing is
-not supported. It handles `initialize`, `ping`, `tools/list`, and `tools/call`.
-Notifications (including `notifications/cancelled`) produce no response. Tool
-results carry both a `structuredContent` object and MCP text content blocks
-(capture tools additionally embed a native image or resource block); execution
-failures set `isError: true` and omit `structuredContent`. Every tool declares
-MCP annotations (`readOnlyHint`, `destructiveHint`) for client auto-approval
-UX; they are hints, not security boundaries. Invalid parameters return
-`-32602`, malformed JSON returns `-32700`, and the loop continues. Input lines
-are limited to 65,536 characters. No MCP SDK dependency is required.
+The stdio transport uses newline-delimited JSON-RPC 2.0; Content-Length
+framing is not supported. It handles `initialize`, `ping`, `tools/list`, and
+`tools/call`. Notifications (including `notifications/cancelled`) produce no
+response. Tool results carry both a `structuredContent` object and MCP text
+content blocks (capture tools additionally embed a native image or resource
+block); execution failures set `isError: true` and omit `structuredContent`.
+Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`) for
+client auto-approval UX; they are hints, not security boundaries. Invalid
+parameters return `-32602`, malformed JSON returns `-32700`, and the loop
+continues. Input lines are limited to 65,536 characters. No MCP SDK
+dependency is required.
+
+### HTTP transport
+
+With `--http`, the same JSON-RPC surface is served at `/mcp` using the
+request/response subset of the MCP Streamable HTTP transport (no SSE stream;
+GET answers 405). POSTed JSON-RPC yields `200` with a JSON-RPC response,
+`202` for notifications (empty body), `400` with a JSON-RPC error envelope
+for parse/parameter errors, and `401`/`406`/`413`/`415` for transport-level
+rejections. Bodies are capped at 10 MiB.
+
+- A bearer token is required on every request (`Authorization: Bearer <token>`).
+  Supply it with `--token`; when omitted, a cryptographically random token is
+  generated and printed once at startup. It is mandatory even on loopback.
+- The server binds `127.0.0.1` by default. Any non-loopback `--host` requires
+  `--allow-remote`, and browser `Origin` headers are then refused unless an
+  origin allowlist is configured; local agents that send no `Origin` header
+  are unaffected.
+- stdio behavior is unchanged, and both transports share one dispatcher.
+- HTTP requests retain the server's selected `--data-root`. The transport is
+  plain HTTP: for remote use, protect the connection with a trusted TLS proxy
+  or encrypted tunnel. The CLI does not expose an Origin allowlist option;
+  browser requests carrying an Origin header are rejected.
 
 `profile_cookies_get` redacts cookie values by default. Supplying
 `redact_values: false` returns values only in a text content block and excludes

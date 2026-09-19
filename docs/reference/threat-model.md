@@ -28,6 +28,15 @@ ProfileDock treats these inputs as untrusted:
 
 ProfileDock is designed to resist malformed input, accidental corruption, interrupted operations, path redirection, PID reuse, and unauthenticated controller commands from ordinary local processes that cannot read ProfileDock's private runtime files.
 
+### MCP agent interface
+
+The `mcp serve` interface grants its client full authority over the selected data root: reading and interacting with logged-in pages, evaluating page JavaScript, cookie surgery, closing sessions, and updating presets. This is the intended function, not a defect — connecting a client is the act of granting that authority.
+
+- **stdio transport** (default): the client is a local process launched by the operator. No network is involved; the trust question reduces to "do you trust this agent client", documented in the command reference.
+- **HTTP transport** (`mcp serve --http`): binds `127.0.0.1` by default. Every request requires `Authorization: Bearer <token>`; tokens are compared in constant time. Binding a non-loopback host requires `--allow-remote`, and browser `Origin` headers are refused without an explicit allowlist, which blunts cross-origin requests from malicious web pages against a locally running server. A local attacker process that reads the token (or the operator's shell history) gains the same authority as the client — this is within the "same OS account" boundary above.
+- The token must never be committed to repositories, shared configs, or logs. Rotating it means restarting the server with a new `--token`.
+- Tool annotations (`readOnlyHint`, `destructiveHint`) are client UX hints, not security boundaries: a client that ignores them retains full authority.
+
 ProfileDock does not defend against:
 
 - Malware or another process running as the same OS account with permission to read or modify the data root.
