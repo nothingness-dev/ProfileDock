@@ -18,6 +18,7 @@ ProfileDock is a Python CLI for creating and operating isolated, persistent Chro
 ## Stable interfaces
 
 - [Connecting AI agents](guides/connect-agents.md): MCP stdio and HTTP setup for Claude Code, Claude Desktop, Cursor, and other MCP clients; `mcp doctor`; token and safety notes.
+- [MCP client compatibility](reference/mcp-compatibility.md): verified protocol versions, client matrix, hardened behaviors, and the no-SDK implementation decision.
 - [Planned 1.0 CLI contract](reference/cli-contract.md): commands, options, aliases, exit codes, streams, JSON, resolution, confirmation, and deprecation policy.
 - [Format compatibility](reference/format-compatibility.md): metadata, runtime state, launch configuration, backup, and JSON versions.
 - [JSON output reference](reference/json-output.md): command-specific machine-output payloads and stream behavior.
