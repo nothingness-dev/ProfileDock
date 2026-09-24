@@ -166,7 +166,9 @@ def http_server():
     thread.start()
     server.wait_until_ready(timeout=5.0)
     yield server
-    server.shutdown_background()
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
 
 
 def _raw_socket_request(
@@ -183,10 +185,20 @@ def _raw_socket_request(
                 if not data:
                     break
                 chunks.append(data)
-                # Count complete JSON bodies seen so far; stop when we have
-                # enough. A fragment boundary between responses would split
-                # the '}' marker, so accumulate instead of matching in-chunk.
-                if b"".join(chunks).count(b"}") >= expect_bodies:
+                remaining = b"".join(chunks)
+                complete = 0
+                while b"\r\n\r\n" in remaining:
+                    headers, body = remaining.split(b"\r\n\r\n", 1)
+                    lengths = [
+                        line.split(b":", 1)[1].strip()
+                        for line in headers.split(b"\r\n")
+                        if line.lower().startswith(b"content-length:")
+                    ]
+                    if not lengths or len(body) < int(lengths[0]):
+                        break
+                    complete += 1
+                    remaining = body[int(lengths[0]) :]
+                if complete >= expect_bodies:
                     break
         except TimeoutError:
             pass
@@ -218,14 +230,15 @@ def test_http_garbage_bytes_do_not_crash_server(http_server: MCPHTTPServer) -> N
         assert response.status == 200
 
 
-def test_http_duplicate_authorization_headers(http_server: MCPHTTPServer) -> None:
+@pytest.mark.parametrize("credentials", [(b"wrong", b"conf-tok"), (b"conf-tok", b"wrong")])
+def test_http_duplicate_authorization_headers(http_server: MCPHTTPServer, credentials) -> None:
     response = _post_request(
         http_server,
         [
             b"Content-Type: application/json",
             b"Accept: application/json",
-            b"Authorization: Bearer wrong",
-            b"Authorization: Bearer conf-tok",
+            b"Authorization: Bearer " + credentials[0],
+            b"Authorization: Bearer " + credentials[1],
         ],
         b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
     )

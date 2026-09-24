@@ -37,8 +37,7 @@ new client or protocol version is verified.
 - Malformed JSON → `-32700`; the stdio loop continues; HTTP answers 400.
 - Invalid envelopes (wrong `jsonrpc`, missing/invalid `id`, bad `method`
   type, non-object params, unknown tool/prompt/URI) → `-32600`/`-32601`/`-32602`.
-- Duplicate `Authorization` headers → fail-closed 401 (first header only;
-  never header-smuggling acceptance).
+- Duplicate `Authorization` headers → 401 regardless of their order.
 - `Transfer-Encoding: chunked` → `411 Length Required` (only framed bodies).
 - Body larger than 10 MiB → `413`; stalled bodies close via the 30 s
   handler socket timeout; the server keeps serving afterward.

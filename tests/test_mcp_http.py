@@ -233,21 +233,22 @@ def test_loopback_rejects_origin_bearing_requests(http_server: MCPHTTPServer) ->
 
 
 def test_chunked_transfer_encoding_rejected(http_server: MCPHTTPServer) -> None:
-    request = urllib.request.Request(
-        http_server.url("/mcp"),
-        data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
-        method="POST",
-    )
-    request.add_header("Content-Type", "application/json")
-    request.add_header("Accept", "application/json")
-    request.add_header("Authorization", "Bearer secret-token-123")
-    request.add_header("Transfer-Encoding", "chunked")
+    from http.client import HTTPConnection
+
+    host, port = http_server.server_address[:2]
+    connection = HTTPConnection(host, port, timeout=5)
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-    assert status == 411
+        connection.putrequest("POST", "/mcp")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Accept", "application/json")
+        connection.putheader("Authorization", "Bearer secret-token-123")
+        connection.putheader("Transfer-Encoding", "chunked")
+        connection.endheaders()
+        response = connection.getresponse()
+        assert response.status == 411
+        response.read()
+    finally:
+        connection.close()
 
 
 def test_http_preserves_selected_data_root(tmp_path, monkeypatch):

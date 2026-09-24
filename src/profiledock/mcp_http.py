@@ -121,6 +121,8 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
     def _authorized(self) -> bool:
+        if len(self.headers.get_all("Authorization", [])) != 1:
+            return False
         header = self.headers.get("Authorization", "")
         scheme, _, credential = header.partition(" ")
         if scheme.lower() != "bearer":

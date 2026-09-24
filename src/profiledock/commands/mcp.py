@@ -615,6 +615,8 @@ def mcp_doctor_command(
                 allow_nan=False,
             )
         )
+        if not all_ok:
+            raise typer.Exit(EXIT_USER_ERROR)
         return
     typer.echo("ProfileDock MCP doctor")
     for check in checks:

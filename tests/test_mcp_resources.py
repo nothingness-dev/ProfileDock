@@ -258,3 +258,29 @@ def test_unknown_profile_resource(data_root: Any) -> None:
     # A well-formed URI pointing at a missing profile is a server-side
     # failure, not a client parameter error.
     assert resp["error"]["code"] == -32603
+
+
+def test_resource_listing_uses_supplied_dispatcher():
+    dispatcher = FakeDispatcher({"profiles": [{"id": "selected-profile"}]})
+    response = handle(dispatcher, {"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+    resources = response["result"]["resources"]
+    assert len(resources) == 3
+    assert all("/selected-profile/" in item["uri"] for item in resources)
+    assert dispatcher.calls == [("profile_list", {})]
+
+
+def test_unserializable_resource_returns_rpc_error():
+    class Dispatcher:
+        def read_resource(self, profile_id, kind):
+            return {"value": float("nan")}
+
+    response = handle(
+        Dispatcher(),
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "resources/read",
+            "params": {"uri": "profiledock://profiles/p1/status"},
+        },
+    )
+    assert response["error"]["code"] == -32603

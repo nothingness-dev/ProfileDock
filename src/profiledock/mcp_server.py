@@ -315,15 +315,13 @@ RESOURCE_TEMPLATES: list[dict[str, Any]] = [
 ]
 
 
-def list_resources() -> list[dict[str, Any]]:
+def list_resources(dispatcher: Any = None) -> list[dict[str, Any]]:
     # MCP spec: resources/list returns concrete Resource objects (with uri);
     # parameterized shapes belong in resources/templates/list.
-    try:
+    if dispatcher is None:
         from .commands.mcp import MCPToolDispatcher
 
-        dispatcher: MCPToolDispatcher | None = MCPToolDispatcher()
-    except Exception:
-        dispatcher = None
+        dispatcher = MCPToolDispatcher()
     resources: list[dict[str, Any]] = []
     if dispatcher is None:
         return resources
@@ -512,7 +510,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
     if method == "tools/list":
         return {**envelope, "result": {"tools": list_tools()}}
     if method == "resources/list":
-        return {**envelope, "result": {"resources": list_resources()}}
+        return {**envelope, "result": {"resources": list_resources(dispatcher)}}
     if method == "resources/templates/list":
         return {**envelope, "result": {"resourceTemplates": list_resource_templates()}}
     if method == "resources/read":
@@ -523,6 +521,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
             return {**envelope, "error": {"code": -32602, "message": str(exc)}}
         try:
             content = dispatcher.read_resource(profile_id, kind)
+            content_text = json.dumps(content, allow_nan=False)
         except Exception as exc:
             # redact_proxy misses schemeless `user:pass@host` forms, so any
             # message containing an @-credential is dropped wholesale.
@@ -537,7 +536,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
                     {
                         "uri": uri,
                         "mimeType": "application/json",
-                        "text": json.dumps(content, allow_nan=False),
+                        "text": content_text,
                     }
                 ]
             },

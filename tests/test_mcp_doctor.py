@@ -52,3 +52,15 @@ def test_doctor_human_output_mentions_setup(tmp_path: Path, monkeypatch) -> None
     assert result.exit_code == EXIT_SUCCESS
     assert "mcp serve" in result.output
     assert "doctor" in result.output.lower() or "all checks passed" in result.output.lower()
+
+
+def test_json_doctor_failure_exits_nonzero(tmp_path, monkeypatch):
+    from profiledock.commands import mcp
+
+    _isolated_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        mcp, "_doctor_checks", lambda: [{"id": "http_transport", "status": "failed", "detail": "unavailable"}]
+    )
+    result = runner.invoke(app, ["mcp", "doctor", "--json"])
+    assert result.exit_code == 1
+    assert json.loads(result.output)["data"]["ok"] is False
