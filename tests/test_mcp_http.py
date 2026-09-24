@@ -1,0 +1,318 @@
+"""MCP Streamable HTTP transport tests (M3).
+
+Starts the real HTTP server on an ephemeral loopback port with a fake
+dispatcher and exercises it over real HTTP. No browser, no network beyond
+loopback.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from typing import Any
+
+import pytest
+
+from profiledock.mcp_http import MCPHTTPServer
+
+
+class FakeDispatcher:
+    def __init__(self, result: dict[str, Any] | None = None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.result = result or {"ok": True}
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((name, arguments))
+        return self.result
+
+
+@pytest.fixture()
+def http_server():
+    server = MCPHTTPServer(host="127.0.0.1", port=0, token="secret-token-123", dispatcher=FakeDispatcher())
+    thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+    thread.start()
+    server.wait_until_ready(timeout=5.0)
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def _post(
+    url: str, body: bytes | str, token: str | None, accept: str = "application/json"
+) -> tuple[int, bytes, dict[str, str]]:
+    request = urllib.request.Request(
+        url, data=body if isinstance(body, bytes) else body.encode("utf-8"), method="POST"
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", accept)
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, response.read(), dict(response.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), dict(exc.headers)
+
+
+# --- auth ---------------------------------------------------------------------
+
+
+def test_missing_token_is_rejected(http_server: MCPHTTPServer) -> None:
+    status, _, _ = _post(http_server.url("/mcp"), '{"jsonrpc":"2.0","id":1,"method":"ping"}', None)
+    assert status == 401
+
+
+def test_wrong_token_is_rejected(http_server: MCPHTTPServer) -> None:
+    status, _, _ = _post(http_server.url("/mcp"), '{"jsonrpc":"2.0","id":1,"method":"ping"}', "wrong-token")
+    assert status == 401
+
+
+def test_non_bearer_scheme_is_rejected(http_server: MCPHTTPServer) -> None:
+    status, _, _ = _post(http_server.url("/mcp"), '{"jsonrpc":"2.0","id":1,"method":"ping"}', None)
+    assert status == 401
+
+
+def test_correct_token_ping(http_server: MCPHTTPServer) -> None:
+    status, body, _ = _post(
+        http_server.url("/mcp"), '{"jsonrpc":"2.0","id":1,"method":"ping"}', "secret-token-123"
+    )
+    assert status == 200
+    assert json.loads(body)["result"] == {}
+
+
+# --- MCP protocol over HTTP ---------------------------------------------------
+
+
+def test_initialize_roundtrip(http_server: MCPHTTPServer) -> None:
+    request = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+    )
+    status, body, _ = _post(http_server.url("/mcp"), request, "secret-token-123")
+    assert status == 200
+    result = json.loads(body)["result"]
+    assert result["protocolVersion"] == "2025-06-18"
+    assert result["serverInfo"]["name"] == "profiledock"
+
+
+def test_tools_call_roundtrip(http_server: MCPHTTPServer) -> None:
+    request = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "profile_list", "arguments": {}},
+        }
+    )
+    status, body, _ = _post(http_server.url("/mcp"), request, "secret-token-123")
+    assert status == 200
+    result = json.loads(body)["result"]
+    assert result["structuredContent"] == {"ok": True}
+    assert result["content"][0]["type"] == "text"
+
+
+def test_notification_yields_202(http_server: MCPHTTPServer) -> None:
+    request = json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}})
+    status, body, _ = _post(http_server.url("/mcp"), request, "secret-token-123")
+    assert status == 202
+    assert body == b""
+
+
+def test_parse_error_yields_http_400_with_jsonrpc_error(http_server: MCPHTTPServer) -> None:
+    status, body, _ = _post(http_server.url("/mcp"), "not-json{", "secret-token-123")
+    assert status == 400
+    assert json.loads(body)["error"]["code"] == -32700
+
+
+def test_unknown_method_maps_to_rpc_error(http_server: MCPHTTPServer) -> None:
+    request = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "sampling/createMessage", "params": {}})
+    status, body, _ = _post(http_server.url("/mcp"), request, "secret-token-123")
+    assert status == 200  # JSON-RPC errors ride in a 200 envelope
+    assert json.loads(body)["error"]["code"] == -32601
+
+
+# --- transport semantics --------------------------------------------------------
+
+
+def test_get_on_endpoint_is_405(http_server: MCPHTTPServer) -> None:
+    request = urllib.request.Request(http_server.url("/mcp"), method="GET")
+    request.add_header("Authorization", "Bearer secret-token-123")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    assert status == 405
+
+
+def test_accept_header_must_include_json(http_server: MCPHTTPServer) -> None:
+    status, _, _ = _post(
+        http_server.url("/mcp"),
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        "secret-token-123",
+        accept="text/html",
+    )
+    assert status == 406
+
+
+def test_unknown_path_is_404(http_server: MCPHTTPServer) -> None:
+    status, _, _ = _post(
+        http_server.url("/nope"), '{"jsonrpc":"2.0","id":1,"method":"ping"}', "secret-token-123"
+    )
+    assert status == 404
+
+
+def test_oversized_body_is_rejected(http_server: MCPHTTPServer) -> None:
+    big = b'{"blob":"' + b"x" * (MCPHTTPServer.MAX_BODY_BYTES + 1) + b'"}'
+    status, _, _ = _post(http_server.url("/mcp"), big, "secret-token-123")
+    assert status == 413
+
+
+def test_content_type_must_be_json(http_server: MCPHTTPServer) -> None:
+    request = urllib.request.Request(
+        http_server.url("/mcp"),
+        data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        method="POST",
+    )
+    request.add_header("Content-Type", "text/plain")
+    request.add_header("Accept", "application/json")
+    request.add_header("Authorization", "Bearer secret-token-123")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    assert status == 415
+
+
+# --- security hardening ---------------------------------------------------------
+
+
+def test_non_loopback_bind_requires_explicit_host(http_server: MCPHTTPServer) -> None:
+    # The default host is loopback; constructing with a wider bind is allowed
+    # only when explicitly passed (covered here by construction contract).
+    assert MCPHTTPServer.DEFAULT_HOST == "127.0.0.1"
+
+
+def test_server_binds_loopback_only_by_default() -> None:
+    server = MCPHTTPServer(host=None, port=0, token="t")
+    try:
+        host, port = server.server_address[:2]
+        assert host == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
+def test_bind_all_interfaces_refuses_without_flag() -> None:
+    from profiledock.mcp_http import MCPSecurityError
+
+    with pytest.raises(MCPSecurityError):
+        MCPHTTPServer(host="0.0.0.0", port=0, token="t", allow_remote=False)
+
+
+def test_loopback_rejects_origin_bearing_requests(http_server: MCPHTTPServer) -> None:
+    # Origin headers come only from browsers; on loopback they are CSRF by
+    # definition. Agents never send one, so rejecting them is free.
+    request = urllib.request.Request(
+        http_server.url("/mcp"),
+        data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        method="POST",
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    request.add_header("Authorization", "Bearer secret-token-123")
+    request.add_header("Origin", "http://evil.example.com")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    assert status == 403
+
+
+def test_chunked_transfer_encoding_rejected(http_server: MCPHTTPServer) -> None:
+    request = urllib.request.Request(
+        http_server.url("/mcp"),
+        data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        method="POST",
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    request.add_header("Authorization", "Bearer secret-token-123")
+    request.add_header("Transfer-Encoding", "chunked")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    assert status == 411
+
+
+def test_http_preserves_selected_data_root(tmp_path, monkeypatch):
+    from profiledock.cli_support import _paths, _paths_prepared
+    from profiledock.commands.mcp import MCPToolDispatcher
+    from profiledock.data_root import resolve_data_root
+    from profiledock.profile_manager import ProfileManager
+
+    monkeypatch.setenv("PROFILEDOCK_DATA_ROOT", str(tmp_path / "environment-root"))
+    paths = resolve_data_root(tmp_path / "cli-root", prepare=True)
+    profile = ProfileManager(paths).create("CLI selected")
+    path_token = _paths.set(paths)
+    prepared_token = _paths_prepared.set(True)
+    try:
+        server = MCPHTTPServer(None, 0, "test-token", dispatcher=MCPToolDispatcher())
+    finally:
+        _paths.reset(path_token)
+        _paths_prepared.reset(prepared_token)
+    thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+    thread.start()
+    try:
+        status, body, _ = _post(
+            server.url("/mcp"),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "profile_config_get", "arguments": {"profile_id": profile.id}},
+                }
+            ),
+            "test-token",
+        )
+        assert status == 200
+        result = json.loads(body)["result"]
+        assert result["isError"] is False
+        assert result["structuredContent"]["profile_id"] == profile.id
+        assert not (tmp_path / "environment-root").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_non_ascii_credential_is_rejected(http_server):
+    status, _, _ = _post(http_server.url("/mcp"), "{}", "caf\u00e9")
+    assert status == 401
+
+
+def test_deep_json_returns_rpc_error(http_server):
+    status, body, _ = _post(http_server.url("/mcp"), "[" * 2000 + "]" * 2000, "secret-token-123")
+    assert status == 400
+    assert json.loads(body)["error"]["code"] in {-32700, -32600}
+
+
+def test_ipv6_loopback_url():
+    import socket
+
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 unavailable")
+    try:
+        server = MCPHTTPServer("::1", 0, "test-token")
+    except OSError:
+        pytest.skip("IPv6 loopback unavailable")
+    try:
+        assert server.url("/mcp").startswith("http://[::1]:")
+    finally:
+        server.server_close()

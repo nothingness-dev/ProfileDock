@@ -173,18 +173,53 @@ Clears the complete launch preset and restores inherited/default launch behavior
 ## `mcp`
 
 ```text
-profiledock mcp serve
+profiledock mcp serve [--http] [--host HOST] [--port PORT] [--token TOKEN] [--allow-remote]
 ```
 
-Serves ProfileDock's persistent browser sessions to AI agents over stdio using
-MCP protocol version `2024-11-05`. Configure the client's executable as
+Serves ProfileDock's persistent browser sessions to AI agents over stdio (the
+default) or Streamable HTTP (`--http`) using the MCP protocol. Supported
+protocol versions are `2024-11-05`, `2025-03-26`, and `2025-06-18`:
+`initialize` echoes a client-proposed supported version and downgrades unknown
+or future versions to `2025-06-18` per the MCP negotiation rules. Configure a
+stdio client's executable as
 `profiledock` and its arguments as `["--data-root", "/absolute/data/root", "mcp", "serve"]`.
-The transport uses newline-delimited JSON-RPC 2.0; Content-Length framing is
-not supported. It handles `initialize`, `ping`, `tools/list`, and `tools/call`.
-Notifications produce no response. Tool results use MCP text content blocks;
-execution failures set `isError: true`. Invalid parameters return `-32602`,
-malformed JSON returns `-32700`, and the loop continues. Input lines are limited
-to 65,536 characters. No MCP SDK dependency is required.
+The stdio transport uses newline-delimited JSON-RPC 2.0; Content-Length
+framing is not supported. It handles `initialize`, `ping`, `tools/list`, and
+`tools/call`. Notifications (including `notifications/cancelled`) produce no
+response. Tool results carry both a `structuredContent` object and MCP text
+content blocks (capture tools additionally embed a native image or resource
+block); execution failures set `isError: true` and omit `structuredContent`.
+Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`) for
+client auto-approval UX; they are hints, not security boundaries. Invalid
+parameters return `-32602`, malformed JSON returns `-32700`, and the loop
+continues. Input lines are limited to 65,536 characters. No MCP SDK
+dependency is required.
+
+### HTTP transport
+
+With `--http`, the same JSON-RPC surface is served at `/mcp` using the
+request/response subset of the MCP Streamable HTTP transport (no SSE stream;
+GET answers 405). POSTed JSON-RPC yields `200` with a JSON-RPC response,
+`202` for notifications (empty body), `400` with a JSON-RPC error envelope
+for parse/parameter errors, and `401`/`406`/`413`/`415` for transport-level
+rejections. Bodies are capped at 10 MiB.
+
+- A bearer token is required on every request (`Authorization: Bearer <token>`).
+  Supply it with `--token`; when omitted, a cryptographically random token is
+  generated and printed once at startup. It is mandatory even on loopback.
+- The server binds `127.0.0.1` by default. Any non-loopback `--host` requires
+  `--allow-remote`, and browser `Origin` headers are then refused unless an
+  origin allowlist is configured; local agents that send no `Origin` header
+  are unaffected.
+- stdio behavior is unchanged, and both transports share one dispatcher.
+- HTTP requests retain the server's selected `--data-root`. The transport is
+  plain HTTP: for remote use, protect the connection with a trusted TLS proxy
+  or encrypted tunnel. The CLI does not expose an Origin allowlist option;
+  browser requests carrying an Origin header are rejected.
+
+`profile_cookies_get` redacts cookie values by default. Supplying
+`redact_values: false` returns values only in a text content block and excludes
+them from `structuredContent`; clients must treat that block as credential material.
 
 Tools: `profile_list`, `profile_launch`, `profile_read_state`,
 `profile_get_snapshot` (deterministic `@eN` accessibility refs, pre-order
@@ -217,6 +252,35 @@ evaluate page JavaScript, and close profiles under the selected data root.
 Use a trusted client. Page JavaScript is not a separate security sandbox.
 Disconnecting the MCP client leaves browser sessions running; use
 `profile_close` or the CLI to close them.
+
+### Resources and prompts
+
+The server advertises `resources` and `prompts` capabilities. Resource
+templates (read with `resources/read`) all return JSON:
+
+- `profiledock://profiles/{profile_id}/status` — identity, effective engine, runtime status.
+- `profiledock://profiles/{profile_id}/cookies-summary` — cookie names and scope, values always redacted; a stopped profile reports an explicit empty state because cookie names are only observable through a live session.
+- `profiledock://profiles/{profile_id}/coherence-report` — the coherence score with per-deduction reasons (no network access for socks5 proxies; see the `coherence` command).
+
+Prompt templates (retrieved with `prompts/get`) provide onboarding
+workflows: `login-and-persist` (launch, operator login, verify cookies
+landed), `verify-coherence` (audit and explain deductions), and
+`fleet-sweep` (summarize the state of every profile). Both `resources/list`
+and `prompts/list` expose the catalogs; unknown URIs, kinds, or prompt names
+return `-32602`.
+
+### `mcp doctor`
+
+```text
+profiledock mcp doctor [--json]
+```
+
+Verifies the MCP setup without launching a browser: protocol negotiation,
+tool/resource/prompt discovery, a real stdio roundtrip (bytes through the
+server framing), and an HTTP-transport ping on an ephemeral loopback port.
+JSON output includes client `setup` snippets for both transports; human
+output prints each check and the same setup lines. Exits non-zero when any
+check fails.
 
 ## `status`
 

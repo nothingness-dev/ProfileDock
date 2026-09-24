@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import io
+import json
+import threading
+import urllib.request
 from typing import Any
 
 import typer
+
+from ..cli_contract import EXIT_USER_ERROR
+from ..cli_support import redact_proxy
 
 
 def _get_manager() -> Any:
@@ -166,7 +173,24 @@ class MCPToolDispatcher:
             )
             if args.get("redact_values", True):
                 cookies = [{**c, "value": ""} for c in cookies]
-            return {"profile_id": profile.id, "cookies": cookies}
+                return {"profile_id": profile.id, "cookies": cookies}
+            # Unredacted values are credential material: hand them to the
+            # client once, in the text block only, and never mirror them into
+            # structuredContent (which agents may persist or re-serialize).
+            return {
+                "profile_id": profile.id,
+                "cookies": [],
+                "values_in_text_only": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"profile_id": profile.id, "cookies": cookies},
+                            allow_nan=False,
+                        ),
+                    }
+                ],
+            }
         if name == "profile_cookies_set":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
@@ -322,6 +346,65 @@ class MCPToolDispatcher:
             return {"profile_id": updated.id, "launch_config": config_dict}
         raise KeyError(name)
 
+    def read_resource(self, profile_id: str, kind: str) -> dict[str, Any]:
+        manager = _get_manager()
+        profile = _resolve(manager, profile_id)
+        if kind == "status":
+            from ..cli import runtime_path
+            from ..cli_support import resolve_engine_strict
+            from ..process_manager import get_status
+
+            return {
+                "id": profile.id,
+                "name": profile.name,
+                "engine": resolve_engine_strict(None, profile),
+                "status": get_status(profile.data_dir, runtime_dir=runtime_path(profile)),
+            }
+        if kind == "cookies-summary":
+            from ..cli import runtime_path
+            from ..cli_support import resolve_engine_strict
+            from ..commands.automation import _apply_cookie_filters
+            from ..process_manager import get_status
+
+            status = get_status(profile.data_dir, runtime_dir=runtime_path(profile))
+            if status != "running":
+                # Cookie names are only observable through a live session; a
+                # stopped profile has no active jar to summarize.
+                return {
+                    "profile_id": profile.id,
+                    "status": status,
+                    "total": 0,
+                    "cookies": [],
+                    "note": "cookie summary requires a running session",
+                }
+            res = _send_ipc(
+                profile.data_dir,
+                "cookies",
+                runtime_dir=runtime_path(profile),
+                auto_start_headless=False,
+                **_identity_kwargs(profile),
+            )
+            cookies = _apply_cookie_filters(res.get("cookies", []), domains=None, session_only=False)
+            return {
+                "profile_id": profile.id,
+                "status": status,
+                "total": len(cookies),
+                "cookies": [
+                    {"name": c.get("name"), "domain": c.get("domain"), "path": c.get("path")} for c in cookies
+                ],
+            }
+        if kind == "coherence-report":
+            from ..coherence import check_coherence
+
+            cfg = getattr(profile, "launch_config", None)
+            report = check_coherence(
+                proxy=cfg.proxy if cfg else None,
+                configured_timezone=cfg.timezone if cfg else None,
+                configured_locale=cfg.locale if cfg else None,
+            )
+            return report.to_dict(profile=profile.id)
+        raise ValueError(f"unknown resource kind '{kind}'")
+
 
 def _default_launch_config_dict() -> dict[str, Any]:
     from ..models import LaunchConfig
@@ -329,12 +412,224 @@ def _default_launch_config_dict() -> dict[str, Any]:
     return LaunchConfig().to_dict()
 
 
-def mcp_serve_command() -> None:
-    """Serve the MCP tool contract over stdio (one JSON-RPC line per message)."""
+def mcp_serve_command(
+    http: bool = typer.Option(
+        False,
+        "--http",
+        help="Serve over Streamable HTTP on /mcp instead of stdio.",
+    ),
+    host: str | None = typer.Option(
+        None,
+        "--host",
+        help="Bind address (default 127.0.0.1; non-loopback needs --allow-remote).",
+    ),
+    port: int = typer.Option(
+        8765,
+        "--port",
+        min=0,
+        max=65535,
+        help="TCP port for the HTTP transport.",
+    ),
+    token: str | None = typer.Option(
+        None,
+        "--token",
+        help="Bearer token clients must present. Generated and printed when omitted.",
+    ),
+    allow_remote: bool = typer.Option(
+        False,
+        "--allow-remote",
+        help="Permit binding to a non-loopback host.",
+    ),
+) -> None:
+    """Serve the MCP tool contract over stdio or Streamable HTTP."""
+    if not http:
+        from ..mcp_server import serve_stdio
+
+        serve_stdio(MCPToolDispatcher())
+        return
+    import secrets
+    import time
+
+    from ..cli_support import fail_exception
+    from ..mcp_http import MCPSecurityError, serve_http
+
+    generated = token is None
+    resolved_token = token if token is not None else secrets.token_urlsafe(32)
+    try:
+        server = serve_http(MCPToolDispatcher(), host, port, resolved_token, allow_remote=allow_remote)
+    except (MCPSecurityError, OSError, ValueError) as exc:
+        fail_exception(exc)
+        return
+    if generated:
+        typer.echo(
+            "Generated bearer token (pass it to clients as 'Authorization: Bearer <token>'; "
+            "it will not be shown again):",
+            err=True,
+        )
+        typer.echo(resolved_token, err=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _doctor_checks() -> list[dict[str, Any]]:
+    from ..mcp_http import MCPHTTPServer
+    from ..mcp_server import (
+        _handle_request,
+        list_prompts,
+        list_resource_templates,
+        list_resources,
+        list_tools,
+    )
+
+    checks: list[dict[str, Any]] = []
+
+    def record(check_id: str, ok: bool, detail: str, **extra: Any) -> None:
+        entry: dict[str, Any] = {"id": check_id, "status": "ok" if ok else "failed", "detail": detail}
+        entry.update(extra)
+        checks.append(entry)
+
+    dispatcher = MCPToolDispatcher()
+
+    # 1. Version negotiation echoes a supported client version.
+    response = _handle_request(
+        dispatcher,
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    )
+    negotiated = (response or {}).get("result", {}).get("protocolVersion")
+    record(
+        "protocol_negotiation",
+        negotiated == "2025-06-18",
+        f"initialize negotiated protocol {negotiated}",
+    )
+
+    # 2. Tool surface discovery.
+    tools = list_tools()
+    record("tools_listed", len(tools) >= 18, f"{len(tools)} tools discovered", count=len(tools))
+
+    # 3. Resource templates discoverable (concrete resources scale with
+    # profile count; the template catalog is the invariant).
+    templates = list_resource_templates()
+    concrete = list_resources()
+    record(
+        "resources_listed",
+        len(templates) >= 3,
+        f"{len(templates)} resource templates, {len(concrete)} concrete resources",
+    )
+
+    # 4. Prompt templates discoverable.
+    prompts = list_prompts()
+    record("prompts_listed", len(prompts) >= 3, f"{len(prompts)} prompt templates")
+
+    # 5. Real stdio roundtrip: feed bytes through serve_stdio and parse responses.
+    stdin = io.StringIO(
+        "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {}}),
+            ]
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
     from ..mcp_server import serve_stdio
 
-    serve_stdio(MCPToolDispatcher())
+    serve_stdio(dispatcher, stdin, stdout)
+    lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    roundtrip_ok = (
+        len(lines) == 2
+        and lines[0].get("result", {}).get("protocolVersion")
+        and len(lines[1].get("result", {}).get("tools", [])) == len(tools)
+    )
+    record("stdio_roundtrip", bool(roundtrip_ok), "initialize + tools/list answered over stdio framing")
+
+    # 6. HTTP transport boots on an ephemeral loopback port and answers ping.
+    import secrets as _secrets
+
+    doctor_token = _secrets.token_urlsafe(16)
+    server: MCPHTTPServer | None = None
+    try:
+        server = MCPHTTPServer(host="127.0.0.1", port=0, token=doctor_token, dispatcher=dispatcher)
+        thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+        thread.start()
+        server.wait_until_ready()
+        host_bound, port_bound = server.server_address[:2]
+        request = urllib.request.Request(
+            f"http://{host_bound!s}:{port_bound}/mcp",
+            data=json.dumps({"jsonrpc": "2.0", "id": 20, "method": "ping"}).encode(),
+            method="POST",
+        )
+        request.add_header("Content-Type", "application/json")
+        request.add_header("Accept", "application/json")
+        request.add_header("Authorization", f"Bearer {doctor_token}")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = json.loads(response.read())
+        ok = response.status == 200 and body.get("result") == {}
+        record("http_transport", ok, f"HTTP transport answered ping on 127.0.0.1:{port_bound}")
+    except Exception as exc:
+        record("http_transport", False, f"HTTP transport failed: {redact_proxy(str(exc))}")
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+    return checks
+
+
+def mcp_doctor_command(
+    json_output: bool = typer.Option(False, "--json", help="Output doctor report in JSON format."),
+) -> None:
+    """Verify the MCP server setup: protocol, tool surface, and both transports."""
+    from ..cli_contract import CLI_JSON_OUTPUT_VERSION
+
+    checks = _doctor_checks()
+    all_ok = all(c["status"] == "ok" for c in checks)
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "output_version": CLI_JSON_OUTPUT_VERSION,
+                    "command": "doctor",
+                    "data": {
+                        "ok": all_ok,
+                        "checks": checks,
+                        "setup": {
+                            "stdio": [
+                                "command: profiledock",
+                                'args: ["--data-root", "/absolute/data/root", "mcp", "serve"]',
+                            ],
+                            "http": [
+                                "command: profiledock",
+                                "args: [--data-root, /absolute/data/root,"
+                                ' "mcp", "serve", "--http", "--port", "8765"]',
+                                'headers: {"Authorization": "Bearer <token>"}',
+                            ],
+                        },
+                    },
+                },
+                allow_nan=False,
+            )
+        )
+        return
+    typer.echo("ProfileDock MCP doctor")
+    for check in checks:
+        marker = "ok" if check["status"] == "ok" else "FAILED"
+        typer.echo(f"  [{marker:>6}] {check['id']}: {check['detail']}")
+    typer.echo("")
+    typer.echo("Client setup (stdio):")
+    typer.echo('  command: profiledock  args: ["--data-root", "/absolute/data/root", "mcp", "serve"]')
+    typer.echo("Client setup (HTTP):")
+    typer.echo('  args: ["--data-root", "/absolute/data/root", "mcp", "serve", "--http", "--port", "8765"]')
+    typer.echo('  header: {"Authorization": "Bearer <token>"}  (token printed by mcp serve --http)')
+    if not all_ok:
+        raise typer.Exit(EXIT_USER_ERROR)
 
 
 mcp_app = typer.Typer(help="Model Context Protocol server for AI agents.")
 mcp_app.command(name="serve")(mcp_serve_command)
+mcp_app.command(name="doctor")(mcp_doctor_command)

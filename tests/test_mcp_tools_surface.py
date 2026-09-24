@@ -7,6 +7,7 @@ or profile launch happens; schema tests run against the real TOOL_SPECS.
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 from typing import Any
 
@@ -167,7 +168,12 @@ def test_dispatcher_cookies_get_unredacted_when_explicit(mcp_env, monkeypatch: p
     )
     monkeypatch.setattr(mcp_module, "_send_ipc", fake)
     result = dispatcher.call_tool("profile_cookies_get", {"profile_id": profile.id, "redact_values": False})
-    assert result["cookies"][0]["value"] == "secret123"
+    # Credential values live in the text block only; the structured payload
+    # (which agents may persist) never carries them.
+    assert result["cookies"] == []
+    assert result["values_in_text_only"] is True
+    payload = json.loads(result["content"][0]["text"])
+    assert payload["cookies"][0]["value"] == "secret123"
 
 
 def test_dispatcher_cookies_get_applies_filters(mcp_env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,7 +194,12 @@ def test_dispatcher_cookies_get_applies_filters(mcp_env, monkeypatch: pytest.Mon
         "profile_cookies_get",
         {"profile_id": profile.id, "domains": ["x.com"], "session_only": True, "redact_values": False},
     )
-    assert [c["name"] for c in result["cookies"]] == ["a"]
+    # With redact_values false the full filtered payload lands in the text
+    # block only; the structured result carries no cookie entries.
+    payload = json.loads(result["content"][0]["text"])
+    assert [c["name"] for c in payload["cookies"]] == ["a"]
+    assert [c["value"] for c in payload["cookies"]] == ["1"]
+    assert result["cookies"] == []
 
 
 def test_dispatcher_cookies_set_and_delete_route(mcp_env, monkeypatch: pytest.MonkeyPatch) -> None:

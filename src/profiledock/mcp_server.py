@@ -245,13 +245,196 @@ TOOL_SPECS: list[dict[str, Any]] = [
 
 _TOOL_NAMES = frozenset(spec["name"] for spec in TOOL_SPECS)
 
+# Protocol versions this server can honor. A client proposing one of these
+# gets it echoed back; anything else (including future versions) downgrades
+# to the server's latest supported version per the MCP negotiation rules.
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
+SERVER_PROTOCOL_VERSION = max(SUPPORTED_PROTOCOL_VERSIONS)
+
+# Text mirrors of successful tool results are capped; the full payload always
+# lives in structuredContent. Prevents doubling large results on the wire.
+_TEXT_MIRROR_LIMIT = 200_000
+
+# Per-tool MCP annotations. These are hints for client auto-approval UX, not
+# security boundaries: every tool still runs with the data root's authority.
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "profile_list",
+        "profile_read_state",
+        "profile_get_snapshot",
+        "profile_tabs",
+        "profile_coherence",
+        "profile_config_get",
+    }
+)
+_DESTRUCTIVE_TOOLS = frozenset(
+    {
+        "profile_cookies_delete",
+        "profile_close",
+        "profile_config_set",
+    }
+)
+
+
+def _annotations_for(name: str) -> dict[str, bool]:
+    return {
+        "readOnlyHint": name in _READ_ONLY_TOOLS and name not in _DESTRUCTIVE_TOOLS,
+        "destructiveHint": name in _DESTRUCTIVE_TOOLS,
+    }
+
+
+def negotiate_protocol_version(client_version: Any) -> str:
+    if isinstance(client_version, str) and client_version in SUPPORTED_PROTOCOL_VERSIONS:
+        return client_version
+    return SERVER_PROTOCOL_VERSION
+
+
+# --- resources ---------------------------------------------------------------
+
+RESOURCE_KINDS = ("status", "cookies-summary", "coherence-report")
+
+RESOURCE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "uriTemplate": "profiledock://profiles/{profile_id}/status",
+        "name": "Profile status",
+        "description": "Identity, effective engine, and runtime status for one profile.",
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "profiledock://profiles/{profile_id}/cookies-summary",
+        "name": "Cookie summary",
+        "description": "Cookie names and scope for one profile. Values are always redacted.",
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "profiledock://profiles/{profile_id}/coherence-report",
+        "name": "Coherence report",
+        "description": "Egress/identity coherence score with per-deduction reasons.",
+        "mimeType": "application/json",
+    },
+]
+
+
+def list_resources() -> list[dict[str, Any]]:
+    # MCP spec: resources/list returns concrete Resource objects (with uri);
+    # parameterized shapes belong in resources/templates/list.
+    try:
+        from .commands.mcp import MCPToolDispatcher
+
+        dispatcher: MCPToolDispatcher | None = MCPToolDispatcher()
+    except Exception:
+        dispatcher = None
+    resources: list[dict[str, Any]] = []
+    if dispatcher is None:
+        return resources
+    try:
+        profiles = dispatcher.call_tool("profile_list", {})
+    except Exception:
+        return resources
+    for profile in profiles.get("profiles", []):
+        profile_id = profile.get("id")
+        if not isinstance(profile_id, str) or not profile_id:
+            continue
+        for template in RESOURCE_TEMPLATES:
+            entry = deepcopy(template)
+            entry["uri"] = template["uriTemplate"].replace("{profile_id}", profile_id)
+            del entry["uriTemplate"]
+            resources.append(entry)
+    return resources
+
+
+def list_resource_templates() -> list[dict[str, Any]]:
+    return deepcopy(RESOURCE_TEMPLATES)
+
+
+def parse_resource_uri(uri: str) -> tuple[str, str]:
+    """Split a profiledock:// URI into (profile_id, kind)."""
+    prefix = "profiledock://profiles/"
+    if not isinstance(uri, str) or not uri.startswith(prefix):
+        raise ValueError("unknown resource URI scheme")
+    remainder = uri[len(prefix) :]
+    profile_id, _, kind = remainder.partition("/")
+    if not profile_id or kind not in RESOURCE_KINDS:
+        raise ValueError("unknown resource URI")
+    return profile_id, kind
+
+
+# --- prompts ------------------------------------------------------------------
+
+PROMPT_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "name": "login-and-persist",
+        "description": "Open a session, let the operator log in, and verify the cookies persisted.",
+        "arguments": [
+            {"name": "profile", "description": "Profile name or ID to use.", "required": True},
+        ],
+    },
+    {
+        "name": "verify-coherence",
+        "description": "Run the coherence report for a profile and explain each deduction.",
+        "arguments": [
+            {"name": "profile", "description": "Profile name or ID to audit.", "required": True},
+        ],
+    },
+    {
+        "name": "fleet-sweep",
+        "description": "Read the state of every profile in the fleet and summarize which are live.",
+        "arguments": [],
+    },
+]
+
+
+def list_prompts() -> list[dict[str, Any]]:
+    return deepcopy(PROMPT_TEMPLATES)
+
+
+def _prompt_text(name: str, arguments: dict[str, Any]) -> str:
+    if name == "login-and-persist":
+        profile = str(arguments.get("profile", ""))
+        return (
+            f"Persistent-login workflow for profile '{profile}':\n"
+            f"1. Call profile_launch with profile_id='{profile}'.\n"
+            "2. Ask the operator to complete the login in the opened window.\n"
+            "3. Call profile_tabs to confirm the session tab is open.\n"
+            "4. Call profile_get_snapshot and read the page state to confirm the logged-in view.\n"
+            f"5. Call profile_cookies_get with profile_id='{profile}' (keep redaction on) to "
+            "confirm session cookies exist; report names and scope, never values.\n"
+            "6. When the operator asks to stop, call profile_close. The cookies persist on disk "
+            "and the next launch is already logged in."
+        )
+    if name == "verify-coherence":
+        profile = str(arguments.get("profile", ""))
+        return (
+            f"Coherence audit workflow for profile '{profile}':\n"
+            f"1. Call profile_coherence with profile_id='{profile}'.\n"
+            "2. Report the score, egress IP, and each deduction's id and reason.\n"
+            "3. If any timezone/locale deduction appears, explain the mismatch and suggest "
+            "the operator run 'profiledock coherence <profile> --fix' (or apply "
+            "profile_config_set with the detected timezone/locale values).\n"
+            "4. Re-run profile_coherence after any fix to confirm is_coherent is true."
+        )
+    if name == "fleet-sweep":
+        return (
+            "Fleet sweep workflow:\n"
+            "1. Call profile_list and note each profile's status.\n"
+            "2. For every running profile, call profile_tabs to enumerate open tabs.\n"
+            "3. For one representative tab per running profile, call profile_read_state "
+            "(tab_index 0) and summarize the page title and URL.\n"
+            "4. Summarize the fleet: which profiles are running, which are stopped, and any "
+            "session that looks stale. Do not close or modify anything unless asked."
+        )
+    raise ValueError("unknown prompt")
+
 
 class ToolDispatcher(Protocol):
     def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
 
 
 def list_tools() -> list[dict[str, Any]]:
-    return deepcopy(TOOL_SPECS)
+    tools = deepcopy(TOOL_SPECS)
+    for spec in tools:
+        spec["annotations"] = _annotations_for(spec["name"])
+    return tools
 
 
 def render_snapshot(ax_tree: dict[str, Any]) -> str:
@@ -306,6 +489,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
     if request.get("jsonrpc") != "2.0" or not isinstance(method, str):
         return {**envelope, "error": {"code": -32600, "message": "invalid request"}}
     if "id" not in request:
+        # Notifications never produce responses, regardless of method or params.
         return None
     params = request.get("params", {})
     if not isinstance(params, dict):
@@ -314,8 +498,12 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         return {
             **envelope,
             "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {"listChanged": False}},
+                "protocolVersion": negotiate_protocol_version(params.get("protocolVersion")),
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
                 "serverInfo": {"name": "profiledock", "version": __version__},
             },
         }
@@ -323,6 +511,75 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         return {**envelope, "result": {}}
     if method == "tools/list":
         return {**envelope, "result": {"tools": list_tools()}}
+    if method == "resources/list":
+        return {**envelope, "result": {"resources": list_resources()}}
+    if method == "resources/templates/list":
+        return {**envelope, "result": {"resourceTemplates": list_resource_templates()}}
+    if method == "resources/read":
+        uri = params.get("uri")
+        try:
+            profile_id, kind = parse_resource_uri(uri if isinstance(uri, str) else "")
+        except ValueError as exc:
+            return {**envelope, "error": {"code": -32602, "message": str(exc)}}
+        try:
+            content = dispatcher.read_resource(profile_id, kind)
+        except Exception as exc:
+            # redact_proxy misses schemeless `user:pass@host` forms, so any
+            # message containing an @-credential is dropped wholesale.
+            message = redact_proxy(str(exc)) or "resource read failed"
+            if "@" in message and any(marker in message for marker in (":", "%", "://")):
+                message = "resource read failed (details withheld)"
+            return {**envelope, "error": {"code": -32603, "message": message}}
+        return {
+            **envelope,
+            "result": {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(content, allow_nan=False),
+                    }
+                ]
+            },
+        }
+    if method == "prompts/list":
+        return {**envelope, "result": {"prompts": list_prompts()}}
+    if method == "prompts/get":
+        name = params.get("name")
+        template = next((p for p in PROMPT_TEMPLATES if p["name"] == name), None)
+        if not isinstance(name, str) or template is None:
+            return {**envelope, "error": {"code": -32602, "message": "unknown prompt"}}
+        prompt_args = params.get("arguments", {})
+        if not isinstance(prompt_args, dict):
+            return {**envelope, "error": {"code": -32602, "message": "arguments must be an object"}}
+        for argument in template["arguments"]:
+            value = prompt_args.get(argument["name"], "")
+            if not isinstance(value, str):
+                return {
+                    **envelope,
+                    "error": {
+                        "code": -32602,
+                        "message": f"prompt argument must be a string: {argument['name']}",
+                    },
+                }
+            if argument.get("required") and not value.strip():
+                return {
+                    **envelope,
+                    "error": {"code": -32602, "message": f"missing prompt argument: {argument['name']}"},
+                }
+        text = _prompt_text(name, prompt_args)
+        return {
+            **envelope,
+            "result": {
+                "description": template["description"],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {"type": "text", "text": text},
+                    }
+                ],
+            },
+        }
     if method == "tools/call":
         name = params.get("name")
         if not isinstance(name, str) or name not in _TOOL_NAMES:
@@ -333,24 +590,37 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
             return {**envelope, "error": {"code": -32602, "message": str(exc)}}
         try:
             result = dispatcher.call_tool(name, arguments)
-            content = json.dumps(result, allow_nan=False)
-            blocks = [{"type": "text", "text": content}]
-            if name in {"profile_screenshot", "profile_pdf"}:
-                metadata = {key: value for key, value in result.items() if key != "content"}
-                blocks = [{"type": "text", "text": json.dumps(metadata, allow_nan=False)}]
+            blocks: list[dict[str, Any]]
+            structured: dict[str, Any] | None
+            if isinstance(result, dict) and isinstance(result.get("content"), list):
+                structured = {key: value for key, value in result.items() if key != "content"}
+                blocks = [{"type": "text", "text": json.dumps(structured, allow_nan=False)}]
                 blocks.extend(result["content"])
+            else:
+                structured = result
+                payload_text = json.dumps(result, allow_nan=False)
+                # structuredContent already carries the full payload; the text
+                # mirror is a fallback for text-only clients, so cap it to
+                # avoid doubling large results (big cookie jars, long pages).
+                if len(payload_text) > _TEXT_MIRROR_LIMIT:
+                    payload_text = (
+                        payload_text[:_TEXT_MIRROR_LIMIT]
+                        + "... [truncated; full result in structuredContent]"
+                    )
+                blocks = [{"type": "text", "text": payload_text}]
             failed = False
         except Exception as exc:
             content = redact_proxy(str(exc)) or "tool execution failed"
             blocks = [{"type": "text", "text": content}]
+            structured = None
             failed = True
-        return {
-            **envelope,
-            "result": {
-                "content": blocks,
-                "isError": failed,
-            },
+        result_body: dict[str, Any] = {
+            "content": blocks,
+            "isError": failed,
         }
+        if structured is not None:
+            result_body["structuredContent"] = structured
+        return {**envelope, "result": result_body}
     return {**envelope, "error": {"code": -32601, "message": "unknown method"}}
 
 
