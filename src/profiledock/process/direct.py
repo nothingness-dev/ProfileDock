@@ -141,7 +141,10 @@ def start_direct_chrome(
         "stderr": subprocess.DEVNULL,
     }
     if sys.platform == "win32":
-        popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+        # CREATE_NO_WINDOW (not DETACHED_PROCESS): console descendants (e.g. a
+        # venv launcher re-spawn) inherit the hidden console instead of
+        # allocating a visible one.
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
         )
     else:
@@ -228,6 +231,7 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
         else:
             _signal_posix_process_group(pid, signal.SIGTERM)
@@ -249,6 +253,7 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                 )
             else:
                 _signal_posix_process_group(pid, signal.SIGKILL)

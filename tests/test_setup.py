@@ -29,6 +29,11 @@ def test_setup_script_exposes_documented_non_interactive_options():
         capture_output=True,
         text=True,
         check=False,
+        **(
+            {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+            if sys.platform == "win32"
+            else {}
+        ),
     )
     assert result.returncode == 0
     assert "--dev" in result.stdout

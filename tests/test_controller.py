@@ -52,6 +52,7 @@ def _terminate_owned_tree(pid: int) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         )
         if result.returncode != 0 and _process_alive(pid):
             try:

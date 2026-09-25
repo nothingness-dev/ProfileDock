@@ -33,15 +33,21 @@ from profiledock.process_manager import (
 
 runner = CliRunner()
 
+# Keep helper processes from flashing console windows when pytest itself runs
+# without one (IDE runners, CI wrappers).
+_HIDDEN_CONSOLE = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if sys.platform == "win32" else {}
+)
+
 
 def _dead_pid() -> int:
-    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(0)"])
+    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(0)"], **_HIDDEN_CONSOLE)
     process.wait()
     return process.pid
 
 
 def _sleep_process() -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], **_HIDDEN_CONSOLE)
 
 
 def _wait_until(predicate, timeout: float = 10.0) -> bool:

@@ -268,6 +268,7 @@ def test_rejects_managed_directory_junction(tmp_path):
         capture_output=True,
         text=True,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
     )
     if result.returncode != 0:
         pytest.skip(f"junctions are unavailable: {result.stderr or result.stdout}")

@@ -839,8 +839,14 @@ def test_controller_spawn_detaches_into_its_own_process_group(tmp_path):
 
     if sys.platform == "win32":
         flags = captured_kwargs.get("creationflags", 0)
-        assert flags & getattr(subprocess, "DETACHED_PROCESS", 0x00000008), (
-            "controller must be spawned detached on Windows"
+        assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), (
+            "controller must spawn with CREATE_NO_WINDOW so neither it nor its "
+            "venvlauncher child allocates a visible console window"
+        )
+        assert not flags & getattr(subprocess, "DETACHED_PROCESS", 0x00000008), (
+            "DETACHED_PROCESS must not be used: the venv launcher re-spawns the "
+            "real interpreter with default flags, and a console-less parent makes "
+            "Windows allocate a new *visible* console for it"
         )
         assert flags & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200), (
             "controller must get its own process group on Windows"
@@ -848,6 +854,149 @@ def test_controller_spawn_detaches_into_its_own_process_group(tmp_path):
     else:
         assert captured_kwargs.get("start_new_session") is True, (
             "controller must be spawned into a fresh session on POSIX"
+        )
+
+
+def test_direct_browser_spawn_uses_create_no_window(tmp_path):
+
+    import subprocess
+
+    from profiledock.process_manager import start_direct_chrome
+
+    data_dir = tmp_path / "profile-direct-win" / "browser-data"
+    data_dir.mkdir(parents=True)
+    dummy_chrome = tmp_path / "chrome.exe"
+    dummy_chrome.write_text("dummy", encoding="utf-8")
+
+    captured_kwargs: dict = {}
+
+    class DummyProcess:
+        pid = 24680
+
+    def capture_popen(command, **kwargs):
+        captured_kwargs.update(kwargs)
+        return DummyProcess()
+
+    with (
+        patch("profiledock.process_manager.subprocess.Popen", side_effect=capture_popen),
+        patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+    ):
+        start_direct_chrome(str(data_dir), tabs=1, executable_path=dummy_chrome)
+
+    if sys.platform == "win32":
+        flags = captured_kwargs.get("creationflags", 0)
+        assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), (
+            "direct browser must spawn with CREATE_NO_WINDOW to avoid flashing a console"
+        )
+        assert not flags & getattr(subprocess, "DETACHED_PROCESS", 0x00000008), (
+            "DETACHED_PROCESS makes any console grandchild allocate a visible console window"
+        )
+    else:
+        assert captured_kwargs.get("start_new_session") is True, (
+            "direct browser must be spawned into a fresh session on POSIX"
+        )
+
+
+def test_stop_process_taskkill_uses_create_no_window():
+
+    import subprocess
+
+    if sys.platform != "win32":
+        pytest.skip("taskkill creationflags are Windows-only")
+
+    from profiledock.process.identity import _stop_process
+
+    class DummyProcess:
+        pid = 424242
+
+        def poll(self):
+            return None
+
+        def communicate(self, timeout=None):
+            return (b"", b"")
+
+    with patch("profiledock.process.identity.subprocess.run") as run:
+        _stop_process(DummyProcess(), timeout=0.1)
+
+    assert run.call_count >= 1
+    first = run.call_args_list[0]
+    assert first.args[0][0] == "taskkill"
+    flags = first.kwargs.get("creationflags", 0)
+    assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), (
+        "taskkill must be launched with CREATE_NO_WINDOW or every kill from a "
+        "console-less caller flashes a cmd panel"
+    )
+
+
+def test_terminate_matching_process_taskkill_uses_create_no_window():
+
+    import subprocess
+
+    if sys.platform != "win32":
+        pytest.skip("taskkill creationflags are Windows-only")
+
+    from profiledock.process_manager import _terminate_matching_process
+
+    with (
+        patch("profiledock.process_manager._alive", side_effect=[True, False, False, False, False]),
+        patch("profiledock.process_manager._is_matching_process", return_value=True),
+        patch("profiledock.process.identity.subprocess.run") as run,
+    ):
+        assert _terminate_matching_process(4242, 100.0, 0.05)
+
+    assert run.call_count >= 1
+    first = run.call_args_list[0]
+    assert first.args[0][0] == "taskkill"
+    flags = first.kwargs.get("creationflags", 0)
+    assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), (
+        "taskkill must be launched with CREATE_NO_WINDOW or every kill from a "
+        "console-less caller flashes a cmd panel"
+    )
+
+
+def test_close_direct_taskkill_uses_create_no_window(tmp_path):
+
+    import subprocess
+
+    if sys.platform != "win32":
+        pytest.skip("taskkill creationflags are Windows-only")
+
+    from profiledock.process_manager import close_controller, start_direct_chrome
+
+    data_dir = tmp_path / "profile-direct-tk" / "browser-data"
+    data_dir.mkdir(parents=True)
+    dummy_chrome = tmp_path / "chrome.exe"
+    dummy_chrome.write_text("dummy", encoding="utf-8")
+
+    class DummyProcess:
+        pid = 12345
+
+    with (
+        patch("profiledock.process_manager.subprocess.Popen", return_value=DummyProcess()),
+        patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+    ):
+        start_direct_chrome(str(data_dir), tabs=1, executable_path=dummy_chrome)
+
+    with (
+        patch(
+            "profiledock.process_manager._alive",
+            side_effect=[True, True, True, True, False, False],
+        ),
+        patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+        patch("subprocess.run") as run,
+    ):
+        close_controller(str(data_dir), timeout=0)
+        assert not (data_dir.parent / "running.json").exists()
+
+    taskkill_calls = [
+        call for call in run.call_args_list if call.args and call.args[0] and call.args[0][0] == "taskkill"
+    ]
+    assert taskkill_calls, "closing a direct profile must go through taskkill on Windows"
+    for call in taskkill_calls:
+        flags = call.kwargs.get("creationflags", 0)
+        assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), (
+            "taskkill must be launched with CREATE_NO_WINDOW or every kill from a "
+            "console-less caller flashes a cmd panel"
         )
 
 

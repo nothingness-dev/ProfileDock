@@ -340,6 +340,7 @@ def _terminate_matching_process(pid: int, expected_create_time: float | None, ti
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         )
     else:
         _signal_posix_process_group(pid, signal.SIGTERM)
@@ -357,6 +358,7 @@ def _terminate_matching_process(pid: int, expected_create_time: float | None, ti
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
         else:
             _signal_posix_process_group(pid, signal.SIGKILL)
@@ -391,6 +393,7 @@ def _stop_process(process: Popen[bytes], timeout: float = 5) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         )
     else:
         _signal_posix_process_group(process.pid, signal.SIGTERM)

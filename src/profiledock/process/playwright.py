@@ -161,7 +161,10 @@ def start_controller(
             "env": env,
         }
         if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+            # CREATE_NO_WINDOW (not DETACHED_PROCESS): the venv launcher
+            # re-spawns the real interpreter, and a console-less parent would
+            # make Windows allocate a *visible* console for that grandchild.
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
             )
         else:
