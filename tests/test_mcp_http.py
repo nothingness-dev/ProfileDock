@@ -232,6 +232,198 @@ def test_loopback_rejects_origin_bearing_requests(http_server: MCPHTTPServer) ->
     assert status == 403
 
 
+def _origin_fixture_server(**kwargs):
+    from profiledock.mcp_http import MCPHTTPServer as Server
+
+    server = Server(
+        host="0.0.0.0",
+        port=0,
+        token="secret-token-123",
+        dispatcher=FakeDispatcher(),
+        allow_remote=True,
+        **kwargs,
+    )
+    thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+    thread.start()
+    server.wait_until_ready(timeout=5.0)
+    return server, thread
+
+
+def _shutdown(server, thread):
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def _post_origin(url: str, origin: str) -> int:
+    request = urllib.request.Request(url, data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}', method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    request.add_header("Authorization", "Bearer secret-token-123")
+    request.add_header("Origin", origin)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def test_remote_bind_allows_listed_origin() -> None:
+    # connect-agents.md promises an explicit allowlist for browser origins on
+    # remote binds; with one configured a matching browser Origin must reach
+    # the handler instead of being blanket-403'd.
+    server, thread = _origin_fixture_server(allowed_origins=frozenset({"http://localhost:6274"}))
+    try:
+        assert _post_origin(server.url("/mcp"), "http://localhost:6274") == 200
+    finally:
+        _shutdown(server, thread)
+
+
+def test_remote_bind_still_rejects_unlisted_origin() -> None:
+    server, thread = _origin_fixture_server(allowed_origins=frozenset({"http://localhost:6274"}))
+    try:
+        assert _post_origin(server.url("/mcp"), "http://evil.example.com") == 403
+    finally:
+        _shutdown(server, thread)
+
+
+def test_remote_bind_without_allowlist_refuses_all_origins() -> None:
+    server, thread = _origin_fixture_server(allowed_origins=None)
+    try:
+        assert _post_origin(server.url("/mcp"), "http://localhost:6274") == 403
+    finally:
+        _shutdown(server, thread)
+
+
+def test_allow_origins_without_allow_remote_is_rejected() -> None:
+    # The documented posture is that browser origins need both a non-loopback
+    # bind and an explicit allowlist; passing origins on a loopback bind is a
+    # misconfiguration, not a silent no-op.
+    from profiledock.mcp_http import MCPSecurityError
+
+    with pytest.raises(MCPSecurityError):
+        MCPHTTPServer(
+            host="127.0.0.1",
+            port=0,
+            token="t",
+            dispatcher=FakeDispatcher(),
+            allowed_origins=frozenset({"http://localhost:6274"}),
+        )
+
+
+def test_loopback_allowlist_rejected_even_with_allow_remote() -> None:
+    # commands.md and threat-model.md promise loopback binds refuse every
+    # Origin-bearing request regardless, and the guard's own error message
+    # says an allowlist only applies to non-loopback binds. --allow-remote on
+    # a loopback host must not turn the allowlist on for that bind.
+    from profiledock.mcp_http import MCPSecurityError
+
+    with pytest.raises(MCPSecurityError):
+        MCPHTTPServer(
+            host="127.0.0.1",
+            port=0,
+            token="t",
+            dispatcher=FakeDispatcher(),
+            allow_remote=True,
+            allowed_origins=frozenset({"http://localhost:6274"}),
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.2", "127.1.2.3", "::ffff:127.0.0.1", "localhost."])
+def test_origin_allowlist_rejected_for_all_loopback_addresses(host: str) -> None:
+    from profiledock.mcp_http import MCPSecurityError
+
+    with pytest.raises(MCPSecurityError):
+        MCPHTTPServer(
+            host=host,
+            port=0,
+            token="t",
+            allow_remote=True,
+            allowed_origins=frozenset({"http://localhost:6274"}),
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.2", "127.1.2.3"])
+def test_all_ipv4_loopback_addresses_do_not_require_remote_flag(host: str) -> None:
+    server = MCPHTTPServer(host=host, port=0, token="t")
+    try:
+        assert server.loopback_bind is True
+    finally:
+        server.server_close()
+
+
+def test_loopback_handler_refuses_origin_even_if_allowlist_set() -> None:
+    # Defense in depth: even if an allowlist lands on a loopback-bound server,
+    # the request handler must refuse Origin-bearing requests, per the
+    # documented "refused regardless" posture.
+    server = MCPHTTPServer(
+        host="127.0.0.1",
+        port=0,
+        token="secret-token-123",
+        dispatcher=FakeDispatcher(),
+        allow_remote=True,
+    )
+    server.allowed_origins = frozenset({"http://localhost:6274"})
+    thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+    thread.start()
+    server.wait_until_ready(timeout=5.0)
+    try:
+        assert _post_origin(server.url("/mcp"), "http://localhost:6274") == 403
+    finally:
+        _shutdown(server, thread)
+
+
+def test_serve_http_threads_allowed_origins() -> None:
+    from profiledock.mcp_http import serve_http
+
+    server = serve_http(
+        FakeDispatcher(),
+        "0.0.0.0",
+        0,
+        "secret-token-123",
+        allow_remote=True,
+        allowed_origins=frozenset({"http://localhost:6274"}),
+    )
+    try:
+        assert server.allowed_origins == frozenset({"http://localhost:6274"})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_mcp_serve_command_passes_allow_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from profiledock.cli import app
+
+    captured: dict[str, object] = {}
+
+    def fake_serve_http(dispatcher, host, port, token, allow_remote=False, allowed_origins=None):
+        captured["allowed_origins"] = allowed_origins
+        captured["allow_remote"] = allow_remote
+        raise OSError("stop before serving")
+
+    monkeypatch.setattr("profiledock.mcp_http.serve_http", fake_serve_http)
+    result = CliRunner().invoke(
+        app,
+        [
+            "mcp",
+            "serve",
+            "--http",
+            "--allow-remote",
+            "--host",
+            "0.0.0.0",
+            "--allow-origin",
+            "http://localhost:6274",
+            "--allow-origin",
+            "http://127.0.0.1:6274",
+        ],
+    )
+    assert result.exit_code != 0  # fake raises OSError to stop before serving
+    assert captured["allowed_origins"] == frozenset({"http://localhost:6274", "http://127.0.0.1:6274"})
+    assert captured["allow_remote"] is True
+
+
 def test_chunked_transfer_encoding_rejected(http_server: MCPHTTPServer) -> None:
     from http.client import HTTPConnection
 

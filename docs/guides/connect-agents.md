@@ -49,8 +49,12 @@ profiledock mcp serve --http --port 8765
 - A bearer token is required on every request. Supply `--token <token>` or
   omit it to have one generated and printed to stderr once.
 - The server binds `127.0.0.1` by default. For a remote agent use
-  `--host 0.0.0.0 --allow-remote` and put TLS in front of it; browser
-  origins are refused without an explicit allowlist.
+  `--host 0.0.0.0 --allow-remote` and put TLS in front of it. Browser
+  origins (e.g. browser-based MCP clients) are refused by default; admit
+  specific ones with `--allow-origin <origin>` (repeatable), which requires
+  `--allow-remote` — for example `--allow-origin http://localhost:6274`
+  for the MCP Inspector. Agents and CLIs send no Origin header and are
+  unaffected.
 - Client config: point the MCP client at `http://127.0.0.1:8765/mcp` and set
   the header `Authorization: Bearer <token>`.
 - Rotate the token by restarting the server with a new `--token`.

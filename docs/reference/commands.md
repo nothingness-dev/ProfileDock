@@ -173,7 +173,7 @@ Clears the complete launch preset and restores inherited/default launch behavior
 ## `mcp`
 
 ```text
-profiledock mcp serve [--http] [--host HOST] [--port PORT] [--token TOKEN] [--allow-remote]
+profiledock mcp serve [--http] [--host HOST] [--port PORT] [--token TOKEN] [--allow-remote] [--allow-origin ORIGIN]...
 ```
 
 Serves ProfileDock's persistent browser sessions to AI agents over stdio (the
@@ -214,8 +214,9 @@ rejections. Bodies are capped at 10 MiB.
 - stdio behavior is unchanged, and both transports share one dispatcher.
 - HTTP requests retain the server's selected `--data-root`. The transport is
   plain HTTP: for remote use, protect the connection with a trusted TLS proxy
-  or encrypted tunnel. The CLI does not expose an Origin allowlist option;
-  browser requests carrying an Origin header are rejected.
+  or encrypted tunnel. Configure the allowlist with `--allow-origin <origin>`
+  (repeatable, exact-match, requires `--allow-remote`); on loopback, requests
+  carrying an Origin header are refused regardless.
 
 `profile_cookies_get` redacts cookie values by default. Supplying
 `redact_values: false` returns values only in a text content block and excludes

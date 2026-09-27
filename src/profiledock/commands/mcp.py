@@ -443,6 +443,11 @@ def mcp_serve_command(
         "--allow-remote",
         help="Permit binding to a non-loopback host.",
     ),
+    allow_origin: list[str] | None = typer.Option(
+        None,
+        "--allow-origin",
+        help="Browser Origin allowed on non-loopback binds (repeatable); requires --allow-remote.",
+    ),
 ) -> None:
     """Serve the MCP tool contract over stdio or Streamable HTTP."""
     if not http:
@@ -458,8 +463,16 @@ def mcp_serve_command(
 
     generated = token is None
     resolved_token = token if token is not None else secrets.token_urlsafe(32)
+    allowed_origins = frozenset(allow_origin) if allow_origin else None
     try:
-        server = serve_http(MCPToolDispatcher(), host, port, resolved_token, allow_remote=allow_remote)
+        server = serve_http(
+            MCPToolDispatcher(),
+            host,
+            port,
+            resolved_token,
+            allow_remote=allow_remote,
+            allowed_origins=allowed_origins,
+        )
     except (MCPSecurityError, OSError, ValueError) as exc:
         fail_exception(exc)
         return

@@ -540,6 +540,9 @@
             ],
             "allow_remote": [
               "--allow-remote"
+            ],
+            "allow_origin": [
+              "--allow-origin"
             ]
           }
         },

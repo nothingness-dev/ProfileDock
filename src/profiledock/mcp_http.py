@@ -17,6 +17,7 @@ The JSON-RPC handling is shared with the stdio transport via
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import secrets
 import socket
@@ -27,7 +28,17 @@ from typing import Any
 
 from .mcp_server import _handle_request
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 class MCPSecurityError(RuntimeError):
@@ -47,20 +58,27 @@ class MCPHTTPServer(ThreadingHTTPServer):
         token: str,
         allow_remote: bool = False,
         dispatcher: Any = None,
+        allowed_origins: frozenset[str] | None = None,
     ) -> None:
         if not token or not token.strip():
             raise MCPSecurityError("a bearer token is required for the HTTP transport")
         resolved_host = host if host is not None else self.DEFAULT_HOST
-        if resolved_host not in _LOOPBACK_HOSTS and not allow_remote:
+        if not _is_loopback_host(resolved_host) and not allow_remote:
             raise MCPSecurityError(
                 f"refusing to bind MCP HTTP transport to non-loopback host '{resolved_host}' "
                 "without allow_remote=True"
+            )
+        if allowed_origins and _is_loopback_host(resolved_host):
+            raise MCPSecurityError(
+                "an Origin allowlist only applies to non-loopback binds; "
+                "loopback binds refuse every Origin-bearing request regardless"
             )
         self.token = token
         self.request_context = copy_context()
         self.dispatcher = dispatcher
         self.allow_remote = allow_remote
-        self.allowed_origins: frozenset[str] | None = None
+        self.loopback_bind = _is_loopback_host(resolved_host)
+        self.allowed_origins = allowed_origins
         self._ready = threading.Event()
         if ":" in resolved_host:
             self.address_family = socket.AF_INET6
@@ -134,9 +152,9 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         if origin is None:
             return True  # non-browser clients (agents, CLIs) legitimately omit Origin
         # A request with an Origin header comes from a browser. On loopback
-        # that is cross-origin CSRF by definition; on remote binds the
-        # allowlist decides. Either way no Origin-bearing client is expected.
-        if not self.server.allow_remote:
+        # that is cross-origin CSRF by definition — refused regardless of any
+        # allowlist or allow_remote flag. On remote binds the allowlist decides.
+        if self.server.loopback_bind:
             return False
         if self.server.allowed_origins is None:
             return False
@@ -244,8 +262,16 @@ def serve_http(
     port: int,
     token: str,
     allow_remote: bool = False,
+    allowed_origins: frozenset[str] | None = None,
 ) -> MCPHTTPServer:
-    server = MCPHTTPServer(host, port, token, allow_remote=allow_remote, dispatcher=dispatcher)
+    server = MCPHTTPServer(
+        host,
+        port,
+        token,
+        allow_remote=allow_remote,
+        dispatcher=dispatcher,
+        allowed_origins=allowed_origins,
+    )
     thread = threading.Thread(target=server.serve_forever_background, daemon=True)
     thread.start()
     server.wait_until_ready()
