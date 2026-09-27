@@ -107,36 +107,39 @@ class MCPToolDispatcher:
         if name in {"profile_read_state", "profile_get_snapshot", "profile_eval", "profile_interact"}:
             profile = _resolve(manager, str(args.get("profile_id", "")))
             tab = args.get("tab_index", 0)
+            # The primary agent read path must behave like the CLI read/eval
+            # commands: a stopped profile auto-starts headlessly with its
+            # identity preset, instead of erroring with "not running".
             if name == "profile_read_state":
-                return send_controller_command(
+                return _send_ipc(
                     profile.data_dir,
-                    cmd="read_page",
+                    "read_page",
                     args={"tab": tab},
                     runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
+                    auto_start_headless=True,
                     **_identity_kwargs(profile),
                 )
             if name == "profile_get_snapshot":
-                return send_controller_command(
+                return _send_ipc(
                     profile.data_dir,
-                    cmd="snapshot",
+                    "snapshot",
                     args={"tab": tab},
                     runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
+                    auto_start_headless=True,
                     **_identity_kwargs(profile),
                 )
             if name == "profile_eval":
-                return send_controller_command(
+                return _send_ipc(
                     profile.data_dir,
-                    cmd="eval",
+                    "eval",
                     args={"script": args.get("script", ""), "tab": tab},
                     runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
+                    auto_start_headless=True,
                     **_identity_kwargs(profile),
                 )
-            return send_controller_command(
+            return _send_ipc(
                 profile.data_dir,
-                cmd="interact",
+                "interact",
                 args={
                     "action": args.get("action", ""),
                     "ref": args.get("ref", ""),
@@ -144,7 +147,7 @@ class MCPToolDispatcher:
                     "tab": tab,
                 },
                 runtime_dir=runtime_path(profile),
-                auto_start_headless=False,
+                auto_start_headless=True,
                 **_identity_kwargs(profile),
             )
         if name == "profile_close":
