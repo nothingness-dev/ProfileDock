@@ -11,7 +11,7 @@ Its lifecycle and tool results follow [MCP version 2024-11-05](https://modelcont
 The `cookies --clear` operation returns deletion counts through the existing
 CLI JSON envelope; its filters and limitations are described in the command reference.
 
-The `config` commands are `show`, `set`, `add-url`, `remove-url`, and `reset`. `config set` accepts the setting names `default-tabs`, `engine`, `browser`, and `window-size`.
+The `config` commands are `show`, `set`, `add-url`, `remove-url`, and `reset`. `config set` accepts the setting names `default-tabs`, `engine`, `browser`, `window-size`, `proxy`, `user-agent`, `locale`, and `timezone`.
 
 The root options are `--data-root`, `--verbose`/`-v`, `--log-level`, `--non-interactive`, and `--version`/`-V`. The complete argument requirements and option aliases are recorded in the golden contract fixture and checked against the generated Typer application in every test run.
 
@@ -86,7 +86,7 @@ Commands supporting `--json` emit JSON output version 1 with exactly this envelo
 }
 ```
 
-The JSON commands are `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `eval`, `cookies`, and `coherence`. Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
+The JSON commands are `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `coherence`, and `launch --json` (batch, valid only with `--tag` or `--all`). Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
 
 Human rendering and JSON serialization use separate paths. Tests replace the human renderer with a failing implementation while asserting byte-equivalent JSON data, preventing human-output improvements from changing the JSON contract accidentally.
 

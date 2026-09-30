@@ -31,6 +31,40 @@ def test_command_reference_covers_complete_cli_surface():
         assert f"## `config {name}`" in reference
 
 
+def test_config_set_documented_settings_match_implementation():
+    """The cli-contract.md settings list must name every `config set` key."""
+    reference = (ROOT / "docs" / "reference" / "cli-contract.md").read_text(encoding="utf-8")
+    from profiledock.commands.config import CONFIGURABLE_SETTINGS
+
+    for name in CONFIGURABLE_SETTINGS:
+        assert f"`{name}`" in reference, f"config-set setting '{name}' missing from cli-contract.md"
+
+
+def test_documented_json_commands_match_implementation():
+    """Every command exposing --json must appear in the cli-contract.md JSON list."""
+    reference = (ROOT / "docs" / "reference" / "cli-contract.md").read_text(encoding="utf-8")
+    command = get_command(app)
+    json_commands = sorted(
+        name for name, cmd in command.commands.items() if any(p.name == "json_output" for p in cmd.params)
+    )
+    config_json = sorted(
+        name
+        for name, cmd in command.commands["config"].commands.items()
+        if any(p.name == "json_output" for p in cmd.params)
+    )
+    section = reference.split("The JSON commands are", 1)[1].split("Consumers must reject", 1)[0]
+    # `launch` is a batch --json mode documented separately in the JSON list.
+    for name in json_commands:
+        if name == "launch":
+            assert "`launch --json`" in section, (
+                "batch 'launch --json' missing from cli-contract.md JSON list"
+            )
+            continue
+        assert f"`{name}`" in section, f"json command '{name}' missing from cli-contract.md JSON list"
+    for name in config_json:
+        assert f"`config {name}`" in section, f"json command 'config {name}' missing from cli-contract.md"
+
+
 def test_readme_is_a_minimal_documentation_entry_point():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert len(readme.splitlines()) <= 150

@@ -21,6 +21,17 @@ from ..validation import (
     validate_user_agent,
 )
 
+CONFIGURABLE_SETTINGS = (
+    "default-tabs",
+    "engine",
+    "browser",
+    "window-size",
+    "proxy",
+    "user-agent",
+    "locale",
+    "timezone",
+)
+
 
 def _get_manager() -> ProfileManager:
     from ..cli import manager
@@ -68,7 +79,10 @@ def config_show_command(
 
 def config_set_command(
     profile_id: str = typer.Argument(..., help="Profile identifier."),
-    setting: str = typer.Argument(..., help="Setting name (default-tabs, engine, browser, window-size)."),
+    setting: str = typer.Argument(
+        ...,
+        help="Setting name (" + ", ".join(CONFIGURABLE_SETTINGS) + ").",
+    ),
     value: str = typer.Argument(..., help="Setting value."),
 ) -> None:
     """Store one launch-preset value for a profile.
@@ -153,8 +167,8 @@ def config_set_command(
             typer.echo(f"  {_old('timezone')} -> {clean_val}")
         else:
             fail(
-                f"unknown setting '{setting}' (valid: default-tabs, engine, browser, window-size, "
-                "proxy, user-agent, locale, timezone)"
+                f"unknown setting '{setting}' (valid: {', '.join(CONFIGURABLE_SETTINGS)})",
+                category="invalid_input",
             )
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
