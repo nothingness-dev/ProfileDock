@@ -67,6 +67,11 @@ def fail(
 def fail_exception(error: Exception, code: int = EXIT_USER_ERROR) -> None:
     from .process_manager import BrowserLaunchError, ProfileRunningError
 
+    # A category set by the raise site wins: it reflects the situation the
+    # source knows, not wording an error message happens to contain.
+    error_category_attr = getattr(error, "category", None)
+    if isinstance(error_category_attr, str) and error_category_attr:
+        fail(str(error), code=code, category=error_category_attr, hint=_HINTS.get(error_category_attr))
     if isinstance(error, AmbiguousProfileError):
         category = "ambiguous_profile"
     elif isinstance(error, ProfileNotFoundError):
@@ -86,10 +91,6 @@ def fail_exception(error: Exception, code: int = EXIT_USER_ERROR) -> None:
             category = "security_violation"
         else:
             category = error_category(str(error))
-
-    error_category_attr = getattr(error, "category", None)
-    if category == "invalid_input" and isinstance(error_category_attr, str) and error_category_attr:
-        category = error_category_attr
     fail(str(error), code=code, category=category, hint=_HINTS.get(category))
 
 

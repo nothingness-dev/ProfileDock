@@ -9,7 +9,17 @@ from pathlib import Path
 
 
 class DataRootError(ValueError):
-    pass
+    """Data-root resolution or path-safety failure with a stable CLI category.
+
+    ``category`` is set by the raise site (the source knows the situation):
+    ``security_violation`` for path-escape/link/traversal rejections,
+    ``storage_error`` for resolution/environment problems. Left ``None`` so
+    unmarked raises keep falling back to the legacy message classifier.
+    """
+
+    def __init__(self, message: str, category: str | None = None) -> None:
+        super().__init__(message)
+        self.category = category
 
 
 def _is_link(path: Path) -> bool:
@@ -24,7 +34,7 @@ def _is_link(path: Path) -> bool:
 
 def validate_path_component(value: str, label: str = "identifier") -> str:
     if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is None:
-        raise DataRootError(f"unsafe {label}")
+        raise DataRootError(f"unsafe {label}", category="security_violation")
     return value
 
 
@@ -90,24 +100,30 @@ def ensure_within_root(
         try:
             relative = resolved_target.relative_to(resolved_root)
         except ValueError as exc:
-            raise DataRootError(f"path escapes configured data root: {target}") from exc
+            raise DataRootError(
+                f"path escapes configured data root: {target}", category="security_violation"
+            ) from exc
 
     if any(part == ".." for part in relative.parts):
-        raise DataRootError(f"path traversal is not allowed: {target}")
+        raise DataRootError(f"path traversal is not allowed: {target}", category="security_violation")
     if not relative.parts and not allow_root:
-        raise DataRootError("refusing to target the configured data root")
+        raise DataRootError("refusing to target the configured data root", category="security_violation")
     if reject_links:
         current = resolved_root
         for part in resolved_target.relative_to(resolved_root).parts:
             current = current / part
             if _is_link(current):
-                raise DataRootError(f"path contains a link or reparse point: {current}")
+                raise DataRootError(
+                    f"path contains a link or reparse point: {current}", category="security_violation"
+                )
     try:
         resolved_target.relative_to(resolved_root)
     except (OSError, RuntimeError, ValueError) as exc:
-        raise DataRootError(f"resolved path escapes configured data root: {target}") from exc
+        raise DataRootError(
+            f"resolved path escapes configured data root: {target}", category="security_violation"
+        ) from exc
     if resolved_target == resolved_root and not allow_root:
-        raise DataRootError("refusing to target the configured data root")
+        raise DataRootError("refusing to target the configured data root", category="security_violation")
     return resolved_target
 
 
@@ -116,7 +132,7 @@ def ensure_tree_safe(target: Path, root: Path) -> Path:
     if not resolved.exists():
         return resolved
     if not resolved.is_dir() or _is_link(resolved):
-        raise DataRootError(f"unsafe directory target: {target}")
+        raise DataRootError(f"unsafe directory target: {target}", category="security_violation")
     root_absolute = Path(root).expanduser().absolute()
     resolved_root = _get_long_path(root_absolute.resolve(strict=False))
     for current, directories, files in os.walk(resolved, followlinks=False):
@@ -124,11 +140,15 @@ def ensure_tree_safe(target: Path, root: Path) -> Path:
         for name in directories + files:
             child = current_path / name
             if _is_link(child):
-                raise DataRootError(f"directory tree contains a link or reparse point: {child}")
+                raise DataRootError(
+                    f"directory tree contains a link or reparse point: {child}", category="security_violation"
+                )
         try:
             _get_long_path(current_path.resolve(strict=False)).relative_to(resolved_root)
         except ValueError as exc:
-            raise DataRootError(f"path escapes configured data root: {current_path}") from exc
+            raise DataRootError(
+                f"path escapes configured data root: {current_path}", category="security_violation"
+            ) from exc
     return resolved
 
 
@@ -158,7 +178,7 @@ class DataPaths:
 
     def prepare(self) -> None:
         if self.root.exists() and (not self.root.is_dir() or _is_link(self.root)):
-            raise DataRootError("data root must be a real directory")
+            raise DataRootError("data root must be a real directory", category="security_violation")
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name != "nt":
             self.root.chmod(0o700)
@@ -171,17 +191,21 @@ class DataPaths:
             self.backups_dir,
         ):
             if path.exists() and (not path.is_dir() or _is_link(path)):
-                raise DataRootError(f"managed data directory is unsafe: {path}")
+                raise DataRootError(
+                    f"managed data directory is unsafe: {path}", category="security_violation"
+                )
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
             if os.name != "nt":
                 path.chmod(0o700)
             try:
                 path.resolve().relative_to(root)
             except ValueError as exc:
-                raise DataRootError(f"managed data directory escapes data root: {path}") from exc
+                raise DataRootError(
+                    f"managed data directory escapes data root: {path}", category="security_violation"
+                ) from exc
         for path in (self.profiles_file, self.backup_file, self.profiles_file.with_suffix(".lock")):
             if _is_link(path) or (path.exists() and not path.is_file()):
-                raise DataRootError(f"managed data file is unsafe: {path}")
+                raise DataRootError(f"managed data file is unsafe: {path}", category="security_violation")
             ensure_within_root(path, root)
 
 

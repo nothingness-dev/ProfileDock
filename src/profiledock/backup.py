@@ -30,6 +30,11 @@ ENCRYPTED_ARCHIVE_MAGIC = b"PROFILEDOCK-ENC-V1\n"
 class BackupError(Exception):
     category = "storage_error"
 
+    def __init__(self, message: str, category: str | None = None) -> None:
+        super().__init__(message)
+        if category is not None:
+            self.category = category
+
 
 class ProfileNotStoppedError(BackupError):
     category = "profile_active"
@@ -343,7 +348,10 @@ def verify_backup_archive(archive_path: Path, passphrase: str | None = None) -> 
 
     archive = Path(archive_path).resolve()
     if not archive.exists() or not archive.is_file():
-        raise BackupError(f"backup archive file does not exist: {archive}")
+        raise BackupError(
+            f"backup archive file does not exist: {archive}",
+            category="not_found",
+        )
 
     fileobj: IO[bytes] | None = None
     if is_encrypted_archive(archive):

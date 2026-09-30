@@ -10,7 +10,9 @@ from .models import LaunchConfig, Profile
 
 
 class ValidationError(ValueError):
-    pass
+    """Invalid user input with a stable CLI category set at the raise site."""
+
+    category = "invalid_input"
 
 
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https", "about"})

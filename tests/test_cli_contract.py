@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from typer.main import get_command
 from typer.testing import CliRunner
 
@@ -137,6 +138,47 @@ def test_error_category_contract():
     assert error_category("confirmation required; rerun with --yes") == "confirmation_required"
     assert error_category("metadata is corrupted") == "corrupted_data"
     assert error_category("unsafe path traversal") == "security_violation"
+
+
+def test_typed_errors_carry_their_category_at_source():
+    """Explicitly typed categories survive any future error-message rewording."""
+    import contextlib
+    import io as io_module
+
+    import pytest
+    from typer import Exit
+
+    from profiledock.cli_support import fail_exception
+    from profiledock.data_root import DataRootError
+    from profiledock.validation import ValidationError
+
+    def category_of(exc):
+        stderr = io_module.StringIO()
+        with pytest.raises(Exit):
+            with contextlib.redirect_stderr(stderr):
+                fail_exception(exc)
+        line = stderr.getvalue().splitlines()[0]
+        return line.split("[", 1)[1].split("]", 1)[0]
+
+    assert (
+        category_of(DataRootError("completely different future wording", category="security_violation"))
+        == "security_violation"
+    )
+    assert category_of(ValidationError("newly worded validation text")) == "invalid_input"
+    # Untyped raises keep falling back to the legacy message classifier.
+    assert category_of(DataRootError("path traversal is not allowed: /etc")) == "security_violation"
+    assert category_of(DataRootError("LOCALAPPDATA is not set")) == "storage_error"
+
+
+def test_untyped_data_root_error_still_exits_with_user_error():
+    from typer import Exit
+
+    from profiledock.cli_support import fail_exception
+    from profiledock.data_root import DataRootError
+
+    with pytest.raises(Exit) as exc_info:
+        fail_exception(DataRootError("wording A"))
+    assert exc_info.value.exit_code == EXIT_USER_ERROR
 
 
 def test_non_interactive_delete_requires_yes(tmp_path):
