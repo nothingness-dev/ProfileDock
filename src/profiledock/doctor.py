@@ -605,6 +605,42 @@ def check_orphan_directories(root: Path) -> DiagnosticCheck:
     )
 
 
+def _preserved_profile_entries(root: Path) -> list[Path]:
+    profiles_dir = DataPaths.from_root(root).profiles_dir
+    if not profiles_dir.exists():
+        return []
+    return sorted(
+        entry for entry in profiles_dir.iterdir() if entry.name.startswith((".quarantine_", ".deleting-"))
+    )
+
+
+def check_recoverable_profile_data(root: Path) -> DiagnosticCheck:
+    check_id = "recoverable_profile_data"
+    try:
+        entries = _preserved_profile_entries(root)
+    except OSError as exc:
+        return DiagnosticCheck(
+            id=check_id,
+            status=STATUS_FAILED,
+            summary=f"Cannot inspect preserved profile data: {exc}",
+            action="Check permissions on the profiles directory before attempting recovery.",
+        )
+    if not entries:
+        return DiagnosticCheck(
+            id=check_id,
+            status=STATUS_OK,
+            summary="No preserved restore or deletion data requires review.",
+        )
+    return DiagnosticCheck(
+        id=check_id,
+        status=STATUS_WARNING,
+        summary="Preserved profile data requires manual recovery review: "
+        + ", ".join(entry.name for entry in entries),
+        action="Keep these entries until their browser data is recovered or independently backed up. "
+        "Close all profiles before manual recovery; doctor does not restore or delete these entries.",
+    )
+
+
 def check_version_consistency() -> DiagnosticCheck:
     check_id = "version_consistency"
     runtime_ver = __version__
@@ -770,6 +806,7 @@ def run_diagnostics(root: Path) -> list[DiagnosticCheck]:
     stale_chk, _ = check_stale_running_state(root)
     checks.append(stale_chk)
     checks.append(check_orphan_directories(root))
+    checks.append(check_recoverable_profile_data(root))
     checks.append(check_version_consistency())
     checks.append(check_disk_space(root))
     checks.append(check_metadata_lock_state(paths.profiles_file))
@@ -793,6 +830,17 @@ def repair_environment(
         return all(
             not is_active_for_mutation(profile.data_dir, paths.runtime_dir / profile.id)
             for profile in profiles
+        )
+
+    recovery_check = check_recoverable_profile_data(root)
+    if recovery_check.status != STATUS_OK:
+        repairs.append(
+            DiagnosticCheck(
+                id="repair_preserved_profile_data",
+                status=recovery_check.status,
+                summary=recovery_check.summary,
+                action=recovery_check.action,
+            )
         )
 
     if runtime_dir.exists():
@@ -822,8 +870,6 @@ def repair_environment(
                     ".m-*",
                     ".temp_restore_*",
                     ".temp_migrating_*",
-                    ".quarantine_*",
-                    ".deleting-*",
                 ):
                     stale_temp_dirs.extend(profiles_dir.glob(pattern))
                 cleaned_temps = 0
@@ -986,10 +1032,19 @@ def _repair_recreate_and_reattach(
     if recreate_missing_directories:
         recreated_count = 0
         recreated_paths: list[Path] = []
+        preserved_entries = _preserved_profile_entries(paths.root)
         try:
             for p in doc.profiles:
                 p_data_path = Path(p.data_dir)
                 if not p_data_path.exists():
+                    if any(
+                        entry.name.startswith((f".quarantine_{p.id}_", f".deleting-{p.id}-"))
+                        for entry in preserved_entries
+                    ):
+                        raise StorageError(
+                            f"cannot recreate data for profile '{p.id}' while preserved restore or deletion "
+                            "data requires manual recovery review"
+                        )
                     if is_active_for_mutation(p.data_dir, paths.runtime_dir / p.id):
                         raise StorageError("cannot recreate data for an active profile")
                     ensure_within_root(p_data_path, paths.root)

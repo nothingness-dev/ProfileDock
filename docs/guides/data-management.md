@@ -159,3 +159,13 @@ profiledock doctor --repair
 ```
 
 Doctor can recover a valid metadata backup, migrate legacy metadata, remove verifiably stale runtime state, and clean known incomplete temporary operations. When recovery rewrites a corrupt `profiles.json` from its backup, the unreadable primary is first preserved beside it under a diagnostic name (`.profiles.json.corrupt-<hex>`) so nothing recoverable or diagnostic is lost. If primary and backup metadata are both corrupted, or runtime state is ambiguous, ProfileDock preserves evidence and requires manual review.
+
+Directories named `profiles/.quarantine_<id>_<suffix>` and `profiles/.deleting-<id>-<suffix>` contain original data staged during restore or deletion. An interruption can leave the only remaining browser session there. Doctor preserves these entries and reports `recoverable_profile_data`, even when a replacement profile directory exists or metadata is missing or corrupt. It does not automatically choose a copy to restore or decide that the original is disposable. Disposable restore and migration staging directories can still be cleaned under the metadata lock.
+
+Before manual recovery:
+
+1. Close every affected browser profile and stop other ProfileDock operations.
+2. Make an independent copy of each preserved entry. Check its profile ID, browser-data contents, and the metadata before choosing which copy to recover; keep separate copies rather than merging them.
+3. Recover the chosen data to its matching managed profile location, then run `profiledock doctor` again. Remove preserved entries manually only after recovery has been verified or an independent backup has been checked.
+
+`doctor --repair --recreate-missing` refuses to create an empty browser-data directory for a profile with matching preserved data. Review that data first. Preserved entries produce a warning; `doctor --strict` exits non-zero until the warning is resolved.

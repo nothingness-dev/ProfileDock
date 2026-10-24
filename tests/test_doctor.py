@@ -23,6 +23,7 @@ from profiledock.doctor import (
     check_playwright_package,
     check_profile_directories,
     check_python_version,
+    check_recoverable_profile_data,
     check_stale_running_state,
     repair_environment,
     run_diagnostics,
@@ -668,19 +669,235 @@ def test_repair_reattach_orphans(tmp_path):
     assert doc.profiles[0].name.startswith("Recovered-orphan123")
 
 
-def test_repair_incomplete_operations_cleanup(tmp_path):
+@pytest.mark.parametrize("name", [".m-abc123", ".temp_restore_abc123", ".temp_migrating_p1_abc123"])
+def test_repair_incomplete_operations_cleanup(tmp_path, name):
     layout = paths(tmp_path)
-    stale_temp = layout.profiles_dir / ".temp_restore_abc123"
-    stale_deletion = layout.profiles_dir / ".deleting-abc123-deadbeef"
+    stale_temp = layout.profiles_dir / name
     stale_temp.mkdir(parents=True)
-    stale_deletion.mkdir(parents=True)
     (stale_temp / "partial.txt").write_text("data", encoding="utf-8")
-    (stale_deletion / "browser-data").mkdir()
 
     repairs = repair_environment(tmp_path)
     assert any(r.id == "repair_incomplete_operations" for r in repairs)
     assert not stale_temp.exists()
-    assert not stale_deletion.exists()
+
+
+@pytest.mark.parametrize("prefix", [".quarantine_p1_", ".deleting-p1-"])
+@pytest.mark.parametrize("metadata_state", ["valid", "empty", "missing", "corrupt", "future"])
+def test_repair_preserves_original_data_regardless_of_metadata(tmp_path, prefix, metadata_state):
+    layout = paths(tmp_path)
+    preserved = layout.profiles_dir / f"{prefix}deadbeef"
+    browser_data = preserved / "browser-data"
+    browser_data.mkdir(parents=True)
+    payload = b"only remaining session copy\x00\xff"
+    session = browser_data / "session.bin"
+    session.write_bytes(payload)
+    if metadata_state == "valid":
+        profile = Profile(
+            "p1", "Work", "2026-01-01T00:00:00+00:00", str(layout.profiles_dir / "p1" / "browser-data")
+        )
+        value = {"schema_version": METADATA_SCHEMA_VERSION, "profiles": [profile.to_dict()]}
+        layout.profiles_file.write_text(json.dumps(value), encoding="utf-8")
+    elif metadata_state != "missing":
+        value = {
+            "schema_version": 999 if metadata_state == "future" else METADATA_SCHEMA_VERSION,
+            "profiles": [],
+        }
+        layout.profiles_file.write_text(
+            "broken json" if metadata_state == "corrupt" else json.dumps(value), encoding="utf-8"
+        )
+
+    for _ in range(2):
+        repairs = repair_environment(tmp_path)
+        assert session.read_bytes() == payload
+        warning = next(r for r in repairs if r.id == "repair_preserved_profile_data")
+        assert warning.status == STATUS_WARNING
+        assert preserved.name in warning.summary
+        assert "independently backed up" in warning.action
+
+
+def test_repair_preserves_all_originals_even_with_replacement_data(tmp_path):
+    layout = paths(tmp_path)
+    final = layout.profiles_dir / "p1" / "browser-data"
+    final.mkdir(parents=True)
+    (final / "session.txt").write_text("replacement", encoding="utf-8")
+    preserved = []
+    for name in (".quarantine_p1_first", ".quarantine_p1_second", ".deleting-p1-third"):
+        directory = layout.profiles_dir / name / "browser-data"
+        directory.mkdir(parents=True)
+        session = directory / "session.txt"
+        session.write_text(name, encoding="utf-8")
+        preserved.append(session)
+
+    repair_environment(tmp_path)
+
+    assert (final / "session.txt").read_text(encoding="utf-8") == "replacement"
+    for session in preserved:
+        assert session.read_text(encoding="utf-8") == session.parent.parent.name
+
+
+@pytest.mark.parametrize("prefix", [".quarantine_p1_", ".deleting-p1-"])
+def test_recreate_missing_refuses_to_shadow_preserved_data(tmp_path, prefix):
+    layout = paths(tmp_path)
+    final = layout.profiles_dir / "p1" / "browser-data"
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(final))
+    save_metadata(
+        MetadataDocument(METADATA_SCHEMA_VERSION, [profile]), layout.profiles_file, layout.profiles_dir
+    )
+    original = layout.profiles_dir / f"{prefix}deadbeef" / "browser-data"
+    original.mkdir(parents=True)
+    (original / "session.txt").write_text("original", encoding="utf-8")
+
+    repairs = repair_environment(tmp_path, recreate_missing_directories=True, reattach_orphans=True)
+
+    assert not final.exists()
+    assert (original / "session.txt").read_text(encoding="utf-8") == "original"
+    assert any(r.status == STATUS_FAILED and "manual recovery review" in r.summary for r in repairs)
+    assert [p.id for p in load_metadata(layout.profiles_file).profiles] == ["p1"]
+
+
+def test_repair_does_not_inspect_preserved_directory_trees(tmp_path):
+    layout = paths(tmp_path)
+    preserved = layout.profiles_dir / ".quarantine_p1_deadbeef"
+    preserved.mkdir()
+    scratch = layout.profiles_dir / ".temp_restore_abc123"
+    scratch.mkdir()
+    from profiledock.doctor import ensure_tree_safe
+
+    def guard(target, root):
+        assert target != preserved
+        return ensure_tree_safe(target, root)
+
+    with patch("profiledock.doctor.ensure_tree_safe", side_effect=guard):
+        repair_environment(tmp_path)
+
+    assert preserved.is_dir()
+    assert not scratch.exists()
+
+
+def test_repair_preserves_interrupted_restore_before_finalization(tmp_path):
+    from profiledock.backup import create_backup_archive
+    from profiledock.profile_manager import ProfileManager
+    from profiledock.restore import _replace_with_retry, restore_backup_archive
+
+    layout = paths(tmp_path)
+    manager = ProfileManager(layout)
+    profile = manager.create("Work")
+    session = Path(profile.data_dir) / "session.txt"
+    session.write_text("archive", encoding="utf-8")
+    archive = tmp_path / "backup.tar.gz"
+    create_backup_archive([profile], layout, archive)
+    session.write_text("original", encoding="utf-8")
+
+    def interrupt_finalization(source, target):
+        if source.parent.name.startswith(".temp_restore_"):
+            raise KeyboardInterrupt("interrupted before finalization")
+        return _replace_with_retry(source, target)
+
+    with patch("profiledock.restore._replace_with_retry", side_effect=interrupt_finalization):
+        with pytest.raises(KeyboardInterrupt):
+            restore_backup_archive(archive, layout, overwrite=True)
+    assert not session.exists()
+    original = next(layout.profiles_dir.glob(f".quarantine_{profile.id}_*")) / "browser-data" / "session.txt"
+
+    repair_environment(tmp_path)
+
+    assert original.read_text(encoding="utf-8") == "original"
+    assert not session.exists()
+    assert manager.get(profile.id).name == "Work"
+
+
+def test_repair_preserves_interrupted_deletion_before_metadata_commit(tmp_path):
+    from profiledock.profile_manager import ProfileManager
+
+    layout = paths(tmp_path)
+    manager = ProfileManager(layout)
+    profile = manager.create("Work")
+    session = Path(profile.data_dir) / "session.txt"
+    session.write_text("original", encoding="utf-8")
+    with patch("profiledock.profile_manager.remove_profile_atomic", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            manager.delete(profile.id)
+    original = next(layout.profiles_dir.glob(f".deleting-{profile.id}-*")) / "browser-data" / "session.txt"
+
+    repair_environment(tmp_path)
+
+    assert original.read_text(encoding="utf-8") == "original"
+    assert not session.exists()
+    assert manager.get(profile.id).name == "Work"
+
+
+def test_recoverable_data_check_reports_preserved_entries_only(tmp_path):
+    layout = paths(tmp_path)
+    assert check_recoverable_profile_data(tmp_path).status == STATUS_OK
+    for name in (".quarantine_p1_deadbeef", ".deleting-p1-deadbeef", ".temp_restore_abc123"):
+        (layout.profiles_dir / name).mkdir()
+
+    check = check_recoverable_profile_data(tmp_path)
+
+    assert check.status == STATUS_WARNING
+    assert ".quarantine_p1_deadbeef" in check.summary
+    assert ".deleting-p1-deadbeef" in check.summary
+    assert ".temp_restore_abc123" not in check.summary
+
+
+def test_recoverable_data_check_reports_inspection_failure(tmp_path):
+    layout = paths(tmp_path)
+    real_iterdir = Path.iterdir
+
+    def unreadable(directory):
+        if directory == layout.profiles_dir:
+            raise PermissionError("profiles are unreadable")
+        return real_iterdir(directory)
+
+    with patch.object(Path, "iterdir", unreadable):
+        check = check_recoverable_profile_data(tmp_path)
+
+    assert check.status == STATUS_FAILED
+    assert "Cannot inspect preserved profile data" in check.summary
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_doctor_json_reports_preservation_and_obeys_strict_mode(tmp_path, strict):
+    layout = paths(tmp_path)
+    session = layout.profiles_dir / ".quarantine_p1_deadbeef" / "browser-data" / "session.bin"
+    session.parent.mkdir(parents=True)
+    session.write_bytes(b"original session")
+    argv = ["--data-root", str(tmp_path), "doctor", "--repair", "--yes", "--json"]
+    if strict:
+        argv.append("--strict")
+    with patch(
+        "profiledock.cli.run_diagnostics", side_effect=lambda root: [check_recoverable_profile_data(root)]
+    ):
+        result = runner.invoke(app, argv)
+
+    assert result.exit_code == (EXIT_USER_ERROR if strict else EXIT_SUCCESS), result.output
+    assert result.stderr == ""
+    envelope = json.loads(result.stdout)
+    assert set(envelope) == {"output_version", "command", "data"}
+    data = envelope["data"]
+    assert set(data) == {"checks", "repairs", "healthy", "strict_healthy"}
+    assert data["healthy"] is True
+    assert data["strict_healthy"] is False
+    assert data["checks"][0]["id"] == "recoverable_profile_data"
+    assert data["checks"][0]["status"] == STATUS_WARNING
+    assert any(r["id"] == "repair_preserved_profile_data" for r in data["repairs"])
+    assert not any(r["id"] == "repair_incomplete_operations" for r in data["repairs"])
+    assert session.read_bytes() == b"original session"
+
+
+def test_repair_preserves_original_data_when_metadata_cleanup_is_locked(tmp_path):
+    from profiledock.storage import MetadataLockedError
+
+    layout = paths(tmp_path)
+    session = layout.profiles_dir / ".deleting-p1-deadbeef" / "browser-data" / "session.bin"
+    session.parent.mkdir(parents=True)
+    session.write_bytes(b"original session")
+    with patch("profiledock.doctor.metadata_lock", side_effect=MetadataLockedError("busy")):
+        repairs = repair_environment(tmp_path)
+
+    assert session.read_bytes() == b"original session"
+    assert any(r.id == "repair_preserved_profile_data" and r.status == STATUS_WARNING for r in repairs)
+    assert any(r.id == "repair_incomplete_operations" and r.status == STATUS_WARNING for r in repairs)
 
 
 def test_repair_recreate_missing_directories(tmp_path):
@@ -776,6 +993,7 @@ def test_run_diagnostics_includes_new_checks(tmp_path):
     ids = [c.id for c in checks]
     assert "disk_space" in ids
     assert "metadata_lock_state" in ids
+    assert "recoverable_profile_data" in ids
 
 
 def test_check_metadata_lock_state_reports_stuck_lock(tmp_path):
@@ -970,7 +1188,7 @@ def test_repair_temp_cleanup_retries_through_transient_file_locks(tmp_path, monk
     from profiledock import doctor as doctor_module
 
     layout = paths(tmp_path)
-    stale_temp = layout.profiles_dir / ".deleting-abc123-deadbeef"
+    stale_temp = layout.profiles_dir / ".temp_restore_abc123"
     stale_temp.mkdir(parents=True)
 
     real_rmtree = shutil_module.rmtree

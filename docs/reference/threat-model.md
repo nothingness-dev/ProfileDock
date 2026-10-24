@@ -152,12 +152,12 @@ Protections:
 - Restore and deletion quarantine replaced directories and restore them when a pre-commit step fails.
 - Migration copies into temporary directories, verifies complete file manifests, detects source changes, and rolls back incomplete destination changes.
 - Source removal stages tracked source entries through same-parent renames and rolls them back if staging fails.
-- Doctor can identify and safely clean recognized stale temporary and quarantine directories under the data root.
+- Doctor cleans recognized disposable restore and migration staging directories under the metadata lock. It preserves restore quarantines and staged deletions for manual recovery review because their names and current metadata do not establish that the operation committed.
 
 Residual risks:
 
 - Power loss, kernel failure, disk failure, or forced termination during the final rename/cleanup window can leave a recoverable quarantine or temporary directory.
-- Cleanup failure after a committed operation may leave extra private files that require `doctor --repair` or manual review.
+- Cleanup failure after a committed operation may leave extra private files. Doctor can clean disposable staging data, while preserved restore quarantines and staged deletions require manual recovery or independently verified backups before removal.
 - ProfileDock does not provide a general journal, multi-disk transaction, or crash-consistent guarantee for filesystems that do not honor atomic rename and `fsync` semantics.
 
 ### Sensitive logging

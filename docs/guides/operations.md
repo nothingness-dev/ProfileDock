@@ -98,7 +98,7 @@ If the browser was terminated externally, run `profiledock doctor`. Do not delet
 
 ### Profile data directory is missing
 
-Run `profiledock doctor`. If the directory was deleted and no backup exists, `doctor --repair --recreate-missing` can create an empty directory, but it cannot recover the previous browser session.
+Run `profiledock doctor`. If it reports preserved restore or deletion data, follow the [recovery guidance](data-management.md#recovery) before recreating anything. If the directory was deleted and no preserved data or backup exists, `doctor --repair --recreate-missing` can create an empty directory, but it cannot recover the previous browser session.
 
 ### Metadata is corrupted
 

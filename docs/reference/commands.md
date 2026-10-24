@@ -319,6 +319,8 @@ Options:
 
 Checks Python, storage, metadata, browser availability, runtime state, directories, orphan data, version consistency, free disk space on the data root, metadata-lock availability, and proxy/timezone coherence of profile presets. Repairs include stale-state cleanup (including unreadable running-state files), temporary-operation cleanup, valid metadata recovery (the unreadable primary is preserved under a diagnostic name before recovery), legacy metadata migration, and explicitly requested directory repairs. Active or ambiguous profile state blocks unsafe mutation; a requested repair that cannot complete is reported as a failed repair instead of being silently skipped. Requesting `--recreate-missing` or `--reattach-orphans` with `--json` without `--yes` fails on stderr instead of prompting; supply `--yes` for automated runs.
 
+Restore quarantines (`profiles/.quarantine_*`) and staged deletions (`profiles/.deleting-*`) are preserved for manual recovery review. Doctor reports them with the `recoverable_profile_data` warning and never removes them automatically, including with `--repair --yes`. `--recreate-missing` refuses to create an empty directory for a profile with matching preserved data. See [Recovery](../guides/data-management.md#recovery) before moving or removing these entries.
+
 ## `migrate`
 
 ```text

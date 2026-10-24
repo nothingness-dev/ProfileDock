@@ -130,7 +130,7 @@ def doctor_command(
             "checks": [c.to_dict() for c in checks],
             "repairs": [r.to_dict() for r in repairs],
             "healthy": not has_failed,
-            "strict_healthy": not strict_failed,
+            "strict_healthy": not (has_failed or has_warning),
         }
         emit_json("doctor", payload)
         if strict_failed:
