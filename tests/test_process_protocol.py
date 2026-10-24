@@ -672,9 +672,9 @@ def test_direct_launch_state_failure_stops_browser(tmp_path):
     assert not (data_dir.parent / "running.json").exists()
 
 
-def test_direct_launch_survives_unavailable_process_identity(tmp_path):
+def test_direct_launch_rejects_unavailable_process_identity(tmp_path):
 
-    from profiledock.process_manager import get_status, start_direct_chrome
+    from profiledock.process_manager import BrowserLaunchError, _read_error, error_path, start_direct_chrome
 
     data_dir = tmp_path / "profile-unverified" / "browser-data"
     data_dir.mkdir(parents=True)
@@ -682,32 +682,16 @@ def test_direct_launch_survives_unavailable_process_identity(tmp_path):
     executable.write_text("browser", encoding="utf-8")
     process = type("Process", (), {"pid": 12345})()
 
-    signaled = {"done": False}
-
-    def fake_run(*args, **kwargs):
-        signaled["done"] = True
-        return type("Completed", (), {"returncode": 0})()
-
-    def fake_alive(pid):
-
-        return not signaled["done"]
-
     with (
         patch("profiledock.process_manager.subprocess.Popen", return_value=process),
         patch("profiledock.process_manager._get_process_create_time", return_value=None),
         patch("profiledock.process_manager._stop_process") as stop_process,
-        patch("profiledock.process_manager.subprocess.run", side_effect=fake_run),
-        patch("profiledock.process_manager._alive", side_effect=fake_alive),
     ):
-        state = start_direct_chrome(str(data_dir), tabs=1, executable_path=executable)
-        assert state["pid"] == 12345
-        assert state["process_create_time"] is None
-        stop_process.assert_not_called()
-
-        assert get_status(str(data_dir)) == "running"
-
-        close_controller(str(data_dir))
-        assert not state_path(str(data_dir)).exists()
+        with pytest.raises(BrowserLaunchError, match="identity could not be recorded"):
+            start_direct_chrome(str(data_dir), tabs=1, executable_path=executable)
+    stop_process.assert_called_once_with(process)
+    assert not state_path(str(data_dir)).exists()
+    assert _read_error(error_path(str(data_dir)))["error_type"] == "process_identity_unavailable"
 
 
 def test_direct_close_still_detects_pid_reuse_with_matching_platform(tmp_path):

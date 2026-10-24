@@ -96,6 +96,14 @@ profiledock close Work
 
 If the browser was terminated externally, run `profiledock doctor`. Do not delete ambiguous `running.json` manually until you confirm no related process or controller is active.
 
+### Browser process identity cannot be verified
+
+A Direct launch must record its browser's process creation time. If that fails, ProfileDock stops the child it just spawned and reports a launch error. If cleanup cannot complete, the runtime record is retained so another launch or destructive operation cannot bypass it.
+
+For an existing session, an unavailable creation time or invalid recorded identity prevents browser signals and Direct automation. Status reports an error and preserves the runtime file. Windows access-denied and failed exit-status queries also preserve the activity guard. Delete, backup, restore overwrite, migration, and doctor cleanup treat the session conservatively. A Playwright controller that has exited also keeps its runtime record when its remaining browser cannot be stopped or verified.
+
+Identify the affected browser using its profile user-data directory and close it through the browser or operating-system tools. Verify that no process or controller still uses that profile before manually reviewing its `runtime/<id>/running.json` and `controller.error`. Doctor will not invent a missing timestamp or automatically remove ambiguous identity records.
+
 ### Profile data directory is missing
 
 Run `profiledock doctor`. If it reports preserved restore or deletion data, follow the [recovery guidance](data-management.md#recovery) before recreating anything. If the directory was deleted and no preserved data or backup exists, `doctor --repair --recreate-missing` can create an empty directory, but it cannot recover the previous browser session.

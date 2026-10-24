@@ -79,9 +79,11 @@ Protections:
 
 - Direct Engine records the browser PID and process creation time.
 - A Direct Engine launch fails and stops the spawned browser if process identity cannot be recorded.
-- Status and close operations compare the current process creation time with the recorded value.
+- Direct running status, DevTools access, and saved-PID termination require a valid recorded creation time that exactly matches the live process. Forceful termination rechecks identity before signalling again.
+- Missing, boolean, non-positive, and non-finite creation times cannot authorize a browser PID. Unavailable live identity retains a conservative activity guard instead of authorizing a signal or destructive profile mutation.
 - ProfileDock refuses to signal malformed or unverified Direct Engine state.
-- A recycled PID with a different creation time is treated as stale and is never terminated by ProfileDock.
+- A different creation time never authorizes termination. Records that cannot safely be classified remain available for manual review.
+- Failed startup cleanup and unverifiable orphan browsers retain runtime state for manual review.
 
 Residual risks:
 

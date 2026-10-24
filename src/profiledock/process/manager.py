@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from .direct import _close_direct
-from .errors import ProfileRunningError
+from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _terminate_matching_process
 from .playwright import _close_playwright
 from .state import (
@@ -12,6 +12,7 @@ from .state import (
     _unlink_quietly,
     _upgrade_legacy_state,
     _valid_direct_state,
+    _valid_process_create_time,
     _valid_state,
     error_path,
     state_path,
@@ -72,13 +73,20 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
             if not _valid_direct_state(state, Path(data_dir).parent.name):
                 return "error"
             pid = state["pid"]
-            if pid > 0 and _is_matching_process_impl(pid, state.get("process_create_time")):
-                if state.get("closing"):
-                    return "closing"
-                return "running"
+            if pid > 0:
+                if _is_matching_process_impl(
+                    pid, state.get("process_create_time"), require_verification=True
+                ):
+                    if state.get("closing"):
+                        return "closing"
+                    return "running"
+                if _is_matching_process_impl(pid, state.get("process_create_time")):
+                    return "error"
             launcher_pid = state["launcher_pid"]
             if pid == 0 and launcher_pid > 0 and _launcher_starting(state):
                 return "starting"
+            if pid == 0:
+                return "error"
             if state.get("closing"):
                 if clean_stale:
                     _unlink_quietly(path)
@@ -95,6 +103,8 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
             if pid > 0 and _alive_impl(pid):
                 return "closing"
             if clean_stale:
+                if not _reap_recorded_browser(state, timeout=1.0):
+                    return "error"
                 _unlink_quietly(path)
                 return "stopped"
             return "stale"
@@ -167,15 +177,11 @@ def is_active_for_mutation(data_dir: str, runtime_dir: Path | None = None) -> bo
         if not _valid_direct_state(state, profile_id):
             return True
         pid = int(state.get("pid", -1))
-        launcher_pid = int(state.get("launcher_pid", -1))
-        return _is_matching_process_impl(pid, state.get("process_create_time")) or (
-            pid == 0 and _alive_impl(launcher_pid)
-        )
+        return pid == 0 or _is_matching_process_impl(pid, state.get("process_create_time"))
     upgraded = dict(state)
     if not _valid_state(upgraded, profile_id):
         return True
     controller_pid = int(upgraded.get("controller_pid", -1))
-    launcher_pid = int(upgraded.get("launcher_pid", -1))
 
     from profiledock.process_manager import _is_matching_process as _matching_impl
 
@@ -203,6 +209,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
     from profiledock.process_manager import (
         _get_process_create_time as _get_process_create_time_impl,
     )
+    from profiledock.process_manager import _is_matching_process as _is_matching_process_impl
     from profiledock.process_manager import is_running as _is_running_impl
 
     path = state_path(data_dir, runtime_dir)
@@ -222,11 +229,14 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
         initial_pid = int(initial_state.get("pid", -1))
         expected_create_time = initial_state.get("process_create_time")
         if initial_pid > 0 and _alive_impl(initial_pid):
-            actual_create_time = _get_process_create_time_impl(initial_pid)
+            try:
+                actual_create_time = _get_process_create_time_impl(initial_pid)
+            except OSError:
+                actual_create_time = None
 
             if (
-                expected_create_time is not None
-                and actual_create_time is not None
+                _valid_process_create_time(expected_create_time)
+                and _valid_process_create_time(actual_create_time)
                 and abs(actual_create_time - expected_create_time) >= 2.0
             ):
                 _unlink_quietly(path)
@@ -234,16 +244,27 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
                     "profile process is not running (PID was reused by another process)", stopped=True
                 )
     if initial_state and initial_state.get("engine") != "direct":
+        if not _valid_state(initial_state, Path(data_dir).parent.name):
+            raise ProfileRunningError(
+                "profile running state is invalid; refusing unauthenticated controller access"
+            )
         raw_controller_pid = initial_state.get("controller_pid")
         raw_browser_pid = initial_state.get("browser_pid")
         controller_pid = raw_controller_pid if type(raw_controller_pid) is int else 0
         if controller_pid > 0 and not _alive_impl(controller_pid) and not initial_state.get("closing"):
             if type(raw_browser_pid) is int and raw_browser_pid > 0:
-                _terminate_matching_process(
+                stopped = _terminate_matching_process(
                     raw_browser_pid,
                     initial_state.get("browser_create_time"),
                     min(max(timeout, 0.1), 5),
                 )
+                if not stopped and (
+                    not _valid_process_create_time(initial_state.get("browser_create_time"))
+                    or _is_matching_process_impl(raw_browser_pid, initial_state.get("browser_create_time"))
+                ):
+                    raise BrowserLaunchError(
+                        "browser process could not be stopped or verified; runtime state was retained"
+                    )
             _unlink_quietly(path)
             raise ProfileRunningError("profile is not running", stopped=True)
     if not _is_running_impl(data_dir, runtime_dir):

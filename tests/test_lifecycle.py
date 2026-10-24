@@ -279,7 +279,8 @@ def test_is_matching_process_rejects_garbage_identity():
     pid = os.getpid()
     assert _is_matching_process(pid, "not-a-time", require_verification=True) is False
     assert _is_matching_process(pid, "not-a-time", require_verification=False) is False
-    assert _is_matching_process(pid, None, require_verification=True) is True
+    assert _is_matching_process(pid, None, require_verification=True) is False
+    assert _is_matching_process(pid, None, require_verification=False) is True
 
 
 def test_playwright_launch_defaults_to_visible_and_passes_timeouts(tmp_path):

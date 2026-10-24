@@ -9,7 +9,7 @@ from pathlib import Path
 from subprocess import Popen
 from typing import IO, Any
 
-from .state import _MAX_ERROR_BYTES
+from .state import _MAX_ERROR_BYTES, _valid_process_create_time
 
 if sys.platform == "win32":
 
@@ -55,7 +55,7 @@ def _get_process_create_time(pid: int) -> float | None:
     if sys.platform == "win32":
         kernel32, filetime_type, _wintypes = _kernel32()
 
-        handle = kernel32.OpenProcess(0x1000 | 0x0400, False, pid)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
             return None
         creation_time = filetime_type()
@@ -98,7 +98,7 @@ def _get_process_create_time(pid: int) -> float | None:
                                 break
                     if boot_epoch is not None:
                         return boot_epoch + (starttime_ticks / clock_ticks)
-                    return starttime_ticks
+                    return None
         except (OSError, ValueError, IndexError, AttributeError):
             pass
     return None
@@ -141,15 +141,20 @@ def _is_matching_process(
     from profiledock.process_manager import _alive as _alive_impl
     from profiledock.process_manager import _get_process_create_time as _get_process_create_time_impl
 
-    if pid < 1 or not _alive_impl(pid):
+    if type(pid) is not int or pid < 1 or not _alive_impl(pid):
         return False
     if expected_start_time is None:
-        return True
-    if not isinstance(expected_start_time, (int, float)):
-        return False
-    actual_start_time = _get_process_create_time_impl(pid)
-    if actual_start_time is None:
         return not require_verification
+    if not _valid_process_create_time(expected_start_time):
+        return False
+    try:
+        actual_start_time = _get_process_create_time_impl(pid)
+    except OSError:
+        return not require_verification
+    if not _valid_process_create_time(actual_start_time):
+        return not require_verification
+    if require_verification:
+        return actual_start_time == expected_start_time
     return abs(actual_start_time - expected_start_time) < 2.0
 
 
@@ -161,11 +166,11 @@ def _alive(pid: int) -> bool:
 
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
-            return False
+            return ctypes.get_last_error() == 5
         exit_code = wintypes.DWORD()
         try:
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return False
+                return True
             return exit_code.value == 259  # type: ignore[no-any-return]  # DWORD.value is int
         finally:
             kernel32.CloseHandle(handle)

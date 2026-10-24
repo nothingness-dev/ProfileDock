@@ -4,7 +4,7 @@ import os
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from uuid import uuid4
 
 from ..fsops import replace_with_retry as _replace_with_retry
@@ -119,6 +119,15 @@ def _atomic_private_json(path: Path, value: dict[str, Any]) -> None:
 StateDict = dict[str, Any]
 
 
+def _valid_process_create_time(value: object) -> TypeGuard[int | float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
 def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
     if value.get("engine") != "playwright" or set(value) - _PLAYWRIGHT_STATE_FIELDS:
         return False
@@ -166,7 +175,7 @@ def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
     if (
         "browser_create_time" in value
         and value["browser_create_time"] is not None
-        and not isinstance(value["browser_create_time"], (int, float))
+        and not _valid_process_create_time(value["browser_create_time"])
     ):
         return False
     if "headless" in value and type(value["headless"]) is not bool:
@@ -202,7 +211,7 @@ def _valid_direct_state(value: StateDict, profile_id: str) -> bool:
     pid = value["pid"]
     process_create_time = value.get("process_create_time")
 
-    if pid > 0 and process_create_time is not None and not isinstance(process_create_time, (int, float)):
+    if pid > 0 and not _valid_process_create_time(process_create_time):
         return False
     if not isinstance(value.get("started_at"), str):
         return False

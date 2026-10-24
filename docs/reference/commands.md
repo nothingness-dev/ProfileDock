@@ -261,7 +261,7 @@ Options:
 
 Proxy strings with embedded credentials are accepted by the Playwright engine and are always redacted to `user:***@host` in `show`, `config show`, and logs. The Direct engine supports only credentialess proxies via `--proxy-server`.
 
-Playwright launches open a visible Chromium window by default; pass `--headless` for a background Playwright launch. The Direct engine does not accept `--headless`. The command returns only after the controller and browser are fully ready, and a failed startup rolls back all runtime artifacts. When no tab count or preset exists, interactive mode prompts. Non-interactive mode requires `--tabs`. Start URLs cannot outnumber tabs. Duplicate launch is refused while the profile is starting or already running. Launch writes runtime state outside `browser-data` and records the launch timestamp after success.
+Playwright launches open a visible Chromium window by default; pass `--headless` for a background Playwright launch. The Direct engine does not accept `--headless`. A Direct launch must record a valid browser process creation time before reporting success; it stops its owned child if that identity cannot be recorded. Runtime artifacts are removed after successful startup rollback, while a cleanup failure retains the runtime guard for manual review. When no tab count or preset exists, interactive mode prompts. Non-interactive mode requires `--tabs`. Start URLs cannot outnumber tabs. Duplicate launch is refused while the profile is starting or already running. Launch writes runtime state outside `browser-data` and records the launch timestamp after success.
 
 Batch mode (`--tag TAG` or `--all`) launches each matching profile in metadata order with the same per-launch overrides (`--tabs`, `--engine`, `--url`, identity presets apply to every profile). A per-profile failure is reported and never aborts the rest of the batch; the command prints one line per profile plus a `N started, M failed` summary, or a per-profile outcome array with `--json`. Specify exactly one profile selector: a profile, `--tag`, or `--all`. `--json` is available only for batch mode. Tag with `profiledock tags PROFILE TAG...`.
 
@@ -277,6 +277,8 @@ profiledock close --all [--timeout SECONDS]
 ```
 
 Requests graceful Playwright context shutdown or safely terminates the verified Direct browser process. `--timeout SECONDS` bounds how long the command waits for the browser and controller to terminate and for persistent data to flush (default: 15). The command returns only after the state file is removed and the recorded browser process has exited; a stuck browser is terminated only when its recorded process identity matches. Crashed runtime state is recovered automatically, and a browser process is never signalled unless its identity matches the recorded process. Missing, stale, malformed, or unverifiable state is handled conservatively.
+
+Saved-PID termination requires an exact creation-time match and rechecks identity before forceful escalation. Unverified Direct records and unverifiable Playwright orphan browsers retain their runtime state and block destructive profile changes. See [process identity troubleshooting](../guides/operations.md#browser-process-identity-cannot-be-verified) before manually removing ambiguous state.
 
 With `--all`/`-a`, every profile is closed in turn and already-stopped profiles are counted rather than treated as errors. Specify either one profile or `--all`, not both.
 
