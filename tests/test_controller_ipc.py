@@ -712,7 +712,11 @@ def test_execute_ipc_command_stale_generation_rejected():
     mock_context = MagicMock()
     mock_context.pages = [mock_page]
 
-    cmd = {"cmd": "close_tab", "token": "tok", "args": {"index": 0, "generation": 1}}
+    cmd = {
+        "cmd": "close_tab",
+        "token": "tok",
+        "args": {"index": 0, "generation": controller_module._tabs_generation + 1},
+    }
     resp, _ = _execute_ipc_command(cmd, mock_context, token="tok")
     assert resp["status"] == "error"
     assert "stale" in resp["message"]
