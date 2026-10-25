@@ -15,21 +15,59 @@ def _resolve(manager: Any, profile_id: str) -> Any:
     return manager.resolve(profile_id)
 
 
-def _identity_kwargs(profile: Any) -> dict[str, Any]:
-    cfg = getattr(profile, "launch_config", None)
-    kwargs: dict[str, Any] = {}
-    if cfg is not None:
-        for field in ("proxy", "user_agent", "locale", "timezone"):
-            value = getattr(cfg, field, None)
-            if value:
-                kwargs[field] = value
-    return kwargs
+def _start_profile(profile: Any, *, headless: bool, tabs: int | None = None) -> dict[str, Any]:
+    from ..cli import runtime_path, start_controller, start_direct_chrome
+    from ..launch_service import (
+        build_launch_plan,
+        controller_launch_options,
+        direct_launch_options,
+        resolve_launch_tabs,
+    )
+
+    plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, tabs) or 1)
+    runtime = runtime_path(profile)
+    if plan.engine == "direct":
+        if headless:
+            raise ValueError("headless requires the Playwright engine; launch Direct profiles explicitly")
+        start_direct_chrome(profile.data_dir, plan.tabs, runtime_dir=runtime, **direct_launch_options(plan))
+    else:
+        start_controller(
+            profile.data_dir,
+            plan.tabs,
+            runtime_dir=runtime,
+            headless=headless,
+            **controller_launch_options(plan),
+        )
+    result = {"profile_id": profile.id, "status": "started", "tabs": plan.tabs, "engine": plan.engine}
+    try:
+        _get_manager().mark_launched(profile.id)
+    except Exception:
+        result["warning"] = "browser launched but launch timestamp was not saved"
+    return result
 
 
-def _send_ipc(data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
-    from ..cli import send_controller_command
+def _send_ipc(
+    profile: Any, cmd: str, args: dict[str, Any] | None = None, *, auto_start_headless: bool = False
+) -> dict[str, Any]:
+    from ..cli import runtime_path, send_controller_command
+    from ..process_manager import ProfileRunningError, get_status
 
-    return send_controller_command(data_dir, cmd=cmd, args=args, **kwargs)
+    runtime = runtime_path(profile)
+    status = get_status(profile.data_dir, runtime_dir=runtime)
+    launch_result: dict[str, Any] = {}
+    if status != "running":
+        if status in {"stopped", "crashed"} and auto_start_headless:
+            launch_result = _start_profile(profile, headless=True)
+        else:
+            raise ProfileRunningError(
+                f"profile '{profile.id}' is {status}; launch it first or finish the current operation"
+            )
+    result = send_controller_command(
+        profile.data_dir, cmd=cmd, args=args, runtime_dir=runtime, auto_start_headless=False
+    )
+    if "warning" in launch_result:
+        result["warning"] = launch_result["warning"]
+    return result
 
 
 class MCPToolDispatcher:
@@ -54,14 +92,6 @@ class MCPToolDispatcher:
             return {"profiles": profiles}
         if name == "profile_launch":
             profile = _resolve(manager, str(args.get("profile_id", "")))
-            from ..cli import start_controller, start_direct_chrome
-            from ..launch_service import (
-                build_launch_plan,
-                controller_launch_options,
-                direct_launch_options,
-                resolve_launch_tabs,
-            )
-
             runtime = runtime_path(profile)
             status = get_status(profile.data_dir, runtime_dir=runtime)
             if status == "running":
@@ -72,63 +102,35 @@ class MCPToolDispatcher:
                     auto_start_headless=False,
                 )
                 return {"profile_id": profile.id, "status": "attached", "tabs": result["tabs"]}
-            if status in {"starting", "closing"}:
-                raise ValueError(f"profile is {status}; retry after the operation finishes")
-            headless = args.get("headless", False)
-            tabs = resolve_launch_tabs(profile, args.get("tabs")) or 1
-            plan = build_launch_plan(profile, tabs=tabs)
-            if plan.engine == "direct":
-                if headless:
-                    raise ValueError("headless requires the Playwright engine")
-                start_direct_chrome(
-                    profile.data_dir, plan.tabs, runtime_dir=runtime, **direct_launch_options(plan)
-                )
-            else:
-                start_controller(
-                    profile.data_dir,
-                    plan.tabs,
-                    runtime_dir=runtime,
-                    headless=headless,
-                    **controller_launch_options(plan),
-                )
-            result = {"profile_id": profile.id, "status": "started", "tabs": plan.tabs, "engine": plan.engine}
-            try:
-                manager.mark_launched(profile.id)
-            except Exception:
-                result["warning"] = "browser launched but launch timestamp was not saved"
-            return result
+            if status not in {"stopped", "crashed"}:
+                raise ValueError(f"profile is {status}; resolve its runtime state before launching")
+            return _start_profile(profile, headless=args.get("headless", False), tabs=args.get("tabs"))
         if name in {"profile_read_state", "profile_get_snapshot", "profile_eval", "profile_interact"}:
             profile = _resolve(manager, str(args.get("profile_id", "")))
             tab = args.get("tab_index", 0)
             if name == "profile_read_state":
-                return send_controller_command(
-                    profile.data_dir,
+                return _send_ipc(
+                    profile,
                     cmd="read_page",
                     args={"tab": tab},
-                    runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
-                    **_identity_kwargs(profile),
+                    auto_start_headless=True,
                 )
             if name == "profile_get_snapshot":
-                return send_controller_command(
-                    profile.data_dir,
+                return _send_ipc(
+                    profile,
                     cmd="snapshot",
                     args={"tab": tab},
-                    runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
-                    **_identity_kwargs(profile),
+                    auto_start_headless=True,
                 )
             if name == "profile_eval":
-                return send_controller_command(
-                    profile.data_dir,
+                return _send_ipc(
+                    profile,
                     cmd="eval",
                     args={"script": args.get("script", ""), "tab": tab},
-                    runtime_dir=runtime_path(profile),
-                    auto_start_headless=False,
-                    **_identity_kwargs(profile),
+                    auto_start_headless=True,
                 )
-            return send_controller_command(
-                profile.data_dir,
+            return _send_ipc(
+                profile,
                 cmd="interact",
                 args={
                     "action": args.get("action", ""),
@@ -136,9 +138,6 @@ class MCPToolDispatcher:
                     "value": args.get("value"),
                     "tab": tab,
                 },
-                runtime_dir=runtime_path(profile),
-                auto_start_headless=False,
-                **_identity_kwargs(profile),
             )
         if name == "profile_close":
             from ..cli import close_controller
@@ -152,12 +151,10 @@ class MCPToolDispatcher:
 
             urls = args.get("urls")
             res = _send_ipc(
-                profile.data_dir,
+                profile,
                 "cookies",
                 args={"urls": urls} if urls is not None else {},
-                runtime_dir=runtime_path(profile),
                 auto_start_headless=True,
-                **_identity_kwargs(profile),
             )
             cookies = _apply_cookie_filters(
                 res.get("cookies", []),
@@ -166,16 +163,17 @@ class MCPToolDispatcher:
             )
             if args.get("redact_values", True):
                 cookies = [{**c, "value": ""} for c in cookies]
-            return {"profile_id": profile.id, "cookies": cookies}
+            result = {"profile_id": profile.id, "cookies": cookies}
+            if "warning" in res:
+                result["warning"] = res["warning"]
+            return result
         if name == "profile_cookies_set":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
-                profile.data_dir,
+                profile,
                 "set_cookies",
                 args={"set_cookies": args.get("cookies", [])},
-                runtime_dir=runtime_path(profile),
                 auto_start_headless=True,
-                **_identity_kwargs(profile),
             )
         if name == "profile_cookies_delete":
             profile = _resolve(manager, str(args.get("profile_id", "")))
@@ -185,39 +183,31 @@ class MCPToolDispatcher:
             if args.get("urls") is not None:
                 delete_args["urls"] = args["urls"]
             return _send_ipc(
-                profile.data_dir,
+                profile,
                 "delete_cookies",
                 args=delete_args,
-                runtime_dir=runtime_path(profile),
                 auto_start_headless=True,
-                **_identity_kwargs(profile),
             )
         if name == "profile_tabs":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
-                profile.data_dir,
+                profile,
                 "tabs",
-                runtime_dir=runtime_path(profile),
-                auto_start_headless=False,
             )
         if name == "profile_open_tab":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
-                profile.data_dir,
+                profile,
                 "open_tab",
                 args={"url": args.get("url", "about:blank")},
-                runtime_dir=runtime_path(profile),
                 auto_start_headless=True,
-                **_identity_kwargs(profile),
             )
         if name == "profile_close_tab":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             return _send_ipc(
-                profile.data_dir,
+                profile,
                 "close_tab",
                 args={"index": args.get("index", 0)},
-                runtime_dir=runtime_path(profile),
-                auto_start_headless=False,
             )
         if name in {"profile_screenshot", "profile_pdf"}:
             import base64
@@ -236,12 +226,10 @@ class MCPToolDispatcher:
                 ipc_args["full_page"] = bool(args.get("full_page", False))
             try:
                 res = _send_ipc(
-                    profile.data_dir,
+                    profile,
                     "screenshot" if name == "profile_screenshot" else "pdf",
                     args=ipc_args,
-                    runtime_dir=runtime_path(profile),
                     auto_start_headless=True,
-                    **_identity_kwargs(profile),
                 )
                 blob = _Path(output_path).read_bytes()
             finally:
@@ -260,13 +248,16 @@ class MCPToolDispatcher:
                     "blob": encoded,
                 }
                 content = [{"type": "resource", "resource": resource_block}]
-            return {
+            result = {
                 "profile_id": profile.id,
                 "url": res.get("url"),
                 "title": res.get("title"),
                 "bytes": res.get("bytes", len(blob)),
                 "content": content,
             }
+            if "warning" in res:
+                result["warning"] = res["warning"]
+            return result
         if name == "profile_coherence":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             from ..coherence import check_coherence

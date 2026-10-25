@@ -209,8 +209,34 @@ snapshot after navigation or major page changes. Unnamed nodes have no refs.
 `profile_launch` accepts a profile selector, optional positive `tabs`, and boolean
 `headless`. It uses the configured engine and launch preset; tabs default to the
 preset or 1. Headless launch requires Playwright. A running session is attached
-without opening extra tabs or changing its settings. Other MCP tools require an
-already-running profile; launch it first. `tab_index` defaults to zero.
+without opening extra tabs or changing its settings. `tab_index` defaults to zero.
+
+MCP automation uses the following session policy:
+
+| Tools | Stopped Playwright profile | Running profile |
+| --- | --- | --- |
+| `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
+| `profile_tabs`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
+| `profile_list`, `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the session |
+
+Automatic startup honors engine resolution and all saved browser, tab count,
+start URLs, window, proxy, user-agent, locale, and timezone settings. Tabs default
+to the preset or 1, as with `profile_launch`; an invalid preset fails before
+startup. A stopped Direct profile must be launched explicitly with
+`profile_launch`; automation never silently substitutes Playwright. Already-running
+Direct and Playwright sessions retain their engine and headed/headless mode.
+For PDF output, close a headed session and explicitly relaunch it headlessly.
+
+Starting, closing, and ambiguous/error runtime states are not automatically
+restarted. Resolve those states before retrying. A failed startup reports a tool
+error without executing the requested operation. If startup succeeds but the
+operation fails, the session stays running. `profile_interact` requires a current
+snapshot ref, so it never creates a replacement session for an old ref.
+
+For a stopped Playwright profile, call `profile_open_tab` with a URL (or configure
+start URLs), then `profile_read_state` or `profile_get_snapshot`. Request fresh
+snapshot refs before interacting. Auto-started sessions remain active until
+explicitly closed; `profile_close` closes an existing session without starting one.
 
 The connected client has authority to read and interact with logged-in pages,
 evaluate page JavaScript, and close profiles under the selected data root.

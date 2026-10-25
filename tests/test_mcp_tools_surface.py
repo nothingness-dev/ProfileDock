@@ -115,16 +115,16 @@ def test_valid_arguments_accepted(tool: str, arguments: dict[str, Any]) -> None:
 
 
 class FakeIPC:
-    """Captures send_controller_command calls; returns canned results."""
+    """Captures MCP command requests; returns canned results."""
 
     def __init__(self, result: dict[str, Any]) -> None:
         self.result = result
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 
     def __call__(
-        self, data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        self, profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
-        self.calls.append((data_dir, cmd, dict(args or {})))
+        self.calls.append((profile.data_dir, cmd, dict(args or {})))
         return self.result
 
 
@@ -245,7 +245,7 @@ def test_dispatcher_screenshot_returns_image_content(
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
     def fake_send(
-        data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         Path(args["output"]).write_bytes(png_bytes)
         return {
@@ -273,7 +273,7 @@ def test_dispatcher_pdf_returns_resource_content(
     pdf_bytes = b"%PDF-1.4 fake"
 
     def fake_send(
-        data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         Path(args["output"]).write_bytes(pdf_bytes)
         return {
