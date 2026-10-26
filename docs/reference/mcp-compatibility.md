@@ -31,6 +31,7 @@ new client or protocol version is verified.
 | SSE server streaming | not applicable | no (request/response only; GET returns 405) |
 | Batch requests (JSON-RPC arrays) | no — rejected `-32600` | no — rejected `-32600` |
 | Content-Length framing | no (newline-delimited) | yes |
+| Request size | 10 MiB UTF-8 JSON, excluding LF/CRLF delimiter | 10 MiB body |
 
 ## Hardened behaviors (verified by the conformance suite)
 
@@ -39,7 +40,9 @@ new client or protocol version is verified.
   type, non-object params, unknown tool/prompt/URI) → `-32600`/`-32601`/`-32602`.
 - Duplicate `Authorization` headers → 401 regardless of their order.
 - `Transfer-Encoding: chunked` → `411 Length Required` (only framed bodies).
-- Body larger than 10 MiB → `413`; stalled bodies close via the 30 s
+- A stdio document larger than 10 MiB → `-32600`; the oversized line is drained
+  and the next request is handled. Byte counts include multibyte Unicode.
+- Body larger than 10 MiB → `413` with a JSON-RPC `-32600` error; stalled bodies close via the 30 s
   handler socket timeout; the server keeps serving afterward.
 - Deeply nested arguments and NUL/unicode payloads are rejected or echoed
   safely; result ids round-trip exactly (int or string, 2^53 included).

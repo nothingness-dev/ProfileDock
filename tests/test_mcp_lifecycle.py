@@ -1,4 +1,5 @@
 import base64
+import http.client
 import http.server
 import io
 import json
@@ -468,3 +469,56 @@ def test_real_mcp_reuses_session_captures_and_persists_after_close(real_mcp_env)
     env.dispatcher.call_tool("profile_read_state", args)
     persisted = env.dispatcher.call_tool("profile_eval", {**args, "script": "localStorage.getItem('mcp')"})
     assert persisted["result"] == "retained"
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_real_mcp_large_cookie_import_passes_through_controller(real_mcp_env, transport):
+    from profiledock.mcp_http import MCPHTTPServer
+    from profiledock.request_limits import encode_request
+
+    env = real_mcp_env
+    cookies = [{"name": f"large{i}", "value": "x" * 1024, "url": env.url} for i in range(120)]
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "profile_cookies_set",
+            "arguments": {"profile_id": env.profile.id, "cookies": cookies},
+        },
+    }
+    body = encode_request(request)
+    assert len(body) > 65536
+    if transport == "stdio":
+        output = io.StringIO()
+        serve_stdio(env.dispatcher, io.BytesIO(body + b"\n"), output)
+        response = json.loads(output.getvalue())
+    else:
+        server = MCPHTTPServer("127.0.0.1", 0, "cookie-test", dispatcher=env.dispatcher)
+        thread = threading.Thread(target=server.serve_forever_background, daemon=True)
+        thread.start()
+        server.wait_until_ready()
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=30)
+        try:
+            connection.request(
+                "POST",
+                "/mcp",
+                body,
+                {
+                    "Authorization": "Bearer cookie-test",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+            reply = connection.getresponse()
+            assert reply.status == 200
+            response = json.loads(reply.read())
+        finally:
+            connection.close()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+    assert response["result"]["isError"] is False, response
+    result = env.dispatcher.call_tool("profile_cookies_get", {"profile_id": env.profile.id})
+    assert {cookie["name"] for cookie in result["cookies"]} == {cookie["name"] for cookie in cookies}

@@ -57,8 +57,10 @@ def _send_ipc(
     profile: Any, cmd: str, args: dict[str, Any] | None = None, *, auto_start_headless: bool = False
 ) -> dict[str, Any]:
     from ..cli import runtime_path, send_controller_command
+    from ..process.ipc import _encode_controller_command
     from ..process_manager import ProfileRunningError, get_status
 
+    _encode_controller_command(cmd, args)
     runtime = runtime_path(profile)
     status = get_status(profile.data_dir, runtime_dir=runtime)
     launch_result: dict[str, Any] = {}

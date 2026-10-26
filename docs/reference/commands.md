@@ -192,8 +192,10 @@ block); execution failures set `isError: true` and omit `structuredContent`.
 Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`) for
 client auto-approval UX; they are hints, not security boundaries. Invalid
 parameters return `-32602`, malformed JSON returns `-32700`, and the loop
-continues. Input lines are limited to 65,536 characters. No MCP SDK
-dependency is required.
+continues. Requests are limited to 10 MiB of UTF-8 JSON, including the envelope
+and arguments. The stdio LF or CRLF delimiter is excluded from that budget.
+Oversized lines return `-32600`; the complete line is discarded and the server
+continues with the next request. No MCP SDK dependency is required.
 
 ### HTTP transport
 
@@ -202,7 +204,16 @@ request/response subset of the MCP Streamable HTTP transport (no SSE stream;
 GET answers 405). POSTed JSON-RPC yields `200` with a JSON-RPC response,
 `202` for notifications (empty body), `400` with a JSON-RPC error envelope
 for parse/parameter errors, and `401`/`406`/`413`/`415` for transport-level
-rejections. Bodies are capped at 10 MiB.
+rejections. Bodies share the 10 MiB UTF-8 request limit. An oversized body returns
+HTTP `413` with a JSON-RPC `-32600` error; the server keeps serving later requests.
+
+Controller command packets use the same 10 MiB JSON budget, including their
+authentication and command envelope. ProfileDock validates the encoded packet
+before starting a browser or connecting to Direct automation. Unicode is encoded
+as UTF-8 rather than expanded into ASCII escapes. Limits apply to the complete
+encoded request, so raw cookie values alone do not determine the request size.
+Controllers already running from an older release keep their older limits;
+close and relaunch those profiles after upgrading to use larger requests.
 
 - A bearer token is required on every request (`Authorization: Bearer <token>`).
   Supply it with `--token`; when omitted, a cryptographically random token is

@@ -3,6 +3,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from ..request_limits import MAX_REQUEST_BYTES, encode_request
 from .errors import BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
 from .state import (
@@ -14,7 +15,7 @@ from .state import (
     state_path,
 )
 
-_MAX_COMMAND_BYTES = 65536
+_MAX_COMMAND_BYTES = MAX_REQUEST_BYTES
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _IPC_COMMANDS = frozenset(
     {
@@ -34,6 +35,16 @@ _IPC_COMMANDS = frozenset(
         "pdf",
     }
 )
+
+
+def _encode_controller_command(cmd: str, args: dict[str, Any] | None, token: str = "0" * 32) -> bytes:
+    if cmd not in _IPC_COMMANDS:
+        raise ValueError(f"unsupported controller command: {cmd}")
+    if args is not None and not isinstance(args, dict):
+        raise ValueError("controller command arguments must be an object")
+    return (
+        encode_request({"cmd": cmd, "token": token, "args": args or {}}, max_bytes=_MAX_COMMAND_BYTES) + b"\n"
+    )
 
 
 def _controller_available(state: StateDict) -> bool:
@@ -76,10 +87,7 @@ def send_controller_command(
     from profiledock.process_manager import _controller_available as _controller_available_impl
     from profiledock.process_manager import _is_matching_process as _is_matching_process_impl
 
-    if cmd not in _IPC_COMMANDS:
-        raise ValueError(f"unsupported controller command: {cmd}")
-    if args is not None and not isinstance(args, dict):
-        raise ValueError("controller command arguments must be an object")
+    _encode_controller_command(cmd, args)
     path = state_path(data_dir, runtime_dir)
     state = _read_state(path)
     profile_id = Path(data_dir).parent.name
@@ -139,10 +147,7 @@ def send_controller_command(
 
     port = int(state.get("port", 0))
     token = str(state.get("token", ""))
-    payload = {"cmd": cmd, "token": token, "args": args or {}}
-    encoded_payload = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-    if len(encoded_payload) > _MAX_COMMAND_BYTES:
-        raise ValueError("controller command exceeds the maximum request size")
+    encoded_payload = _encode_controller_command(cmd, args, token)
 
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as connection:
@@ -161,6 +166,11 @@ def send_controller_command(
             if not response_raw:
                 raise BrowserLaunchError("empty response from profile controller")
             response_line = response_raw.split(b"\n", 1)[0]
+            if response_line == b"error":
+                raise BrowserLaunchError(
+                    "controller rejected the request; close and relaunch the profile "
+                    "to refresh controller limits"
+                )
             decoded = json.loads(response_line.decode("utf-8"))
             if not isinstance(decoded, dict):
                 raise BrowserLaunchError("invalid response from profile controller")

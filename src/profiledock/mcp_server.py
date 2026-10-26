@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any, Protocol, cast
 
 from .cli_support import redact_proxy
+from .request_limits import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE, encode_request, request_line_body
 from .version import __version__
 
 TOOL_SPECS: list[dict[str, Any]] = [
@@ -478,6 +479,7 @@ def validate_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         raise ValueError("unknown tool")
     if not isinstance(arguments, dict):
         raise ValueError("tool arguments must be an object")
+    encode_request(arguments)
     schema = next(spec["inputSchema"] for spec in TOOL_SPECS if spec["name"] == name)
     properties = schema["properties"]
     if set(arguments) - set(properties):
@@ -666,38 +668,34 @@ def serve_stdio(dispatcher: Any, stdin: Any = None, stdout: Any = None) -> None:
         stdout = sys.stdout
         if hasattr(stdout, "reconfigure"):
             stdout.reconfigure(encoding="utf-8")
-    limit = 65536
+    reader = getattr(stdin, "buffer", stdin)
     response: dict[str, Any] | None = None
     while True:
-        raw = stdin.readline(limit + 1)
+        raw = reader.readline(MAX_REQUEST_BYTES + 3)
         if not raw:
             break
-        if len(raw) > limit:
-            while raw and not raw.endswith("\n"):
-                raw = stdin.readline(limit + 1)
-            response = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {
-                    "code": -32600,
-                    "message": "request exceeds maximum size",
-                },
-            }
-        elif not raw.strip():
-            continue
-        else:
-            try:
-                request = json.loads(raw)
-                response = _handle_request(dispatcher, request)
-            except (json.JSONDecodeError, ValueError, TypeError, UnicodeError, RecursionError):
+        try:
+            body = request_line_body(raw)
+            if len(body) > MAX_REQUEST_BYTES:
+                delimiter = b"\n" if isinstance(raw, bytes) else "\n"
+                while raw and not raw.endswith(delimiter):
+                    raw = reader.readline(MAX_REQUEST_BYTES + 3)
                 response = {
                     "jsonrpc": "2.0",
                     "id": None,
-                    "error": {
-                        "code": -32700,
-                        "message": "parse error",
-                    },
+                    "error": {"code": -32600, "message": REQUEST_TOO_LARGE},
                 }
+            elif not body.strip():
+                continue
+            else:
+                request = json.loads(body.decode("utf-8"))
+                response = _handle_request(dispatcher, request)
+        except (json.JSONDecodeError, ValueError, TypeError, UnicodeError, RecursionError):
+            response = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            }
         if response is not None:
             stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
             stdout.flush()

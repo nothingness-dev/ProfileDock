@@ -37,6 +37,8 @@ Unversioned Direct and Playwright state and Playwright protocol version 1 migrat
 
 Playwright protocol version 2 accepts authenticated, newline-delimited JSON commands for lifecycle, tab management, page reading, JavaScript evaluation, and cookie export. Requests and responses are size-bounded, command arguments are validated, and legacy authenticated `probe` and `close` strings remain supported for compatibility with existing clients.
 
+Controller requests accept up to 10 MiB of UTF-8 JSON, including their token and command envelope but excluding the LF/CRLF delimiter. Runtime protocol fields remain unchanged. Controllers started by older releases keep their earlier request limits until the profile is closed and relaunched.
+
 ## Backup archives
 
 Backup archive format version 1 contains a strict `backup_manifest.json` with the producing ProfileDock version, creation time, aggregate counts, profile metadata, launch configuration, file sizes, and SHA-256 checksums. Unknown manifest fields, inconsistent totals, unsafe members, unsupported future versions, and malformed embedded metadata are rejected.

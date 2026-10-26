@@ -110,6 +110,7 @@ Protections:
 - JSON and legacy probe/close requests require authentication. Windows controllers reserve their loopback port with exclusive binding.
 - Commands have size limits and socket timeouts, and tokens are compared in constant time.
 - Commands and arguments are schema-checked, URLs are restricted to supported schemes, and request and response sizes are bounded.
+- MCP and controller requests share a 10 MiB UTF-8 JSON limit. Encoded controller packets are checked before browser startup or Direct automation; oversized input cannot trigger either operation.
 - `eval` intentionally executes the exact JavaScript expression supplied by the local CLI user inside the selected page. It never executes that expression as a shell command or Python expression.
 - Mutation checks can authenticate controller availability before changing profile data.
 

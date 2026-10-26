@@ -19,6 +19,7 @@ import pytest
 
 from profiledock.mcp_http import MCPHTTPServer
 from profiledock.mcp_server import _handle_request, serve_stdio
+from profiledock.request_limits import MAX_REQUEST_BYTES
 
 SUPPORTED_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18"}
 
@@ -123,7 +124,7 @@ def test_oversized_stdio_line_gets_error_and_loop_continues() -> None:
     dispatcher = FakeDispatcher()
     stdin = io.StringIO(
         '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"profile_list","arguments":{"blob":"'
-        + "x" * 80_000
+        + "x" * MAX_REQUEST_BYTES
         + '"}}}\n'
         + '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
     )

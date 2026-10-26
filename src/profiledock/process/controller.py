@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..request_limits import REQUEST_TOO_LARGE, request_line_body
 from .identity import _find_browser_pid
 from .ipc import _IPC_COMMANDS
 from .state import (
@@ -587,23 +588,30 @@ def _wait_for_close(
     def serve(connection: socket.socket) -> None:
         try:
             connection.settimeout(30.0)
-            command_raw = b""
-            while True:
-                chunk = connection.recv(max_command_bytes)
+            command_raw = bytearray()
+            while len(command_raw) < max_command_bytes + 3:
+                chunk = connection.recv(min(65536, max_command_bytes + 3 - len(command_raw)))
                 if not chunk:
                     break
-                command_raw += chunk
+                command_raw.extend(chunk)
                 if b"\n" in chunk:
-                    break
-                if len(command_raw) > max_command_bytes:
                     break
         except (TimeoutError, OSError):
             _close_quietly(connection)
             return
-        if len(command_raw) > max_command_bytes or not command_raw:
+        line, delimiter, _ = bytes(command_raw).partition(b"\n")
+        body = request_line_body(line + delimiter)
+        if len(body) > max_command_bytes:
+            _send_line(connection, _encode_ipc_response({"status": "error", "message": REQUEST_TOO_LARGE}))
+            return
+        if not body:
             _send_line(connection, b"error\n")
             return
-        supplied = command_raw.decode("utf-8", errors="replace").strip()
+        try:
+            supplied = body.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            _send_line(connection, b"error\n")
+            return
 
         if supplied.startswith("{") and supplied.endswith("}"):
             try:

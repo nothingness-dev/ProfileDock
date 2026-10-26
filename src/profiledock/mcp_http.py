@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from .mcp_server import _handle_request
+from .request_limits import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -47,7 +48,7 @@ class MCPSecurityError(RuntimeError):
 
 class MCPHTTPServer(ThreadingHTTPServer):
     DEFAULT_HOST = "127.0.0.1"
-    MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB: largest body accepted for processing
+    MAX_BODY_BYTES = MAX_REQUEST_BYTES
     MAX_DRAIN_BYTES = 64 * 1024 * 1024  # bodies up to this size are drained so error responses survive
     daemon_threads = True
 
@@ -223,7 +224,12 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             return
         if length > self.server.MAX_BODY_BYTES:
             self._drain_body()
-            self._send(413, b"")
+            self._send(
+                413,
+                self._jsonrpc_body(
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": REQUEST_TOO_LARGE}}
+                ),
+            )
             return
         raw = self.rfile.read(length) if length else b""
         try:
