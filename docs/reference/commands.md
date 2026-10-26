@@ -245,8 +245,34 @@ snapshot after navigation or major page changes. Unnamed nodes have no refs.
 `profile_launch` accepts a profile selector, optional positive `tabs`, and boolean
 `headless`. It uses the configured engine and launch preset; tabs default to the
 preset or 1. Headless launch requires Playwright. A running session is attached
-without opening extra tabs or changing its settings. Other MCP tools require an
-already-running profile; launch it first. `tab_index` defaults to zero.
+without opening extra tabs or changing its settings. `tab_index` defaults to zero.
+
+MCP automation uses the following session policy:
+
+| Tools | Stopped Playwright profile | Running profile |
+| --- | --- | --- |
+| `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
+| `profile_tabs`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
+| `profile_list`, `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the session |
+
+Automatic startup honors engine resolution and all saved browser, tab count,
+start URLs, window, proxy, user-agent, locale, and timezone settings. Tabs default
+to the preset or 1, as with `profile_launch`; an invalid preset fails before
+startup. A stopped Direct profile must be launched explicitly with
+`profile_launch`; automation never silently substitutes Playwright. Already-running
+Direct and Playwright sessions retain their engine and headed/headless mode.
+For PDF output, close a headed session and explicitly relaunch it headlessly.
+
+Starting, closing, and ambiguous/error runtime states are not automatically
+restarted. Resolve those states before retrying. A failed startup reports a tool
+error without executing the requested operation. If startup succeeds but the
+operation fails, the session stays running. `profile_interact` requires a current
+snapshot ref, so it never creates a replacement session for an old ref.
+
+For a stopped Playwright profile, call `profile_open_tab` with a URL (or configure
+start URLs), then `profile_read_state` or `profile_get_snapshot`. Request fresh
+snapshot refs before interacting. Auto-started sessions remain active until
+explicitly closed; `profile_close` closes an existing session without starting one.
 
 The connected client has authority to read and interact with logged-in pages,
 evaluate page JavaScript, and close profiles under the selected data root.
@@ -326,7 +352,7 @@ Options:
 
 Proxy strings with embedded credentials are accepted by the Playwright engine and are always redacted to `user:***@host` in `show`, `config show`, and logs. The Direct engine supports only credentialess proxies via `--proxy-server`.
 
-Playwright launches open a visible Chromium window by default; pass `--headless` for a background Playwright launch. The Direct engine does not accept `--headless`. The command returns only after the controller and browser are fully ready, and a failed startup rolls back all runtime artifacts. When no tab count or preset exists, interactive mode prompts. Non-interactive mode requires `--tabs`. Start URLs cannot outnumber tabs. Duplicate launch is refused while the profile is starting or already running. Launch writes runtime state outside `browser-data` and records the launch timestamp after success.
+Playwright launches open a visible Chromium window by default; pass `--headless` for a background Playwright launch. The Direct engine does not accept `--headless`. A Direct launch must record a valid browser process creation time before reporting success; it stops its owned child if that identity cannot be recorded. Runtime artifacts are removed after successful startup rollback, while a cleanup failure retains the runtime guard for manual review. When no tab count or preset exists, interactive mode prompts. Non-interactive mode requires `--tabs`. Start URLs cannot outnumber tabs. Duplicate launch is refused while the profile is starting or already running. Launch writes runtime state outside `browser-data` and records the launch timestamp after success.
 
 Batch mode (`--tag TAG` or `--all`) launches each matching profile in metadata order with the same per-launch overrides (`--tabs`, `--engine`, `--url`, identity presets apply to every profile). A per-profile failure is reported and never aborts the rest of the batch; the command prints one line per profile plus a `N started, M failed` summary, or a per-profile outcome array with `--json`. Specify exactly one profile selector: a profile, `--tag`, or `--all`. `--json` is available only for batch mode. Tag with `profiledock tags PROFILE TAG...`.
 
@@ -342,6 +368,8 @@ profiledock close --all [--timeout SECONDS]
 ```
 
 Requests graceful Playwright context shutdown or safely terminates the verified Direct browser process. `--timeout SECONDS` bounds how long the command waits for the browser and controller to terminate and for persistent data to flush (default: 15). The command returns only after the state file is removed and the recorded browser process has exited; a stuck browser is terminated only when its recorded process identity matches. Crashed runtime state is recovered automatically, and a browser process is never signalled unless its identity matches the recorded process. Missing, stale, malformed, or unverifiable state is handled conservatively.
+
+Saved-PID termination requires an exact creation-time match and rechecks identity before forceful escalation. Unverified Direct records and unverifiable Playwright orphan browsers retain their runtime state and block destructive profile changes. See [process identity troubleshooting](../guides/operations.md#browser-process-identity-cannot-be-verified) before manually removing ambiguous state.
 
 With `--all`/`-a`, every profile is closed in turn and already-stopped profiles are counted rather than treated as errors. Specify either one profile or `--all`, not both.
 
@@ -383,6 +411,8 @@ Options:
 | `--strict` | Exit non-zero when any check reports a warning, not only failures. |
 
 Checks Python, storage, metadata, browser availability, runtime state, directories, orphan data, version consistency, free disk space on the data root, metadata-lock availability, and proxy/timezone coherence of profile presets. Repairs include stale-state cleanup (including unreadable running-state files), temporary-operation cleanup, valid metadata recovery (the unreadable primary is preserved under a diagnostic name before recovery), legacy metadata migration, and explicitly requested directory repairs. Active or ambiguous profile state blocks unsafe mutation; a requested repair that cannot complete is reported as a failed repair instead of being silently skipped. Requesting `--recreate-missing` or `--reattach-orphans` with `--json` without `--yes` fails on stderr instead of prompting; supply `--yes` for automated runs.
+
+Restore quarantines (`profiles/.quarantine_*`) and staged deletions (`profiles/.deleting-*`) are preserved for manual recovery review. Doctor reports them with the `recoverable_profile_data` warning and never removes them automatically, including with `--repair --yes`. `--recreate-missing` refuses to create an empty directory for a profile with matching preserved data. See [Recovery](../guides/data-management.md#recovery) before moving or removing these entries.
 
 ## `migrate`
 

@@ -71,9 +71,11 @@ through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 `profile_coherence`, and preset read/write (`profile_config_get`,
 `profile_config_set`).
 
-`profile_read_state`, `profile_get_snapshot`, `profile_eval`, and
-`profile_interact` start a stopped Playwright profile headlessly and leave it
-running for follow-up agent calls. A Direct engine profile must be launched
+`profile_read_state`, `profile_get_snapshot`, and `profile_eval`
+start a stopped Playwright profile headlessly with its complete saved launch
+preset and leave it running for follow-up agent calls. `profile_interact`
+requires a running session and current snapshot refs; it never auto-starts.
+A Direct engine profile must be launched
 explicitly before these tools can use it.
 
 Plus three onboarding prompt templates (`login-and-persist`,

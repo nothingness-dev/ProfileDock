@@ -116,7 +116,7 @@ def test_valid_arguments_accepted(tool: str, arguments: dict[str, Any]) -> None:
 
 
 class FakeIPC:
-    """Captures send_controller_command calls; returns canned results."""
+    """Captures MCP command requests; returns canned results."""
 
     def __init__(self, result: dict[str, Any]) -> None:
         self.result = result
@@ -124,9 +124,9 @@ class FakeIPC:
         self.last_kwargs: dict[str, Any] = {}
 
     def __call__(
-        self, data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        self, profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
-        self.calls.append((data_dir, cmd, dict(args or {})))
+        self.calls.append((profile.data_dir, cmd, dict(args or {})))
         self.last_kwargs = dict(kwargs)
         return self.result
 
@@ -154,7 +154,6 @@ def mcp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ("profile_read_state", {"profile_id": "p"}, "read_page"),
         ("profile_get_snapshot", {"profile_id": "p"}, "snapshot"),
         ("profile_eval", {"profile_id": "p", "script": "1+1"}, "eval"),
-        ("profile_interact", {"profile_id": "p", "action": "click", "ref": "@e1"}, "interact"),
     ],
 )
 def test_dispatcher_read_path_auto_starts_stopped_profile(
@@ -185,7 +184,7 @@ def test_dispatcher_tabs_does_not_auto_start(mcp_env, monkeypatch: pytest.Monkey
     fake = FakeIPC({"status": "ok", "tabs": []})
     monkeypatch.setattr(mcp_module, "_send_ipc", fake)
     dispatcher.call_tool("profile_tabs", {"profile_id": profile.id})
-    assert fake.last_kwargs.get("auto_start_headless") is False
+    assert not fake.last_kwargs.get("auto_start_headless", False)
 
 
 def test_dispatcher_close_tab_does_not_auto_start(mcp_env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,7 +195,7 @@ def test_dispatcher_close_tab_does_not_auto_start(mcp_env, monkeypatch: pytest.M
     fake = FakeIPC({"status": "ok", "remaining_tabs": 0})
     monkeypatch.setattr(mcp_module, "_send_ipc", fake)
     dispatcher.call_tool("profile_close_tab", {"profile_id": profile.id, "index": 0})
-    assert fake.last_kwargs.get("auto_start_headless") is False
+    assert not fake.last_kwargs.get("auto_start_headless", False)
 
 
 def test_dispatcher_cookies_get_redacts_by_default(mcp_env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -309,7 +308,7 @@ def test_dispatcher_screenshot_returns_image_content(
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
     def fake_send(
-        data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         Path(args["output"]).write_bytes(png_bytes)
         return {
@@ -337,7 +336,7 @@ def test_dispatcher_pdf_returns_resource_content(
     pdf_bytes = b"%PDF-1.4 fake"
 
     def fake_send(
-        data_dir: str, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
+        profile: Any, cmd: str, args: dict[str, Any] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         Path(args["output"]).write_bytes(pdf_bytes)
         return {

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from ..browser_detection import system_browser_executable as _system_browser_impl
 from .errors import BrowserLaunchError, ProfileRunningError
@@ -16,6 +16,7 @@ from .state import (
     StateDict,
     _unlink_quietly,
     _utc_now,
+    _valid_process_create_time,
     _write_error,
     error_path,
     state_file_is_unreadable,
@@ -45,6 +46,22 @@ def _cdp_port_from_active_port_file(data_dir: str | Path) -> int | None:
     return port
 
 
+def _fail_direct_launch(
+    process: subprocess.Popen[bytes], path: Path, err: Path, error_type: str, message: str
+) -> NoReturn:
+    from profiledock.process_manager import _stop_process as _stop_process_impl
+
+    try:
+        _stop_process_impl(process)
+    except (OSError, subprocess.SubprocessError) as exc:
+        message = f"{message}; browser cleanup failed: {exc}. Runtime state was retained for manual review."
+        _write_error(err, error_type, message)
+        raise BrowserLaunchError(message, error_type) from exc
+    _unlink_quietly(path)
+    _write_error(err, error_type, message)
+    raise BrowserLaunchError(message, error_type)
+
+
 def start_direct_chrome(
     data_dir: str,
     tabs: int,
@@ -63,9 +80,6 @@ def start_direct_chrome(
     )
     from profiledock.process_manager import (
         _get_process_create_time as _get_process_create_time_impl,
-    )
-    from profiledock.process_manager import (
-        _stop_process as _stop_process_impl,
     )
     from profiledock.process_manager import (
         _system_browser_executable as _system_browser_executable_impl,
@@ -164,6 +178,19 @@ def start_direct_chrome(
         _write_error(err, "browser_launch_failed", str(exc))
         raise BrowserLaunchError(str(exc), "browser_launch_failed") from exc
 
+    try:
+        proc_create_time = _get_process_create_time_impl(process.pid)
+    except OSError as exc:
+        _fail_direct_launch(process, path, err, "process_identity_unavailable", str(exc))
+    if not _valid_process_create_time(proc_create_time):
+        _fail_direct_launch(
+            process,
+            path,
+            err,
+            "process_identity_unavailable",
+            "browser process identity could not be recorded; refusing an unverified launch",
+        )
+
     cdp_port: int | None = None
     cdp_deadline = time.monotonic() + _CDP_PORT_WAIT_SECONDS
     cdp_poll = 0.05
@@ -177,7 +204,10 @@ def start_direct_chrome(
         time.sleep(cdp_poll)
         cdp_poll = min(cdp_poll * 1.5, 0.2)
 
-    proc_create_time = _get_process_create_time_impl(process.pid)
+    if callable(process_poll) and process_poll() is not None:
+        _fail_direct_launch(
+            process, path, err, "browser_launch_failed", "browser process exited before launch completed"
+        )
     state = {
         "protocol_version": RUNNING_STATE_PROTOCOL_VERSION,
         "profile_id": initial["profile_id"],
@@ -195,12 +225,7 @@ def start_direct_chrome(
     try:
         _atomic_private_json_impl(path, state)
     except OSError as exc:
-        try:
-            _stop_process_impl(process)
-        finally:
-            _unlink_quietly(path)
-        _write_error(err, "state_write_failed", str(exc))
-        raise BrowserLaunchError(str(exc), "state_write_failed") from exc
+        _fail_direct_launch(process, path, err, "state_write_failed", str(exc))
     return state
 
 
@@ -214,17 +239,21 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
         _is_matching_process as _is_matching_process_impl,
     )
 
-    state["closing"] = True
-    state["status"] = "closing"
-    try:
-        _atomic_private_json_impl(path, state)
-    except OSError:
-        pass
     pid = int(state.get("pid", -1))
+    if pid < 1:
+        raise ProfileRunningError(
+            "browser process identity is not recorded; wait for startup or review runtime state"
+        )
     expected_create_time = state.get("process_create_time")
     if pid > 0 and _alive_impl(pid):
         if not _is_matching_process_impl(pid, expected_create_time, require_verification=True):
             raise ProfileRunningError("profile process identity could not be verified; refusing to signal it")
+        state["closing"] = True
+        state["status"] = "closing"
+        try:
+            _atomic_private_json_impl(path, state)
+        except OSError:
+            pass
         if sys.platform == "win32":
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T"],

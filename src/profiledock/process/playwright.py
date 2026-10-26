@@ -273,11 +273,15 @@ def _close_playwright(path: Path, state: StateDict, timeout: float) -> None:
         if controller_pid > 0 and not _alive_impl(controller_pid):
             browser_pid = int(state.get("browser_pid", 0) or 0)
             if browser_pid > 0:
-                _terminate_matching_process(
+                stopped = _terminate_matching_process(
                     browser_pid,
                     state.get("browser_create_time"),
                     min(max(timeout, 0.1), 5),
                 )
+                if not stopped:
+                    raise BrowserLaunchError(
+                        "browser process could not be stopped or verified; runtime state was retained"
+                    )
             _unlink_quietly(path)
             if close_sent:
                 return

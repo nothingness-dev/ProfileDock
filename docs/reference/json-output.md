@@ -162,6 +162,8 @@ Each diagnostic has `id`, `status`, and `summary`, with optional `action`. Statu
 
 `healthy` is `true` when no check status is `failed`; warnings do not affect it. `strict_healthy` is `true` only when no check is `failed` **and** none is `warning`. Both fields are always present. Under `--strict`, the exit code follows `strict_healthy` (exit 1 when it is `false`); without `--strict`, the exit code follows `healthy`. This keeps `healthy`'s meaning stable for existing consumers while scripts can opt into warning strictness.
 
+The `recoverable_profile_data` check warns when preserved restore or deletion entries require manual review. With `--repair`, `repair_preserved_profile_data` reports that preservation in the `repairs` array; these entries are never counted as cleaned. The envelope and check-object fields remain unchanged.
+
 ## `migrate --json`
 
 `command` is `migrate`. `data` contains source and destination roots plus `migrated`, `skipped`, and `failed` result arrays. Each result includes profile identity when available, status, and message. Successful and idempotently skipped operations exit 0 unless failures remain. Failure reports exit 1 and are written as JSON to stderr.

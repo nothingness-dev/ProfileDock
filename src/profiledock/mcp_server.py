@@ -28,7 +28,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_read_state",
-        "description": "Read a tab URL, title, and Markdown content.",
+        "description": (
+            "Read a tab URL, title, and Markdown content. Auto-starts stopped Playwright profiles "
+            "headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -40,7 +43,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_get_snapshot",
-        "description": "Compact accessibility-tree snapshot with stable @eN refs.",
+        "description": (
+            "Compact accessibility-tree snapshot with stable @eN refs. Auto-starts stopped Playwright "
+            "profiles headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -52,7 +58,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_interact",
-        "description": "Click, fill, press, or select an @eN snapshot ref.",
+        "description": (
+            "Click, fill, press, or select an @eN snapshot ref. Requires a running session "
+            "and a current snapshot; never auto-starts."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -67,7 +76,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_eval",
-        "description": "Evaluate JavaScript in the authenticated page with a timeout.",
+        "description": (
+            "Evaluate JavaScript in the authenticated page with a timeout. Auto-starts stopped Playwright "
+            "profiles headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -89,7 +101,11 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_cookies_get",
-        "description": "Export live session cookies. Values are redacted unless redact_values is false.",
+        "description": (
+            "Export live session cookies. Values are redacted unless redact_values is false. "
+            "Auto-starts stopped Playwright profiles headlessly with their saved preset; "
+            "Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -112,7 +128,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_cookies_set",
-        "description": "Inject cookies into the live context without a browser restart.",
+        "description": (
+            "Inject cookies into the live context without a browser restart. Auto-starts stopped "
+            "Playwright profiles headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -128,7 +147,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_cookies_delete",
-        "description": "Delete matching live cookies by entries (name+domain+path) or urls.",
+        "description": (
+            "Delete matching live cookies by entries (name+domain+path) or urls. Auto-starts stopped "
+            "Playwright profiles headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -158,7 +180,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_open_tab",
-        "description": "Open a new tab, optionally navigating to a URL.",
+        "description": (
+            "Open a new tab, optionally navigating to a URL. Auto-starts stopped Playwright profiles "
+            "headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -170,7 +195,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_close_tab",
-        "description": "Close a tab by its 0-based index.",
+        "description": "Close a tab by its 0-based index. Requires a running session; never auto-starts.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -182,7 +207,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_screenshot",
-        "description": "Capture a PNG screenshot of a tab as a base64 image content block.",
+        "description": (
+            "Capture a PNG screenshot of a tab as a base64 image content block. Auto-starts stopped "
+            "Playwright profiles headlessly with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -196,7 +224,11 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_pdf",
-        "description": "Export the tab as PDF; returns a base64 resource content block. Requires headless.",
+        "description": (
+            "Export the tab as PDF; returns a base64 resource content block. Requires headless; "
+            "does not restart headed sessions. Auto-starts stopped Playwright profiles headlessly "
+            "with their saved preset; Direct requires explicit launch."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
