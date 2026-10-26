@@ -36,6 +36,7 @@ The `mcp serve` interface grants its client full authority over the selected dat
 - **HTTP transport** (`mcp serve --http`): binds `127.0.0.1` by default. Every request requires `Authorization: Bearer <token>`; tokens are compared in constant time. Binding a non-loopback host requires `--allow-remote`, and browser `Origin` headers are refused until specific origins are admitted with `--allow-origin` (repeatable, exact-match, requires `--allow-remote`); loopback binds refuse every Origin-bearing request regardless, which blunts cross-origin requests from malicious web pages against a locally running server. A local attacker process that reads the token (or the operator's shell history) gains the same authority as the client — this is within the "same OS account" boundary above.
 - The token must never be committed to repositories, shared configs, or logs. Rotating it means restarting the server with a new `--token`.
 - Tool annotations (`readOnlyHint`, `destructiveHint`) are client UX hints, not security boundaries: a client that ignores them retains full authority.
+- Annotation discovery treats every current tool as potentially destructive: shared profile resolution can migrate metadata and replace backups, while browser and status tools can also auto-start, navigate, clean runtime state, or perform page actions. The [per-tool audit](mcp-compatibility.md#tool-side-effects-and-annotations) records the supported effects; hints do not add runtime authorization checks.
 
 ProfileDock does not defend against:
 

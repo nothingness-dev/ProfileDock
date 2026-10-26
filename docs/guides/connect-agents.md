@@ -89,5 +89,13 @@ cookie summary, coherence report).
   only clients you trust — see the threat model's MCP agent interface section.
 - Cookie values from `profile_cookies_get` with `redact_values: false` are
   credential material; the unredacted payload arrives in a text block only.
+- Tool annotations describe possible effects across all supported execution
+  paths. Every current tool can trigger metadata migration during profile
+  resolution, so all advertise non-read-only and potentially destructive behavior.
+  Browser and status tools can also start browsers, change pages, or reap orphans.
+  See the [tool annotation audit](../reference/mcp-compatibility.md#tool-side-effects-and-annotations).
+  Client approval behavior depends on the client; ProfileDock does not enforce
+  confirmation through these hints. Restart the MCP server and refresh client
+  tool discovery after upgrading to receive updated annotations.
 - Disconnecting leaves browser sessions running; close them with
   `profile_close` or `profiledock close <profile>`.

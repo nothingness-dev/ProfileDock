@@ -190,7 +190,12 @@ response. Tool results carry both a `structuredContent` object and MCP text
 content blocks (capture tools additionally embed a native image or resource
 block); execution failures set `isError: true` and omit `structuredContent`.
 Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`) for
-client auto-approval UX; they are hints, not security boundaries. Invalid
+client approval UX. All current tools advertise `readOnlyHint: false` and
+`destructiveHint: true`: even report-only tools can migrate legacy metadata and
+replace its backup during profile resolution. Browser and status tools also cover
+auto-start, navigation, runtime cleanup, and page or session mutation; see the
+[tool annotation audit](mcp-compatibility.md#tool-side-effects-and-annotations).
+Annotations are advisory and do not enforce approval or restrict execution. Invalid
 parameters return `-32602`, malformed JSON returns `-32700`, and the loop
 continues. Requests are limited to 10 MiB of UTF-8 JSON, including the envelope
 and arguments. The stdio LF or CRLF delimiter is excluded from that budget.
@@ -264,7 +269,8 @@ MCP automation uses the following session policy:
 | --- | --- | --- |
 | `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
 | `profile_tabs`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
-| `profile_list`, `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the session |
+| `profile_list` | Reports status; may clean stale runtime state and reap verified orphan browsers | Reports status |
+| `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the running browser session |
 
 Automatic startup honors engine resolution and all saved browser, tab count,
 start URLs, window, proxy, user-agent, locale, and timezone settings. Tabs default

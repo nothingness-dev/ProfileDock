@@ -12,7 +12,7 @@ import pytest
 
 from profiledock.commands.mcp import MCPToolDispatcher
 from profiledock.data_root import resolve_data_root
-from profiledock.mcp_server import serve_stdio
+from profiledock.mcp_server import list_tools, serve_stdio
 from profiledock.process_manager import BrowserLaunchError, ProfileRunningError
 from profiledock.profile_manager import ProfileManager
 
@@ -107,6 +107,8 @@ def test_mcp_auto_start_honors_full_launch_preset(lifecycle_env, tool, arguments
     assert env.manager.resolve(env.profile.id).last_launched_at is not None
     assert env.send.call_args.kwargs["cmd"] == command
     assert env.send.call_args.kwargs["auto_start_headless"] is False
+    hints = next(spec["annotations"] for spec in list_tools() if spec["name"] == tool)
+    assert hints == {"readOnlyHint": False, "destructiveHint": True}
     env.direct.assert_not_called()
     if command in {"screenshot", "pdf"}:
         assert result["content"]

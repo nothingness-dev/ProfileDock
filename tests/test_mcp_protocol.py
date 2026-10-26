@@ -214,15 +214,26 @@ def test_list_tools_includes_annotations() -> None:
         assert isinstance(spec["annotations"].get("readOnlyHint"), bool)
 
 
-def test_read_only_tools_are_marked() -> None:
+def test_reports_with_automatic_metadata_migration_are_not_marked_read_only() -> None:
     tools = {spec["name"]: spec for spec in list_tools()}
-    for name in ("profile_list", "profile_tabs", "profile_coherence", "profile_config_get"):
-        assert tools[name]["annotations"]["readOnlyHint"] is True, name
+    for name in ("profile_coherence", "profile_config_get"):
+        assert tools[name]["annotations"]["readOnlyHint"] is False, name
+        assert tools[name]["annotations"]["destructiveHint"] is True, name
 
 
 def test_destructive_tools_are_marked() -> None:
     tools = {spec["name"]: spec for spec in list_tools()}
-    for name in ("profile_cookies_delete", "profile_close", "profile_config_set"):
+    for name in (
+        "profile_eval",
+        "profile_interact",
+        "profile_cookies_set",
+        "profile_cookies_delete",
+        "profile_close",
+        "profile_close_tab",
+        "profile_config_set",
+        "profile_launch",
+        "profile_open_tab",
+    ):
         assert tools[name]["annotations"]["destructiveHint"] is True, name
         assert tools[name]["annotations"]["readOnlyHint"] is False, name
 

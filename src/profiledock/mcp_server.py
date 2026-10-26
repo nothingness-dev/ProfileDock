@@ -11,7 +11,10 @@ from .version import __version__
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "profile_list",
-        "description": "List profiles with effective engines and runtime statuses.",
+        "description": (
+            "List profiles with effective engines and runtime statuses. Status checks may clean stale "
+            "runtime records and terminate verified orphan browsers."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -172,7 +175,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "profile_tabs",
-        "description": "List open tabs with index, title, and URL. Does not auto-start the profile.",
+        "description": (
+            "List open tabs with index, title, and URL. Does not auto-start the profile. "
+            "May clean stale runtime state or create an empty page when connecting to a Direct session."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"profile_id": {"type": "string"}},
@@ -287,33 +293,6 @@ SERVER_PROTOCOL_VERSION = max(SUPPORTED_PROTOCOL_VERSIONS)
 # Text mirrors of successful tool results are capped; the full payload always
 # lives in structuredContent. Prevents doubling large results on the wire.
 _TEXT_MIRROR_LIMIT = 200_000
-
-# Per-tool MCP annotations. These are hints for client auto-approval UX, not
-# security boundaries: every tool still runs with the data root's authority.
-_READ_ONLY_TOOLS = frozenset(
-    {
-        "profile_list",
-        "profile_read_state",
-        "profile_get_snapshot",
-        "profile_tabs",
-        "profile_coherence",
-        "profile_config_get",
-    }
-)
-_DESTRUCTIVE_TOOLS = frozenset(
-    {
-        "profile_cookies_delete",
-        "profile_close",
-        "profile_config_set",
-    }
-)
-
-
-def _annotations_for(name: str) -> dict[str, bool]:
-    return {
-        "readOnlyHint": name in _READ_ONLY_TOOLS and name not in _DESTRUCTIVE_TOOLS,
-        "destructiveHint": name in _DESTRUCTIVE_TOOLS,
-    }
 
 
 def negotiate_protocol_version(client_version: Any) -> str:
@@ -463,8 +442,9 @@ class ToolDispatcher(Protocol):
 
 def list_tools() -> list[dict[str, Any]]:
     tools = deepcopy(TOOL_SPECS)
+    # Even report tools can migrate metadata and replace backups during profile loading.
     for spec in tools:
-        spec["annotations"] = _annotations_for(spec["name"])
+        spec["annotations"] = {"readOnlyHint": False, "destructiveHint": True}
     return tools
 
 

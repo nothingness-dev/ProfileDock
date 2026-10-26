@@ -33,6 +33,43 @@ new client or protocol version is verified.
 | Content-Length framing | no (newline-delimited) | yes |
 | Request size | 10 MiB UTF-8 JSON, excluding LF/CRLF delimiter | 10 MiB body |
 
+## Tool side effects and annotations
+
+Both transports advertise the same static hints through `tools/list`. The
+[MCP annotation definitions](https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations)
+distinguish read-only operations from operations that may change their
+environment; `destructiveHint: false` promises only additive updates when the
+tool is not read-only. ProfileDock classifies the complete supported behavior,
+including automatic metadata migration, auto-start, optional navigation, and
+runtime cleanup. All 18 current tools use `readOnlyHint: false` and
+`destructiveHint: true`.
+
+| Tools | `readOnlyHint` | `destructiveHint` | Reason |
+| --- | --- | --- | --- |
+| `profile_config_get` | `false` | `true` | Reads the redacted preset, but profile resolution can migrate legacy metadata and replace its backup. |
+| `profile_coherence` | `false` | `true` | Reports coherence without applying configuration fixes, but profile resolution can migrate legacy metadata and replace its backup. |
+| `profile_list` | `false` | `true` | Status checks can remove stale runtime records and terminate verified orphan browsers. |
+| `profile_tabs` | `false` | `true` | Status checks can clean runtime state; the Direct bridge can create a context or page if none exists. |
+| `profile_launch`, `profile_close` | `false` | `true` | Start/stop sessions, update runtime state, and potentially load saved start URLs. |
+| `profile_read_state`, `profile_get_snapshot` | `false` | `true` | Can auto-start sessions with saved start URLs; snapshots also replace the page's reference registry. |
+| `profile_eval`, `profile_interact` | `false` | `true` | Arbitrary page JavaScript or user actions can change local or remote authenticated state. |
+| `profile_cookies_get` | `false` | `true` | Can auto-start a session before exporting cookies, even with value redaction enabled. |
+| `profile_cookies_set`, `profile_cookies_delete` | `false` | `true` | Can overwrite or remove authentication cookies and auto-start sessions. |
+| `profile_open_tab`, `profile_close_tab` | `false` | `true` | Can load external pages, close unsaved work, or clean runtime state. |
+| `profile_screenshot`, `profile_pdf` | `false` | `true` | Can auto-start sessions and navigate the selected tab when a URL is supplied. |
+| `profile_config_set` | `false` | `true` | Replaces saved preset values. |
+
+Every tool resolves profiles through shared storage that can back up and rewrite
+older metadata. Browser and status tools have the additional effects listed above.
+Hints cover every supported engine, argument combination, runtime state, and
+metadata version. A read-like operation against current metadata or an
+already-running Playwright session therefore retains its conservative hints.
+New tools default to non-read-only and
+potentially destructive until audited. Hints do not enforce approval or restrict
+execution inside ProfileDock; the connected client retains its granted authority.
+Restart the MCP server and refresh the client's tool discovery after upgrading
+to receive updated annotations.
+
 ## Hardened behaviors (verified by the conformance suite)
 
 - Malformed JSON → `-32700`; the stdio loop continues; HTTP answers 400.
