@@ -28,12 +28,12 @@ _HINTS = {
 }
 
 
-def selected_paths() -> DataPaths:
+def selected_paths(*, prepare: bool = True) -> DataPaths:
     paths = _paths.get()
     if paths is None:
         paths = resolve_data_root(prepare=False)
         _paths.set(paths)
-    if not _paths_prepared.get():
+    if prepare and not _paths_prepared.get():
         try:
             paths.prepare()
         except (DataRootError, OSError) as exc:

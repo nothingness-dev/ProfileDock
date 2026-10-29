@@ -58,7 +58,7 @@ Relative overrides resolve from the process working directory. Unsafe filesystem
 
 `doctor` exits `0` when no check reports `failed` (warnings are tolerated). With `--strict`, `doctor` exits `1` when any check reports `warning` as well; its `--json` document reports this separately in `strict_healthy` while `healthy` keeps the failure-only meaning.
 
-Human success output, prompts, and JSON success documents use standard output. Operational errors use standard error and leave standard output empty. A machine-readable migration failure report uses the normal versioned JSON envelope on standard error and also leaves standard output empty. Usage diagnostics use Typer's usage-error stream behavior.
+Human success output, prompts, and JSON success documents use standard output. Operational errors use standard error and leave standard output empty. A machine-readable migration execution failure report uses the normal versioned JSON envelope on standard error and also leaves standard output empty. Dry-run plans use stdout for both ready (exit 0) and blocked (exit 1) outcomes; usage diagnostics and invalid root options retain their normal stream behavior.
 
 Operational errors begin with `Error [<category>]:`. Version 1 categories are:
 
@@ -86,15 +86,23 @@ Commands supporting `--json` emit JSON output version 1 with exactly this envelo
 }
 ```
 
-The JSON commands are `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `coherence`, and `launch --json` (batch, valid only with `--tag` or `--all`). Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
+The JSON commands are `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `coherence`, `delete` (only with `--dry-run`), and `launch --json` (batch, valid only with `--tag` or `--all`). Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
+
+`delete`, `backup`, `restore`, and `migrate` accept `--dry-run`. Their preview
+JSON uses the existing version-1 envelope with `data.dry_run: true`, `ready`,
+`actions`, `blockers`, and `notes`. This opt-in report does not change normal
+execution reports. Previews never prompt, prepare data roots, migrate records,
+write locks/logs, extract/copy/delete data, or start/stop browsers. A ready plan
+does not reserve state or bypass execution checks. See the
+[preview contract](../guides/data-management.md#preview-changes).
 
 Human rendering and JSON serialization use separate paths. Tests replace the human renderer with a failing implementation while asserting byte-equivalent JSON data, preventing human-output improvements from changing the JSON contract accidentally.
 
 ## Confirmation and non-interactive behavior
 
-Profile deletion, source removal during migration, and destructive doctor repairs require confirmation unless `--yes`/`-y` is supported and supplied. Declining a Typer confirmation aborts with exit code 1 and does not mutate data.
+Executing profile deletion, source removal during migration, and destructive doctor repairs requires confirmation unless `--yes`/`-y` is supported and supplied. Declining a Typer confirmation aborts with exit code 1 and does not mutate data. `--dry-run` previews do not require confirmation.
 
-`--non-interactive` and truthy `PROFILEDOCK_NON_INTERACTIVE` values (`1`, `true`, `yes`, or `on`) prohibit prompts. A missing confirmation fails with `confirmation_required`. Launching without an explicit or configured tab count fails with `invalid_input` and instructs the caller to use `--tabs`. JSON migration with source removal also requires `--yes` and never prompts.
+`--non-interactive` and truthy `PROFILEDOCK_NON_INTERACTIVE` values (`1`, `true`, `yes`, or `on`) prohibit prompts. A missing confirmation fails with `confirmation_required`. Launching without an explicit or configured tab count fails with `invalid_input` and instructs the caller to use `--tabs`. Executing JSON migration with source removal also requires `--yes` and never prompts.
 
 Automation should always provide `--tabs`, `--yes` when required, and `--json` when machine-readable output is needed.
 

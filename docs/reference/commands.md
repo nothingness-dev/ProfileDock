@@ -434,10 +434,14 @@ With `--all`/`-a`, every profile is closed in turn and already-stopped profiles 
 ## `delete`
 
 ```text
-profiledock delete PROFILE [--yes]
+profiledock delete PROFILE [--yes] [--dry-run [--json]]
 ```
 
 Deletes metadata and the profile's managed browser-data directory. Running profiles must be closed. Without `--yes`/`-y`, ProfileDock confirms interactively. Declining aborts with exit code 1 and leaves data unchanged. Non-interactive mode requires `--yes`.
+
+`--dry-run` previews paths, metadata removal, and runtime blockers without
+confirmation or changes. `--json` is supported only with `--dry-run` for delete.
+See the [preview contract](../guides/data-management.md#preview-changes).
 
 ## `coherence`
 
@@ -486,31 +490,44 @@ Options:
 | `--remove-source` | Remove migrated source data after successful migration. |
 | `--yes`, `-y` | Confirm source removal. |
 | `--json` | Emit a versioned migration report. |
+| `--dry-run` | Preview copying, conflicts, skips, and optional source removal without changes or confirmation. |
 
 Detects legacy `profiles.json` and `profiles/`, validates metadata and paths, refuses active profiles, checks ID and name conflicts, copies into temporary destinations, verifies content, updates destination metadata after copying, and rolls back incomplete destination changes. IDs and timestamps are preserved. Source data stays unchanged unless both `--remove-source` and confirmation are supplied. Repeated migration is idempotent.
 
-JSON success reports use stdout. JSON failure reports use stderr and leave stdout empty. `--remove-source --json` requires `--yes` and never prompts.
+Execution JSON success reports use stdout. Execution JSON failure reports use stderr and leave stdout empty. Executing `--remove-source --json` requires `--yes` and never prompts. Dry-run plans use stdout whether ready (exit 0) or blocked (exit 1); they never require `--yes`. See the [preview contract](../guides/data-management.md#preview-changes).
 
 ## `backup`
 
 ```text
-profiledock backup PROFILE --output ARCHIVE [--force] [--exclude-cache] [--passphrase PASSPHRASE] [--json]
-profiledock backup --all --output ARCHIVE [--force] [--exclude-cache] [--passphrase PASSPHRASE] [--json]
+profiledock backup PROFILE --output ARCHIVE [--force] [--exclude-cache] [--passphrase PASSPHRASE] [--json] [--dry-run]
+profiledock backup --all --output ARCHIVE [--force] [--exclude-cache] [--passphrase PASSPHRASE] [--json] [--dry-run]
 ```
 
 Options are `--all`/`-a`, required `--output`/`-o`, `--force`/`-f`, `--exclude-cache`/`-C`, optional `--passphrase`, and `--json`. Specify either one profile or `--all`, not both. Every selected profile must be stopped. Pass `--exclude-cache`/`-C` to skip transient Chromium caches and optimize archive size.
 
 The command creates a versioned `.tar.gz` archive with metadata, engine and launch configuration, file sizes, and SHA-256 checksums. Runtime files, logs, links, junctions, and temporary files are excluded or rejected. Output is staged and verified before atomic replacement. Existing output requires `--force`.
 
+`--dry-run` inventories profiles and estimated file sizes, checks runtime and
+output conflicts, and reports whether the output would be replaced. It does
+not create the archive or its parent directory. Even with `--force`, output
+cannot replace the metadata backup or target managed profile, metadata,
+runtime, or log directories. See the [preview contract](../guides/data-management.md#preview-changes).
+
 With `--passphrase`, the archive is wrapped in an AES-256-GCM envelope (PBKDF2-HMAC-SHA256, 600,000 iterations) and requires the `cryptography` extra (`pip install profiledock[encryption]`). When `--passphrase` is omitted, the `PROFILEDOCK_BACKUP_PASSPHRASE` environment variable is honored if set. Unencrypted archives remain the default.
 
 ## `restore`
 
 ```text
-profiledock restore ARCHIVE [--force] [--passphrase PASSPHRASE] [--json]
+profiledock restore ARCHIVE [--force] [--passphrase PASSPHRASE] [--json] [--dry-run]
 ```
 
 Validates archive type, paths, member count, expanded size, manifest schema, IDs, metadata, totals, sizes, and checksums before committing. Encrypted archives are detected automatically by their header and decrypted with `--passphrase` (or `PROFILEDOCK_BACKUP_PASSPHRASE`). Conflicting IDs or names are refused unless the supported conflict can be replaced with `--force`; active profiles are never overwritten. Extraction and metadata update are transactional.
+
+`--dry-run` verifies the complete archive without extraction and reports
+restore, replacement, or skip actions and blockers. Replacing a directory
+without metadata requires `--force`; conflicting names with another ID and
+active/ambiguous profiles remain blocked. See the
+[preview contract](../guides/data-management.md#preview-changes).
 
 ## `verify`
 

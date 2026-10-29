@@ -92,6 +92,42 @@ Backup guarantees:
 
 Keep backups on storage protected from the same failure or account compromise as the primary data root.
 
+## Preview changes
+
+Use `--dry-run` before deletion, backup, restore, or migration:
+
+```bash
+profiledock delete Work --dry-run
+profiledock backup --all --output profiles.tar.gz --dry-run --json
+profiledock restore profiles.tar.gz --force --dry-run --json
+profiledock migrate --from-project /path/to/legacy/project --remove-source --dry-run --json
+```
+
+Each preview reports planned actions, profile IDs, source/destination paths,
+and blockers. It never prompts, including with `--remove-source`; `--yes` is
+unnecessary for previews. A ready plan exits 0; a blocked plan exits 1. With
+`--json`, both are emitted on stdout in the normal versioned envelope, with
+`data.dry_run`, `ready`, `actions`, `blockers`, and `notes`.
+
+Previews do not prepare a missing data root, create lock files or logs, rewrite
+metadata or runtime records, clean stale state, extract archives, copy data, or
+start/stop browsers. Legacy records are interpreted in memory. Active or
+ambiguous runtime state blocks operations that would mutate that profile.
+Plans contain no cookie contents, launch credentials, or passphrases.
+
+Restore previews verify archive paths, sizes, and all file checksums, decrypting
+encrypted archives in memory when needed. Migration previews compare existing
+data before reporting a skip and include the exact source directories and
+metadata selected by `--remove-source`. Backup previews inventory file counts
+and uncompressed sizes, honoring `--exclude-cache`, rather than building an
+archive; they do not establish file readability or compressed/encrypted size.
+
+A preview does not acquire locks or reserve IDs, paths, or runtime state.
+`ready: true` describes the inspected preconditions, not a guarantee that a
+later operation will succeed. Execution checks current state again and can
+refuse changes after a successful preview. Legacy upgrades and normal logging
+remain part of execution. Delete supports `--json` only with `--dry-run`.
+
 ## Restore archives
 
 ```bash
@@ -101,7 +137,7 @@ profiledock restore work-profile.tar.gz --json
 
 Restore validates the complete archive before committing. It rejects absolute paths, `..` traversal, backslashes used for cross-platform escape, Windows reserved device names, links, unsafe types, duplicate members, oversized archives, bad manifests, unknown future versions, unsafe profile IDs, inconsistent totals, and checksum mismatches. Encrypted archives are detected by their header and decrypted before validation.
 
-Conflicting IDs and names are refused. `--force` permits supported replacement but never permits active-profile overwrite or filesystem-boundary escape. Temporary extraction and quarantined replacement make restore rollback-safe.
+Conflicting IDs and names are refused. `--force` permits supported replacement but never permits active-profile overwrite or filesystem-boundary escape. A destination profile directory without metadata also requires `--force`; its existing data is treated as a replacement, not a new restore. Name conflicts with another ID remain blocked even with `--force`. Temporary extraction and quarantined replacement make restore rollback-safe.
 
 ## Verify an archive
 
@@ -135,7 +171,7 @@ The source remains unchanged by default. To remove source profile data after suc
 profiledock migrate --from-project /path/to/legacy/project --remove-source --yes
 ```
 
-`--remove-source` requires explicit confirmation. With `--json`, `--yes` is mandatory so no prompt can corrupt machine output.
+Executing `--remove-source` requires explicit confirmation. With `--json`, `--yes` is mandatory so no prompt can corrupt machine output. `--dry-run` previews source removal without confirmation or deletion.
 
 ## Delete a profile
 

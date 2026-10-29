@@ -35,6 +35,27 @@ class AmbiguousProfileError(Exception):
     category = "ambiguous_profile"
 
 
+def resolve_profile(profiles: list[Profile], identifier: str) -> Profile:
+    if not isinstance(identifier, str) or not identifier:
+        raise ProfileNotFoundError("profile not found: empty identifier")
+    for profile in profiles:
+        if profile.id == identifier:
+            return profile
+    prefix_matches = [p for p in profiles if p.id.startswith(identifier)]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    if len(prefix_matches) > 1:
+        matches = ", ".join(f"{p.id} ({p.name})" for p in prefix_matches)
+        raise AmbiguousProfileError(f"ambiguous profile identifier '{identifier}' matches: {matches}")
+    name_matches = [p for p in profiles if p.name == identifier]
+    if len(name_matches) == 1:
+        return name_matches[0]
+    if len(name_matches) > 1:
+        matches = ", ".join(f"{p.id} ({p.name})" for p in name_matches)
+        raise AmbiguousProfileError(f"ambiguous profile name '{identifier}' matches: {matches}")
+    raise ProfileNotFoundError(f"profile not found: {identifier}")
+
+
 class ProfileManager:
     def __init__(self, root: str | Path | DataPaths) -> None:
         paths = root if isinstance(root, DataPaths) else resolve_data_root(Path(root))
@@ -67,23 +88,7 @@ class ProfileManager:
     def resolve(self, identifier: str) -> Profile:
         if not isinstance(identifier, str) or not identifier:
             raise ProfileNotFoundError("profile not found: empty identifier")
-        profiles = self.list_profiles()
-        for profile in profiles:
-            if profile.id == identifier:
-                return profile
-        prefix_matches = [p for p in profiles if p.id.startswith(identifier)]
-        if len(prefix_matches) == 1:
-            return prefix_matches[0]
-        if len(prefix_matches) > 1:
-            matches = ", ".join(f"{p.id} ({p.name})" for p in prefix_matches)
-            raise AmbiguousProfileError(f"ambiguous profile identifier '{identifier}' matches: {matches}")
-        name_matches = [p for p in profiles if p.name == identifier]
-        if len(name_matches) == 1:
-            return name_matches[0]
-        if len(name_matches) > 1:
-            matches = ", ".join(f"{p.id} ({p.name})" for p in name_matches)
-            raise AmbiguousProfileError(f"ambiguous profile name '{identifier}' matches: {matches}")
-        raise ProfileNotFoundError(f"profile not found: {identifier}")
+        return resolve_profile(self.list_profiles(), identifier)
 
     def create(self, name: str, engine: str | None = None) -> Profile:
         name = name.strip()

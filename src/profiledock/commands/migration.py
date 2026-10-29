@@ -33,6 +33,9 @@ def migrate_command(
         "--json",
         help="Output migration report in JSON format.",
     ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview migration and optional source removal without writing."
+    ),
 ) -> None:
     """Move legacy project-local profiles into the application data root.
 
@@ -41,6 +44,14 @@ def migrate_command(
     --remove-source and confirmation are both supplied. Close all source
     profiles first.
     """
+    if dry_run:
+        from ..operation_plans import plan_migration
+        from .previews import preview_operation
+
+        preview_operation(
+            "migrate", json_output, lambda paths: plan_migration(paths, from_project, remove_source)
+        )
+        return
     from ..logger import generate_correlation_id, write_log_entry
     from ..migration import ConflictError, MigrationError, SourceRunningError, failure_report, migrate_project
     from ..storage import StorageError

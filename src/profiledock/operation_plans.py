@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .data_root import (
+    DataPaths,
+    DataRootError,
+    _is_link,
+    ensure_tree_safe,
+    ensure_within_root,
+    validate_path_component,
+)
+from .models import Profile
+from .process_manager import is_active_for_mutation
+from .profile_manager import resolve_profile
+from .storage import load_metadata
+
+
+@dataclass
+class OperationPlan:
+    command: str
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dry_run": True,
+            "ready": not self.blockers,
+            "actions": self.actions,
+            "blockers": self.blockers,
+            "notes": self.notes,
+        }
+
+
+def _profiles(paths: DataPaths) -> list[Profile]:
+    for directory in (
+        paths.metadata_dir,
+        paths.profiles_dir,
+        paths.runtime_dir,
+        paths.logs_dir,
+        paths.backups_dir,
+    ):
+        ensure_within_root(directory, paths.root)
+        if _is_link(directory) or (directory.exists() and not directory.is_dir()):
+            raise DataRootError(
+                f"managed data directory is unsafe: {directory}", category="security_violation"
+            )
+    for path in (paths.profiles_file, paths.backup_file, paths.profiles_file.with_suffix(".lock")):
+        ensure_within_root(path, paths.root)
+        if _is_link(path) or (path.exists() and not path.is_file()):
+            raise DataRootError(f"managed data file is unsafe: {path}", category="security_violation")
+    return load_metadata(paths.profiles_file).profiles
+
+
+def _destination(paths: DataPaths, profile_id: str) -> tuple[Path, Path]:
+    validate_path_component(profile_id, "profile id")
+    root, runtime = paths.profiles_dir / profile_id, paths.runtime_dir / profile_id
+    for directory in (root, runtime):
+        if _is_link(directory) or (directory.exists() and not directory.is_dir()):
+            raise DataRootError("profile or runtime directory is unsafe", category="security_violation")
+        ensure_within_root(directory, paths.root)
+    state = runtime / "running.json"
+    if _is_link(state) or (state.exists() and not state.is_file()):
+        raise DataRootError("runtime state file is unsafe", category="security_violation")
+    return root, runtime
+
+
+def _managed_profile(paths: DataPaths, profile: Profile) -> tuple[Path, Path]:
+    root, runtime = _destination(paths, profile.id)
+    if ensure_within_root(Path(profile.data_dir), paths.root) != root / "browser-data":
+        raise ValueError(f"unsafe profile data directory: {profile.id}")
+    return root, runtime
+
+
+def _active(plan: OperationPlan, paths: DataPaths, profile: Profile) -> None:
+    _, runtime = _managed_profile(paths, profile)
+    if is_active_for_mutation(profile.data_dir, runtime, read_only=True):
+        plan.blockers.append(f"profile '{profile.name}' ({profile.id}) has active or ambiguous runtime state")
+
+
+def plan_delete(paths: DataPaths, identifier: str) -> OperationPlan:
+    profile = resolve_profile(_profiles(paths), identifier)
+    root, runtime = _managed_profile(paths, profile)
+    for directory in (root, runtime):
+        if directory.exists():
+            ensure_tree_safe(directory, paths.root)
+    plan = OperationPlan("delete")
+    _active(plan, paths, profile)
+    plan.actions.append(
+        {
+            "operation": "delete",
+            "profile_id": profile.id,
+            "name": profile.name,
+            "paths": [str(root), str(runtime)],
+            "metadata_file": str(paths.profiles_file),
+        }
+    )
+    return plan
+
+
+def plan_backup(
+    paths: DataPaths,
+    identifier: str | None,
+    all_profiles: bool,
+    output: Path,
+    force: bool = False,
+    exclude_cache: bool = False,
+    passphrase: str | None = None,
+) -> OperationPlan:
+    from .backup import _collect_profile_files, validate_backup_output
+    from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES
+
+    if all_profiles == (identifier is not None):
+        raise ValueError("specify a profile identifier or --all, but not both")
+    profiles = _profiles(paths)
+    if not all_profiles:
+        assert identifier is not None
+        profiles = [resolve_profile(profiles, identifier)]
+    if not profiles:
+        raise ValueError("no profiles found to backup")
+    destination = validate_backup_output(paths, output, force)
+    if passphrase == "":
+        raise ValueError("passphrase must not be empty")
+    if passphrase is not None:
+        from .crypto import _require_cryptography
+
+        _require_cryptography()
+    plan = OperationPlan(
+        "backup", notes=["File counts and uncompressed sizes are estimates; files are not archived."]
+    )
+    total = 0
+    for profile in profiles:
+        _active(plan, paths, profile)
+        files = _collect_profile_files(Path(profile.data_dir), exclude_cache)
+        sizes = [(Path(profile.data_dir) / relative).stat().st_size for relative in files]
+        if any(size > MAX_MEMBER_SIZE_BYTES for size in sizes):
+            plan.blockers.append(f"profile '{profile.id}' exceeds the per-file restore size limit")
+        total += sum(sizes)
+        plan.actions.append(
+            {
+                "operation": "archive",
+                "profile_id": profile.id,
+                "name": profile.name,
+                "source": profile.data_dir,
+                "target": str(destination),
+                "files": len(files),
+                "bytes": sum(sizes),
+                "replace_output": destination.exists(),
+                "exclude_cache": exclude_cache,
+                "encrypted": passphrase is not None,
+            }
+        )
+    if total > MAX_TOTAL_EXTRACT_BYTES:
+        plan.blockers.append("backup exceeds the total restore size limit")
+    if passphrase is not None:
+        plan.notes.append("Encrypted archive size is checked after compression during execution.")
+    return plan
+
+
+def plan_restore(
+    paths: DataPaths,
+    archive: Path,
+    force: bool = False,
+    passphrase: str | None = None,
+) -> OperationPlan:
+    from .restore import _existing_profile_matches_archive, inspect_restore_archive
+
+    profiles = _profiles(paths)
+    archived = inspect_restore_archive(archive, passphrase)
+    by_id = {profile.id: profile for profile in profiles}
+    plan = OperationPlan(
+        "restore", notes=["Archive paths, sizes, and SHA-256 checksums verified without extraction."]
+    )
+    for item in archived:
+        pid, name = item["id"], item["name"]
+        root, runtime = _destination(paths, pid)
+        if root.exists():
+            ensure_tree_safe(root, paths.root)
+        existing = by_id.get(pid)
+        operation = "replace" if existing is not None or root.exists() else "restore"
+        if existing is None and root.exists() and not force:
+            plan.blockers.append(f"destination directory for '{pid}' exists without metadata; use --force")
+        if existing is not None and not force:
+            if _existing_profile_matches_archive(existing, item):
+                operation = "skip"
+            else:
+                plan.blockers.append(
+                    f"profile ID '{pid}' already exists with different attributes; use --force"
+                )
+        if operation != "skip" and is_active_for_mutation(
+            str(root / "browser-data"), runtime, read_only=True
+        ):
+            plan.blockers.append(f"profile '{name}' ({pid}) has active or ambiguous runtime state")
+        if operation != "skip" and any(profile.name == name and profile.id != pid for profile in profiles):
+            plan.blockers.append(f"profile name '{name}' already belongs to another ID")
+        plan.actions.append(
+            {
+                "operation": operation,
+                "profile_id": pid,
+                "name": name,
+                "source": str(archive.expanduser().resolve()),
+                "target": str(root),
+                "files": item["file_count"],
+                "bytes": item["total_bytes"],
+                "metadata_file": str(paths.profiles_file),
+            }
+        )
+    return plan
+
+
+def plan_migration(paths: DataPaths, source: Path, remove_source: bool = False) -> OperationPlan:
+    from .migration import (
+        _detect_source_layout,
+        _directory_manifest,
+        _identical_profile,
+        _load_source_profiles,
+        _paths_overlap,
+        _source_profile_running,
+        _validate_removal_scope,
+    )
+
+    profiles = _profiles(paths)
+    layout = _detect_source_layout(source)
+    if _paths_overlap(layout.root, paths.root):
+        raise ValueError("source and destination projects cannot overlap")
+    incoming = _load_source_profiles(layout, layout.metadata_file.read_bytes())
+    if remove_source:
+        _validate_removal_scope(layout, incoming)
+    plan = OperationPlan("migrate")
+    by_id = {profile.id: profile for profile in profiles}
+    if list(paths.profiles_dir.glob(".m-*")):
+        plan.blockers.append("incomplete destination migration exists")
+    for profile in incoming:
+        if _source_profile_running(layout, profile.id, read_only=True):
+            plan.blockers.append(
+                f"source profile '{profile.name}' ({profile.id}) has active or ambiguous runtime state"
+            )
+        ensure_tree_safe(layout.profiles_dir / profile.id, layout.root)
+        source_manifest = _directory_manifest(Path(profile.data_dir))
+        root, runtime = _destination(paths, profile.id)
+        if any(p.name == profile.name and p.id != profile.id for p in profiles):
+            plan.blockers.append(f"profile name '{profile.name}' already belongs to another ID")
+        existing = by_id.get(profile.id)
+        operation = "copy"
+        if existing is not None:
+            _managed_profile(paths, existing)
+            if (root / "browser-data").is_dir():
+                ensure_tree_safe(root, paths.root)
+            if (
+                _identical_profile(profile, existing)
+                and (root / "browser-data").is_dir()
+                and _directory_manifest(root / "browser-data") == source_manifest
+            ):
+                operation = "skip"
+            else:
+                plan.blockers.append(
+                    f"profile ID '{profile.id}' already exists with different metadata or data"
+                )
+        else:
+            if root.exists() or _is_link(root):
+                plan.blockers.append(f"destination directory for profile '{profile.id}' already exists")
+            if is_active_for_mutation(str(root / "browser-data"), runtime, read_only=True):
+                plan.blockers.append(
+                    f"destination profile '{profile.id}' has active or ambiguous runtime state"
+                )
+            if list(paths.profiles_dir.glob(f".temp_migrating_{profile.id}_*")):
+                plan.blockers.append(f"incomplete destination migration exists for '{profile.id}'")
+        plan.actions.append(
+            {
+                "operation": operation,
+                "profile_id": profile.id,
+                "name": profile.name,
+                "source": profile.data_dir,
+                "target": str(root / "browser-data"),
+                "files": len(source_manifest[1]),
+                "bytes": sum(value[0] for value in source_manifest[1].values()),
+                "metadata_file": str(paths.profiles_file),
+            }
+        )
+        if remove_source:
+            removals = [layout.profiles_dir / profile.id]
+            if layout.runtime_dir is not None:
+                directory = layout.runtime_dir / profile.id
+                if directory.exists():
+                    ensure_tree_safe(directory, layout.root)
+                    removals.append(directory)
+            plan.actions.append(
+                {
+                    "operation": "remove_source",
+                    "profile_id": profile.id,
+                    "name": profile.name,
+                    "paths": [str(path) for path in removals],
+                }
+            )
+    if remove_source:
+        plan.actions.append(
+            {
+                "operation": "remove_source_metadata",
+                "paths": [str(layout.metadata_file)]
+                + ([str(layout.backup_file)] if layout.backup_file.exists() else []),
+            }
+        )
+    return plan

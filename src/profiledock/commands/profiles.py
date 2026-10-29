@@ -156,12 +156,26 @@ def rename_command(
 def delete_command(
     profile_id: str = typer.Argument(..., help="Profile ID, unique ID prefix, or exact name."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview deletion without changing files or runtime state."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Output the dry-run plan as JSON; requires --dry-run."
+    ),
 ) -> None:
     """Delete a profile and permanently remove its browser data.
 
     Running profiles must be closed first. Deletion is permanent unless an
     independent backup archive exists.
     """
+    if dry_run:
+        from ..operation_plans import plan_delete
+        from .previews import preview_operation
+
+        preview_operation("delete", json_output, lambda paths: plan_delete(paths, profile_id))
+        return
+    if json_output:
+        fail("--json requires --dry-run for delete")
     from ..cli import is_running, runtime_path
 
     corr_id = generate_correlation_id()

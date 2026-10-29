@@ -482,6 +482,35 @@ def verify_backup_archive(archive_path: Path, passphrase: str | None = None) -> 
     )
 
 
+def validate_backup_output(data_paths: DataPaths, output_file: Path, force: bool = False) -> Path:
+    requested_output = Path(output_file).expanduser()
+    if _is_link(requested_output):
+        raise BackupError(f"backup output cannot be a link or reparse point: {requested_output}")
+    out_path = requested_output.resolve()
+    if out_path.is_dir():
+        raise BackupError("backup output must be a file, not a directory")
+    for protected in (
+        data_paths.metadata_dir,
+        data_paths.profiles_dir,
+        data_paths.runtime_dir,
+        data_paths.logs_dir,
+    ):
+        protected = protected.expanduser().resolve()
+        if out_path == protected or protected in out_path.parents:
+            raise BackupError(
+                "backup output cannot be inside managed profile, metadata, runtime, or log directories"
+            )
+    if out_path == data_paths.backup_file.expanduser().resolve():
+        raise BackupError("backup output cannot replace the metadata backup")
+    if out_path.exists() and not force:
+        raise TargetExistsError(
+            f"output backup archive already exists: {out_path} (use --force to overwrite)"
+        )
+    if any(parent.exists() and not parent.is_dir() for parent in out_path.parents):
+        raise BackupError("backup output parent must be a directory")
+    return out_path
+
+
 def create_backup_archive(
     profiles: list[Profile],
     data_paths: DataPaths,
@@ -491,14 +520,7 @@ def create_backup_archive(
     passphrase: str | None = None,
     use_env_passphrase: bool = False,
 ) -> BackupReport:
-    requested_output = Path(output_file).expanduser()
-    if _is_link(requested_output):
-        raise BackupError(f"backup output cannot be a link or reparse point: {requested_output}")
-    out_path = requested_output.resolve()
-    if out_path.exists() and not force:
-        raise TargetExistsError(
-            f"output backup archive already exists: {out_path} (use --force to overwrite)"
-        )
+    out_path = validate_backup_output(data_paths, output_file, force)
 
     for p in profiles:
         try:

@@ -157,7 +157,9 @@ def is_running(data_dir: str, runtime_dir: Path | None = None) -> bool:
     )
 
 
-def is_active_for_mutation(data_dir: str, runtime_dir: Path | None = None) -> bool:
+def is_active_for_mutation(
+    data_dir: str, runtime_dir: Path | None = None, *, read_only: bool = False
+) -> bool:
 
     from profiledock.process_manager import _alive as _alive_impl
     from profiledock.process_manager import (
@@ -172,7 +174,11 @@ def is_active_for_mutation(data_dir: str, runtime_dir: Path | None = None) -> bo
     if not state:
         return path.exists()
     profile_id = Path(data_dir).parent.name
-    state = _upgrade_legacy_state(path, state, profile_id)
+    state = (
+        _upgrade_legacy_state(path, state, profile_id, persist=False)
+        if read_only
+        else _upgrade_legacy_state(path, state, profile_id)
+    )
     if state.get("engine") == "direct":
         if not _valid_direct_state(state, profile_id):
             return True

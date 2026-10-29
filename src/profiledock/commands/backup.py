@@ -61,6 +61,9 @@ def backup_command(
         "--json",
         help="Output backup report in JSON format.",
     ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview archive selection and destination without writing."
+    ),
 ) -> None:
     """Create a verified .tar.gz backup of one profile or all profiles.
 
@@ -70,6 +73,24 @@ def backup_command(
     Existing output requires --force. Pass --passphrase to encrypt the
     archive with AES-256-GCM.
     """
+    if dry_run:
+        from ..operation_plans import plan_backup
+        from .previews import preview_operation
+
+        preview_operation(
+            "backup",
+            json_output,
+            lambda paths: plan_backup(
+                paths,
+                profile_id,
+                all_profiles,
+                output,
+                force,
+                exclude_cache,
+                passphrase if passphrase is not None else os.environ.get("PROFILEDOCK_BACKUP_PASSPHRASE"),
+            ),
+        )
+        return
     from ..backup import (
         BackupError,
         FileLockedError,
@@ -179,14 +200,32 @@ def restore_command(
         "--json",
         help="Output restore report in JSON format.",
     ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Validate and preview restore without extracting or writing."
+    ),
 ) -> None:
     """Restore profiles from a verified backup archive.
 
     The complete archive is validated (manifest, paths, sizes, checksums)
     before anything is committed. Encrypted archives are detected
-    automatically. Conflicting IDs or names are refused unless --force is
-    given; running profiles are never overwritten.
+    automatically. Replacing existing data requires --force. Name conflicts
+    with another ID and active profiles are always refused.
     """
+    if dry_run:
+        from ..operation_plans import plan_restore
+        from .previews import preview_operation
+
+        preview_operation(
+            "restore",
+            json_output,
+            lambda paths: plan_restore(
+                paths,
+                archive,
+                force,
+                passphrase if passphrase is not None else os.environ.get("PROFILEDOCK_BACKUP_PASSPHRASE"),
+            ),
+        )
+        return
     from ..restore import (
         DecompressionSecurityError,
         InvalidArchiveError,

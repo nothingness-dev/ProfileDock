@@ -222,7 +222,9 @@ def _valid_direct_state(value: StateDict, profile_id: str) -> bool:
     return started_at.tzinfo is not None and started_at.utcoffset() is not None
 
 
-def _upgrade_legacy_state(path: Path, value: StateDict, profile_id: str) -> StateDict:
+def _upgrade_legacy_state(
+    path: Path, value: StateDict, profile_id: str, *, persist: bool = True
+) -> StateDict:
     version = value.get("protocol_version", 0)
     if type(version) is not int or version < 0 or version > RUNNING_STATE_PROTOCOL_VERSION:
         return value
@@ -259,7 +261,7 @@ def _upgrade_legacy_state(path: Path, value: StateDict, profile_id: str) -> Stat
             upgraded["engine"] = "direct" if upgraded.get("engine") == "direct" else "playwright"
             upgraded["protocol_version"] = 2
             version = 2
-    if upgraded == value:
+    if upgraded == value or not persist:
         return upgraded
     backup_path = path.with_name(f"{path.name}.v{value.get('protocol_version', 0)}.bak")
     try:

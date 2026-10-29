@@ -186,6 +186,12 @@
         "yes": [
           "--yes",
           "-y"
+        ],
+        "dry_run": [
+          "--dry-run"
+        ],
+        "json_output": [
+          "--json"
         ]
       }
     },
@@ -228,6 +234,9 @@
         ],
         "json_output": [
           "--json"
+        ],
+        "dry_run": [
+          "--dry-run"
         ]
       }
     },
@@ -257,6 +266,9 @@
         ],
         "passphrase": [
           "--passphrase"
+        ],
+        "dry_run": [
+          "--dry-run"
         ]
       }
     },
@@ -274,6 +286,9 @@
         ],
         "passphrase": [
           "--passphrase"
+        ],
+        "dry_run": [
+          "--dry-run"
         ]
       }
     },

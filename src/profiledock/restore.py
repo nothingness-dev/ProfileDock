@@ -5,7 +5,10 @@ import os
 import re
 import shutil
 import tarfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import IO, Any
 from uuid import uuid4
@@ -279,12 +282,11 @@ def _existing_profile_matches_archive(profile: Profile, archive_profile: dict[st
     return actual_paths == expected_paths
 
 
-def restore_backup_archive(
+@contextmanager
+def _open_restore_archive(
     archive_path: Path,
-    data_paths: DataPaths,
-    overwrite: bool = False,
     passphrase: str | None = None,
-) -> RestoreReport:
+) -> Generator[tarfile.TarFile, None, None]:
     archive = Path(archive_path).resolve()
     if not archive.exists() or not archive.is_file():
         raise InvalidArchiveError(f"backup archive file does not exist: {archive}", category="not_found")
@@ -321,19 +323,24 @@ def restore_backup_archive(
     except Exception as exc:
         raise InvalidArchiveError(f"could not open backup archive: {exc}") from exc
 
-    def _stream() -> RestoreReport:
-        with tar:
-            return _restore_stream(tar, archive, data_paths, overwrite)
-
     try:
-        return _stream()
+        with tar:
+            yield tar
     except (tarfile.TarError, EOFError, gzip.BadGzipFile) as exc:
         raise InvalidArchiveError(f"corrupted backup archive: {exc}") from exc
 
 
-def _restore_stream(
-    tar: tarfile.TarFile, archive: Path, data_paths: DataPaths, overwrite: bool
+def restore_backup_archive(
+    archive_path: Path,
+    data_paths: DataPaths,
+    overwrite: bool = False,
+    passphrase: str | None = None,
 ) -> RestoreReport:
+    with _open_restore_archive(archive_path, passphrase) as tar:
+        return _restore_stream(tar, Path(archive_path).resolve(), data_paths, overwrite)
+
+
+def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         manifest_member = tar.getmember("backup_manifest.json")
     except KeyError as exc:
@@ -438,6 +445,31 @@ def _restore_stream(
     if unexpected_members:
         raise InvalidArchiveError(f"archive contains unlisted file: {sorted(unexpected_members)[0]}")
 
+    return manifest, profiles_data
+
+
+def inspect_restore_archive(archive_path: Path, passphrase: str | None = None) -> list[dict[str, Any]]:
+    with _open_restore_archive(archive_path, passphrase) as tar:
+        _, profiles = _read_restore_profiles(tar)
+        for profile in profiles:
+            for relative, metadata in profile["files"].items():
+                member = f"profiles/{profile['id']}/browser-data/{relative}"
+                source = tar.extractfile(member)
+                if source is None:
+                    raise InvalidArchiveError(f"archive member is unreadable: {member}")
+                hasher = sha256()
+                with source:
+                    while chunk := source.read(1024 * 1024):
+                        hasher.update(chunk)
+                if hasher.hexdigest() != metadata["sha256"]:
+                    raise InvalidArchiveError(f"checksum verification failed for restored file '{member}'")
+        return profiles
+
+
+def _restore_stream(
+    tar: tarfile.TarFile, archive: Path, data_paths: DataPaths, overwrite: bool
+) -> RestoreReport:
+    manifest, profiles_data = _read_restore_profiles(tar)
     dst_metadata = data_paths.profiles_file
     dst_profiles_dir = data_paths.profiles_dir
     dst_backup = data_paths.backup_file
@@ -464,6 +496,10 @@ def _restore_stream(
                 str(expected_profile_dir / "browser-data"), expected_runtime_dir
             ):
                 raise RestoreConflictError(f"cannot restore active profile state for '{pname}' ({pid})")
+            if pid not in current_id_map and expected_profile_dir.exists() and not overwrite:
+                raise RestoreConflictError(
+                    f"destination directory for '{pid}' exists without metadata; use --force to replace it"
+                )
 
             if pid in current_id_map:
                 existing = current_id_map[pid]
@@ -658,7 +694,7 @@ def _restore_stream(
 
         return RestoreReport(
             archive_path=str(archive),
-            format_version=format_version,
+            format_version=manifest["format_version"],
             profiledock_version=manifest.get("profiledock_version", "unknown"),
             restored=restored_results,
             skipped=skipped,

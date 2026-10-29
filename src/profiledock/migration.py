@@ -206,11 +206,18 @@ def _source_state_paths(layout: SourceLayout, profile_id: str) -> list[Path]:
     return paths
 
 
-def _source_profile_running(layout: SourceLayout, profile_id: str) -> bool:
+def _source_profile_running(layout: SourceLayout, profile_id: str, *, read_only: bool = False) -> bool:
     validate_path_component(profile_id, "profile id")
     data_dir = layout.profiles_dir / profile_id / "browser-data"
     for path in _source_state_paths(layout, profile_id):
-        if is_active_for_mutation(str(data_dir), path.parent):
+        if read_only and (_is_link(path.parent) or _is_link(path) or (path.exists() and not path.is_file())):
+            return True
+        active = (
+            is_active_for_mutation(str(data_dir), path.parent, read_only=True)
+            if read_only
+            else is_active_for_mutation(str(data_dir), path.parent)
+        )
+        if active:
             return True
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
@@ -268,6 +275,8 @@ def _check_running_profiles(layout: SourceLayout, profiles: list[Profile]) -> No
 
 
 def _validate_removal_scope(layout: SourceLayout, profiles: list[Profile]) -> None:
+    if _is_link(layout.backup_file) or (layout.backup_file.exists() and not layout.backup_file.is_file()):
+        raise MigrationError("source metadata backup must be a real file before removal")
     known_ids = {profile.id for profile in profiles}
     profile_entries = {entry.name for entry in layout.profiles_dir.iterdir()}
     unknown_profiles = sorted(profile_entries - known_ids)
