@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..navigation import navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
 from .identity import _find_browser_pid
 from .ipc import _IPC_COMMANDS
@@ -57,28 +58,16 @@ def _context_alive(context: "BrowserContext") -> bool:
 
 def _page_title(context: "BrowserContext", page: "Page") -> str:
     try:
-        browser = context.browser
-        if browser is not None:
-            session = browser.new_browser_cdp_session()
+        session = context.new_cdp_session(page)
+        try:
+            info = session.send("Target.getTargetInfo").get("targetInfo")
+            if isinstance(info, dict):
+                return str(info.get("title", "") or "")
+        finally:
             try:
-                infos = session.send("Target.getTargets")
-                targets = infos.get("targetInfos")
-                if isinstance(targets, list) and targets:
-                    pages = []
-                    for target in targets:
-                        if not isinstance(target, dict):
-                            continue
-                        info = target.get("targetInfo", target)
-                        if isinstance(info, dict) and info.get("type", "page") == "page":
-                            pages.append(info)
-                    idx = list(context.pages).index(page)
-                    if 0 <= idx < len(pages):
-                        return str(pages[idx].get("title", "") or "")
-            finally:
-                try:
-                    session.detach()
-                except Exception:
-                    pass
+                session.detach()
+            except Exception:
+                pass
     except Exception:
         pass
     try:
@@ -236,21 +225,15 @@ def _execute_ipc_command(
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
 
-    if cmd == "read_page":
+    if cmd in {"read_page", "read_page_wait", "navigate"}:
         stale = _generation_stale(args)
         if stale:
             return ({"status": "error", "message": stale}, False)
         tab_index = args.get("tab", 0)
-        url = args.get("url")
-        if url is not None and not isinstance(url, str):
-            return ({"status": "error", "message": "URL must be a string or null"}, False)
-        if url:
-            try:
-                from ..validation import validate_url
-
-                validate_url(url)
-            except Exception as exc:
-                return ({"status": "error", "message": str(exc)}, False)
+        try:
+            validate_navigation_options(args, require_url=cmd == "navigate")
+        except Exception as exc:
+            return ({"status": "error", "message": str(exc)}, False)
         if not context.pages:
             return (
                 {"status": "error", "message": _NO_OPEN_TABS_MESSAGE},
@@ -260,8 +243,9 @@ def _execute_ipc_command(
             return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
         page = context.pages[tab_index]
         try:
-            if url:
-                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            navigate_and_wait(page, args, require_url=cmd == "navigate")
+            if cmd == "navigate":
+                return ({"status": "ok", "url": page.url, "title": _page_title(context, page)}, False)
             html = page.content()
             from ..page_reader import extract_page_markdown
 

@@ -25,6 +25,8 @@ _IPC_COMMANDS = frozenset(
         "open_tab",
         "close_tab",
         "read_page",
+        "read_page_wait",
+        "navigate",
         "eval",
         "cookies",
         "set_cookies",
@@ -176,7 +178,10 @@ def send_controller_command(
                 raise BrowserLaunchError("invalid response from profile controller")
             res_obj: dict[str, Any] = decoded
             if res_obj.get("status") == "error":
-                raise BrowserLaunchError(res_obj.get("message", "unknown controller error"))
+                message = res_obj.get("message", "unknown controller error")
+                if cmd in {"navigate", "read_page_wait"} and message == f"unknown command '{cmd}'":
+                    message = "controller does not support navigation waits; close and relaunch the profile"
+                raise BrowserLaunchError(message)
             return res_obj
     except (OSError, json.JSONDecodeError) as exc:
         raise BrowserLaunchError(f"failed to communicate with controller: {exc}") from exc

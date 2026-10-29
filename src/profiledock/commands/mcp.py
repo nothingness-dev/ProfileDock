@@ -114,14 +114,28 @@ class MCPToolDispatcher:
             if status not in {"stopped", "crashed"}:
                 raise ValueError(f"profile is {status}; resolve its runtime state before launching")
             return _start_profile(profile, headless=args.get("headless", False), tabs=args.get("tabs"))
-        if name in {"profile_read_state", "profile_get_snapshot", "profile_eval", "profile_interact"}:
+        if name in {
+            "profile_navigate",
+            "profile_read_state",
+            "profile_get_snapshot",
+            "profile_eval",
+            "profile_interact",
+        }:
             profile = _resolve(manager, str(args.get("profile_id", "")))
             tab = args.get("tab_index", 0)
-            if name == "profile_read_state":
+            if name in {"profile_read_state", "profile_navigate"}:
+                navigation_args = {
+                    key: value for key, value in args.items() if key not in {"profile_id", "tab_index"}
+                }
+                if name == "profile_navigate":
+                    command = "navigate"
+                else:
+                    command = "read_page_wait" if navigation_args else "read_page"
+                navigation_args["tab"] = tab
                 return _send_ipc(
                     profile,
-                    cmd="read_page",
-                    args={"tab": tab},
+                    cmd=command,
+                    args=navigation_args,
                     auto_start_headless=True,
                 )
             if name == "profile_get_snapshot":

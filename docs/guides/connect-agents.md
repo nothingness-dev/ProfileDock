@@ -61,7 +61,7 @@ profiledock mcp serve --http --port 8765
 
 ## What the agent gets
 
-18 tools: `profile_list`, `profile_launch`, `profile_read_state`,
+19 tools: `profile_list`, `profile_launch`, `profile_read_state`, `profile_navigate`,
 `profile_get_snapshot` (compact `@eN` accessibility refs the agent clicks
 through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 (`profile_cookies_get` — values redacted unless explicitly unredacted —
@@ -71,12 +71,22 @@ through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 `profile_coherence`, and preset read/write (`profile_config_get`,
 `profile_config_set`).
 
-`profile_read_state`, `profile_get_snapshot`, and `profile_eval`
+`profile_navigate`, `profile_read_state`, `profile_get_snapshot`, and `profile_eval`
 start a stopped Playwright profile headlessly with its complete saved launch
 preset and leave it running for follow-up agent calls. `profile_interact`
 requires a running session and current snapshot refs; it never auto-starts.
 A Direct engine profile must be launched
 explicitly before these tools can use it.
+
+Use `profile_navigate` with `profile_id` and `url` to load an existing tab, or
+pass `url` to `profile_read_state` to navigate and read in one call. Both accept
+`tab_index`, `wait_until` (`domcontentloaded` or `load`), `wait_for_selector`
+(one visible element), and `timeout_ms` (1–25,000; default 20,000).
+For example, `{"profile_id":"work","url":"https://example.com","wait_for_selector":"h1"}`
+navigates and waits for the heading. Request a new snapshot after navigation;
+old refs are invalidated even for URL fragment changes. See the
+[navigation and wait contract](../reference/commands.md#mcp-navigation-and-waits)
+for timeout and upgrade behavior.
 
 Plus three onboarding prompt templates (`login-and-persist`,
 `verify-coherence`, `fleet-sweep`) and per-profile resources (status,

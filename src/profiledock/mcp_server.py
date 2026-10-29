@@ -5,8 +5,37 @@ from copy import deepcopy
 from typing import Any, Protocol, cast
 
 from .cli_support import redact_proxy
+from .navigation import (
+    DEFAULT_WAIT_TIMEOUT_MS,
+    MAX_WAIT_TIMEOUT_MS,
+    WAIT_UNTIL,
+    validate_navigation_options,
+)
 from .request_limits import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE, encode_request, request_line_body
+from .validation import validate_url
 from .version import __version__
+
+_PAGE_WAIT_PROPERTIES: dict[str, Any] = {
+    "url": {"type": "string", "description": "HTTP(S) or about URL to load in the selected existing tab."},
+    "wait_until": {
+        "type": "string",
+        "enum": list(WAIT_UNTIL),
+        "description": "Page readiness to await. Navigation defaults to domcontentloaded.",
+    },
+    "wait_for_selector": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 8192,
+        "description": "Playwright selector matching one element; wait for it to become visible.",
+    },
+    "timeout_ms": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": MAX_WAIT_TIMEOUT_MS,
+        "default": DEFAULT_WAIT_TIMEOUT_MS,
+        "description": "Shared navigation and readiness/selector wait budget in milliseconds.",
+    },
+}
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -33,7 +62,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "profile_read_state",
         "description": (
-            "Read a tab URL, title, and Markdown content. Auto-starts stopped Playwright profiles "
+            "Read a tab URL, title, and Markdown content, optionally navigating and waiting first. "
+            "Auto-starts stopped Playwright profiles "
             "headlessly with their saved preset; Direct requires explicit launch."
         ),
         "inputSchema": {
@@ -41,8 +71,26 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "profile_id": {"type": "string"},
                 "tab_index": {"type": "integer"},
+                **deepcopy(_PAGE_WAIT_PROPERTIES),
             },
             "required": ["profile_id"],
+        },
+    },
+    {
+        "name": "profile_navigate",
+        "description": (
+            "Navigate an existing tab and optionally wait for page readiness or a visible selector. "
+            "Invalidates snapshot refs, including same-document navigation. Auto-starts stopped "
+            "Playwright profiles with their saved preset; Direct requires explicit launch."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string"},
+                "tab_index": {"type": "integer"},
+                **deepcopy(_PAGE_WAIT_PROPERTIES),
+            },
+            "required": ["profile_id", "url"],
         },
     },
     {
@@ -487,6 +535,10 @@ def validate_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         raise ValueError("tab_index must not be negative")
     if "index" in arguments and arguments["index"] < 0:
         raise ValueError("index must not be negative")
+    if name in {"profile_navigate", "profile_read_state"}:
+        if "url" in arguments:
+            validate_url(arguments["url"])
+        validate_navigation_options(arguments, require_url=name == "profile_navigate")
     return dict(arguments)
 
 

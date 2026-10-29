@@ -238,7 +238,7 @@ close and relaunch those profiles after upgrading to use larger requests.
 `redact_values: false` returns values only in a text content block and excludes
 them from `structuredContent`; clients must treat that block as credential material.
 
-Tools: `profile_list`, `profile_launch`, `profile_read_state`,
+Tools: `profile_list`, `profile_launch`, `profile_read_state`, `profile_navigate`,
 `profile_get_snapshot` (deterministic `@eN` accessibility refs, pre-order
 numbering, 12-deep / 200-node caps), `profile_interact` (click/fill/press/
 select against a snapshot ref), `profile_eval` (deadline-wrapped like the CLI),
@@ -267,7 +267,7 @@ MCP automation uses the following session policy:
 
 | Tools | Stopped Playwright profile | Running profile |
 | --- | --- | --- |
-| `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
+| `profile_navigate`, `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
 | `profile_tabs`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
 | `profile_list` | Reports status; may clean stale runtime state and reap verified orphan browsers | Reports status |
 | `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the running browser session |
@@ -286,10 +286,51 @@ error without executing the requested operation. If startup succeeds but the
 operation fails, the session stays running. `profile_interact` requires a current
 snapshot ref, so it never creates a replacement session for an old ref.
 
-For a stopped Playwright profile, call `profile_open_tab` with a URL (or configure
+For a stopped Playwright profile, call `profile_navigate` with a URL (or configure
 start URLs), then `profile_read_state` or `profile_get_snapshot`. Request fresh
 snapshot refs before interacting. Auto-started sessions remain active until
 explicitly closed; `profile_close` closes an existing session without starting one.
+
+#### MCP navigation and waits
+
+`profile_navigate` loads a required `url` in an existing tab and returns
+`status`, the final `url` (after redirects), and `title`. `profile_read_state`
+accepts the same optional navigation and wait arguments and returns its usual
+Markdown `content` and `links` as well. Both require `profile_id` and accept:
+
+| Argument | Contract |
+| --- | --- |
+| `tab_index` | Existing zero-based tab, default 0; invalid indices fail without creating a tab. |
+| `url` | Non-empty HTTP(S) or `about:` URL; required for `profile_navigate`, optional for reads. |
+| `wait_until` | `domcontentloaded` or `load`. Navigation defaults to `domcontentloaded`; without `url`, an explicit value waits on the current document's readiness. |
+| `wait_for_selector` | Playwright selector matching exactly one visible element; checked after navigation/readiness. Invalid or ambiguous selectors fail. |
+| `timeout_ms` | Integer 1–25,000, default 20,000. One shared budget for ref invalidation, navigation, and readiness/selector waits. Zero never disables the timeout. |
+
+```json
+{"profile_id":"work","url":"https://example.com","tab_index":0,"wait_for_selector":"h1","timeout_ms":5000}
+```
+
+For a dynamic page already open, omit `url` and use `profile_read_state` with
+`wait_for_selector`. A plain read with no wait arguments retains its immediate
+read behavior. Load-state waits inspect the current document; they do not wait
+for a future navigation. Selector visibility does not promise that all page
+data or background requests have finished. Use a selector that represents the
+content you need.
+
+Navigation invalidates refs before loading, including same-document fragment
+changes. Request `profile_get_snapshot` again before interacting. Waiting
+without navigation preserves refs. A timeout or navigation failure returns a
+tool error and leaves the existing session running; the page may have changed
+already, so inspect it before retrying. No rollback or automatic session
+replacement occurs. Startup, controller queueing, and content extraction are
+outside the navigation/wait budget.
+
+Restart the MCP server and refresh client tool discovery after upgrading.
+Close and relaunch older Playwright sessions to load the new controller code.
+Navigation and reads with wait options reject unsupported older controllers
+with a relaunch hint, rather than ignoring the requested waits. The Direct
+bridge loads the current code for each call. These MCP arguments do not add
+new CLI flags or change the CLI JSON contract.
 
 The connected client has authority to read and interact with logged-in pages,
 evaluate page JavaScript, and close profiles under the selected data root.

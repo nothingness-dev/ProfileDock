@@ -26,6 +26,8 @@ AUTO_TOOLS = [
     ("profile_open_tab", {"url": "about:blank"}, "open_tab"),
     ("profile_screenshot", {}, "screenshot"),
     ("profile_pdf", {}, "pdf"),
+    ("profile_navigate", {"url": "about:blank"}, "navigate"),
+    ("profile_read_state", {"url": "about:blank", "wait_for_selector": "h1"}, "read_page_wait"),
 ]
 ACTIVE_TOOLS = [
     ("profile_tabs", {}, "tabs"),
@@ -187,6 +189,22 @@ def test_mcp_metadata_warning_survives_tool_result_transforms(lifecycle_env, too
     result = env.dispatcher.call_tool(tool, {"profile_id": env.profile.id, **arguments})
     assert "launch timestamp was not saved" in result["warning"]
     env.send.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "tool,command", [("profile_navigate", "navigate"), ("profile_read_state", "read_page_wait")]
+)
+def test_mcp_forwards_all_navigation_options(lifecycle_env, tool, command):
+    env = lifecycle_env
+    arguments = {
+        "url": "https://example.com",
+        "wait_until": "load",
+        "wait_for_selector": "h1",
+        "timeout_ms": 1500,
+    }
+    env.dispatcher.call_tool(tool, {"profile_id": env.profile.id, "tab_index": 1, **arguments})
+    assert env.send.call_args.kwargs["args"] == {"tab": 1, **arguments}
+    assert env.send.call_args.kwargs["cmd"] == command
 
 
 def test_mcp_cookie_resource_uses_running_session_without_exposing_values(lifecycle_env):

@@ -648,26 +648,18 @@ def test_execute_ipc_command_eval_reports_deadline_expiry():
     assert "timed out" in resp["message"]
 
 
-def test_execute_ipc_command_tabs_uses_browser_level_target_info():
+def test_execute_ipc_command_tabs_binds_target_info_to_each_page():
     mock_page1 = MagicMock()
     mock_page1.url = "https://busy.example.com"
     mock_page2 = MagicMock()
     mock_page2.url = "https://example.com"
 
-    target_infos = [
-        {"title": "Busy Page", "url": "https://busy.example.com", "type": "page"},
-        {"title": "", "url": "https://example.com", "type": "page"},
-    ]
-
-    mock_session = MagicMock()
-    mock_session.send.return_value = {"targetInfos": target_infos}
-
-    mock_browser = MagicMock()
-    mock_browser.new_browser_cdp_session.return_value = mock_session
-
+    first_session, second_session = MagicMock(), MagicMock()
+    first_session.send.return_value = {"targetInfo": {"title": "Busy Page"}}
+    second_session.send.return_value = {"targetInfo": {"title": ""}}
     mock_context = MagicMock()
     mock_context.pages = [mock_page1, mock_page2]
-    mock_context.browser = mock_browser
+    mock_context.new_cdp_session.side_effect = [first_session, second_session]
 
     cmd = {"cmd": "tabs", "token": "tok"}
     resp, should_exit = _execute_ipc_command(cmd, mock_context, token="tok")
@@ -675,6 +667,10 @@ def test_execute_ipc_command_tabs_uses_browser_level_target_info():
     assert not should_exit
     titles = [t["title"] for t in resp["tabs"]]
     assert titles == ["Busy Page", ""]
+    assert [call.args[0] for call in mock_context.new_cdp_session.call_args_list] == [mock_page1, mock_page2]
+    for session in [first_session, second_session]:
+        session.send.assert_called_once_with("Target.getTargetInfo")
+        session.detach.assert_called_once()
     for page in mock_context.pages:
         page.title.assert_not_called(), "page.title() must never be called from tabs"
 

@@ -6,19 +6,24 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..navigation import navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
 from ..validation import validate_cookie_url_filter, validate_url
 from .errors import BrowserLaunchError
 
 
-def _connect(cdp_port: int) -> tuple[Any, Any, Any, Any]:
+def _connect(cdp_port: int, *, existing_tab: bool = False) -> tuple[Any, Any, Any, Any]:
     from playwright.sync_api import sync_playwright
 
     playwright = sync_playwright().start()
     try:
         browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        if existing_tab and not browser.contexts:
+            raise BrowserLaunchError("profile has no open tabs; open one with 'profiledock open-tab'")
         context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.pages[0] if context.pages else context.new_page()
+        page = context.pages[0] if context.pages else None
+        if page is None and not existing_tab:
+            page = context.new_page()
         return playwright, browser, context, page
     except Exception as exc:
         playwright.stop()
@@ -28,8 +33,11 @@ def _connect(cdp_port: int) -> tuple[Any, Any, Any, Any]:
 def _with_connection(
     cdp_port: int,
     handler: Callable[[Any, Any], dict[str, Any]],
+    *,
+    existing_tab: bool = False,
 ) -> dict[str, Any]:
-    playwright, _, context, page = _connect(cdp_port)
+    connection = _connect(cdp_port, existing_tab=True) if existing_tab else _connect(cdp_port)
+    playwright, _, context, page = connection
     try:
         return handler(context, page)
     except BrowserLaunchError:
@@ -130,9 +138,12 @@ def run_direct_cdp_command(
             page.close()
             return {"status": "ok", "remaining_tabs": len(context.pages)}
 
-        if cmd == "read_page":
+        if cmd in {"read_page", "read_page_wait", "navigate"}:
+            validate_navigation_options(command_args, require_url=cmd == "navigate")
             page = _page_for_index(context, command_args.get("tab", 0))
-            _navigate(page, command_args.get("url"), 20000)
+            navigate_and_wait(page, command_args, require_url=cmd == "navigate")
+            if cmd == "navigate":
+                return {"status": "ok", "url": page.url, "title": _page_title(page)}
             extracted = extract_page_markdown(page.content(), base_url=page.url)
             return {
                 "status": "ok",
@@ -265,4 +276,6 @@ def run_direct_cdp_command(
 
         raise BrowserLaunchError(f"unsupported direct-bridge command: {cmd}")
 
+    if cmd in {"navigate", "read_page_wait"}:
+        return _with_connection(cdp_port, handler, existing_tab=True)
     return _with_connection(cdp_port, handler)

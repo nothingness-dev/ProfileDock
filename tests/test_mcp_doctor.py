@@ -30,7 +30,7 @@ def test_doctor_reports_protocol_checks(tmp_path: Path, monkeypatch) -> None:
     checks = {c["id"]: c for c in envelope["data"]["checks"]}
     assert checks["protocol_negotiation"]["status"] == "ok"
     assert checks["tools_listed"]["status"] == "ok"
-    assert checks["tools_listed"]["count"] >= 18
+    assert checks["tools_listed"]["count"] >= 19
     assert checks["resources_listed"]["status"] == "ok"
     assert checks["prompts_listed"]["status"] == "ok"
     assert envelope["data"]["ok"] is True

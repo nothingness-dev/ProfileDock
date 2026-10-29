@@ -9,6 +9,25 @@ TRUNCATION_NOTE = f"... (truncated: showing first {MAX_SNAPSHOT_NODES} nodes)"
 _REGISTRY = "profiledock.snapshot.refs"
 
 
+def invalidate_snapshot_refs(page: Any, timeout_ms: float) -> None:
+    session = page.context.new_cdp_session(page)
+    try:
+        result = session.send(
+            "Runtime.evaluate",
+            {
+                "expression": (
+                    f"if (!Reflect.deleteProperty(globalThis, Symbol.for('{_REGISTRY}'))) "
+                    "throw new Error('could not invalidate snapshot refs')"
+                ),
+                "timeout": timeout_ms,
+            },
+        )
+        if result.get("exceptionDetails"):
+            raise ValueError("could not invalidate snapshot refs before navigation")
+    finally:
+        session.detach()
+
+
 def _snapshot_entries(ax_tree: dict[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     stack = [(ax_tree, 0)]

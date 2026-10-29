@@ -21,7 +21,7 @@ new client or protocol version is verified.
 |---|---|---|
 | `initialize` negotiation | yes | yes |
 | `ping` | yes | yes |
-| `tools/list` (18 tools, schemas, annotations) | yes | yes |
+| `tools/list` (19 tools, schemas, annotations) | yes | yes |
 | `tools/call` with `structuredContent` | yes | yes |
 | Capture tools (image/resource content blocks) | yes | yes |
 | Notifications (no response, HTTP 202) | yes | yes |
@@ -41,7 +41,7 @@ distinguish read-only operations from operations that may change their
 environment; `destructiveHint: false` promises only additive updates when the
 tool is not read-only. ProfileDock classifies the complete supported behavior,
 including automatic metadata migration, auto-start, optional navigation, and
-runtime cleanup. All 18 current tools use `readOnlyHint: false` and
+runtime cleanup. All 19 current tools use `readOnlyHint: false` and
 `destructiveHint: true`.
 
 | Tools | `readOnlyHint` | `destructiveHint` | Reason |
@@ -51,7 +51,7 @@ runtime cleanup. All 18 current tools use `readOnlyHint: false` and
 | `profile_list` | `false` | `true` | Status checks can remove stale runtime records and terminate verified orphan browsers. |
 | `profile_tabs` | `false` | `true` | Status checks can clean runtime state; the Direct bridge can create a context or page if none exists. |
 | `profile_launch`, `profile_close` | `false` | `true` | Start/stop sessions, update runtime state, and potentially load saved start URLs. |
-| `profile_read_state`, `profile_get_snapshot` | `false` | `true` | Can auto-start sessions with saved start URLs; snapshots also replace the page's reference registry. |
+| `profile_read_state`, `profile_navigate`, `profile_get_snapshot` | `false` | `true` | Can auto-start sessions with saved start URLs; reads can navigate, navigation invalidates refs, and snapshots replace the page's reference registry. |
 | `profile_eval`, `profile_interact` | `false` | `true` | Arbitrary page JavaScript or user actions can change local or remote authenticated state. |
 | `profile_cookies_get` | `false` | `true` | Can auto-start a session before exporting cookies, even with value redaction enabled. |
 | `profile_cookies_set`, `profile_cookies_delete` | `false` | `true` | Can overwrite or remove authentication cookies and auto-start sessions. |
