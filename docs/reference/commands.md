@@ -507,6 +507,12 @@ Options are `--all`/`-a`, required `--output`/`-o`, `--force`/`-f`, `--exclude-c
 
 The command creates a versioned `.tar.gz` archive with metadata, engine and launch configuration, file sizes, and SHA-256 checksums. Runtime files, logs, links, junctions, and temporary files are excluded or rejected. Output is staged and verified before atomic replacement. Existing output requires `--force`.
 
+Without `--force`, publication refuses an output created by another writer
+during archiving, including a file created after the final validation check.
+The destination filesystem must support exclusive publication; unsupported
+operations fail without replacing the destination. A cleanup failure after
+publication reports that the archive exists and identifies its staging file.
+
 `--dry-run` inventories profiles and estimated file sizes, checks runtime and
 output conflicts, and reports whether the output would be replaced. It does
 not create the archive or its parent directory. Even with `--force`, output

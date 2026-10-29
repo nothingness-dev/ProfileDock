@@ -2,6 +2,7 @@ import gzip
 import io
 import json
 import os
+import sys
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -511,6 +512,30 @@ def validate_backup_output(data_paths: DataPaths, output_file: Path, force: bool
     return out_path
 
 
+def _publish_backup_archive(temporary: Path, output: Path, force: bool) -> None:
+    try:
+        if force:
+            temporary.replace(output)
+        elif sys.platform == "win32":
+            temporary.rename(output)
+        else:
+            os.link(temporary, output)
+    except FileExistsError as exc:
+        raise TargetExistsError(
+            f"output backup archive already exists: {output} (use --force to overwrite)"
+        ) from exc
+    except OSError as exc:
+        raise BackupError(f"could not publish backup archive '{output}': {exc}") from exc
+    if not force and sys.platform != "win32":
+        try:
+            temporary.unlink()
+        except OSError as exc:
+            raise BackupError(
+                f"backup archive was published at '{output}', but staging file '{temporary}' "
+                f"could not be removed: {exc}"
+            ) from exc
+
+
 def create_backup_archive(
     profiles: list[Profile],
     data_paths: DataPaths,
@@ -606,11 +631,15 @@ def create_backup_archive(
             encrypted = encrypt_payload(temp_archive.read_bytes(), resolved_passphrase)
             temp_archive.write_bytes(encrypted)
 
-        temp_archive.replace(out_path)
+        if validate_backup_output(data_paths, out_path, force) != out_path:
+            raise BackupError("backup output path changed during archive creation")
+        _publish_backup_archive(temp_archive, out_path, force)
 
     except Exception:
-        if temp_archive.exists():
+        try:
             temp_archive.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
 
     return BackupReport(

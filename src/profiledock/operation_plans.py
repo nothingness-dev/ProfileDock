@@ -166,11 +166,17 @@ def plan_restore(
     force: bool = False,
     passphrase: str | None = None,
 ) -> OperationPlan:
-    from .restore import _existing_profile_matches_archive, inspect_restore_archive
+    from .restore import (
+        _existing_profile_matches_archive,
+        _restore_name_conflict,
+        _restore_name_index,
+        inspect_restore_archive,
+    )
 
     profiles = _profiles(paths)
     archived = inspect_restore_archive(archive, passphrase)
     by_id = {profile.id: profile for profile in profiles}
+    by_name = _restore_name_index(profiles)
     plan = OperationPlan(
         "restore", notes=["Archive paths, sizes, and SHA-256 checksums verified without extraction."]
     )
@@ -194,7 +200,7 @@ def plan_restore(
             str(root / "browser-data"), runtime, read_only=True
         ):
             plan.blockers.append(f"profile '{name}' ({pid}) has active or ambiguous runtime state")
-        if operation != "skip" and any(profile.name == name and profile.id != pid for profile in profiles):
+        if operation != "skip" and _restore_name_conflict(by_name, name, pid) is not None:
             plan.blockers.append(f"profile name '{name}' already belongs to another ID")
         plan.actions.append(
             {

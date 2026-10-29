@@ -76,10 +76,10 @@ Use `--force` only to replace an existing output archive deliberately. Use `--js
 Archives contain live session cookies, so an unencrypted archive is as sensitive as the profile itself. Pass `--passphrase` to wrap the archive in an AES-256-GCM envelope (key derived with PBKDF2-HMAC-SHA256, 600,000 iterations):
 
 ```bash
-profiledock backup Work --output work.tar.gz --passphrase
+profiledock backup Work --output work.tar.gz --passphrase "your-passphrase"
 ```
 
-Encrypted backups require the optional `cryptography` dependency (`pip install profiledock[encryption]`). When `--passphrase` is given without a value or omitted, the `PROFILEDOCK_BACKUP_PASSPHRASE` environment variable is used; unencrypted output remains the default so existing automation is unaffected. `restore` and `verify` detect the envelope automatically and require the passphrase only when the archive is encrypted. Encrypted archives are capped at 2 GiB.
+Encrypted backups require the optional `cryptography` dependency (`pip install profiledock[encryption]`). `--passphrase` requires a value. When it is omitted, the `PROFILEDOCK_BACKUP_PASSPHRASE` environment variable is used if set; otherwise the archive is unencrypted. `restore` and `verify` detect the envelope automatically and require the passphrase only when the archive is encrypted. Encrypted archives are capped at 2 GiB.
 
 Backup guarantees:
 
@@ -88,7 +88,13 @@ Backup guarantees:
 - Includes every accepted browser-data file with size and SHA-256 checksum.
 - Excludes runtime state, controller errors, logs, and temporary files.
 - Rejects symlinks, junctions, reparse points, unsafe output locations, and changing source trees.
-- Writes to a temporary archive, reopens and verifies it, then atomically replaces the destination.
+- Writes to a temporary archive, reopens and verifies it, then publishes the complete archive. Without `--force`, a destination created during archiving is never replaced; `--force` permits atomic replacement.
+
+Unforced publication uses a rename that refuses replacement on Windows and
+exclusive hard-link creation on POSIX. A filesystem that cannot support the
+exclusive operation returns an error instead of falling back to replacement.
+If publication succeeds but staging cleanup fails, the error identifies the
+published archive and the remaining staging file.
 
 Keep backups on storage protected from the same failure or account compromise as the primary data root.
 
@@ -182,6 +188,10 @@ profiledock delete Work --yes
 ```
 
 Deletion validates the ID before constructing paths, requires an exact managed directory, resolves the target under the configured root, rejects root deletion and link escapes, refuses active state, quarantines data, updates metadata, and rolls back pre-commit changes on failure.
+
+Runtime directories and cleanup trees are checked before removal starts. An
+unsafe runtime entry is refused before deleting browser data or its metadata
+entry.
 
 Deletion is permanent unless an independent backup exists.
 

@@ -5,6 +5,8 @@ from typing import Any
 
 from .data_root import (
     DataPaths,
+    DataRootError,
+    _is_link,
     ensure_tree_safe,
     ensure_within_root,
     resolve_data_root,
@@ -131,6 +133,10 @@ class ProfileManager:
         if profile_data != expected_data or profile_root != expected_root:
             raise ValueError("refusing to delete unsafe profile directory")
         runtime_path = self.runtime_path(profile.id)
+        if _is_link(self.runtime_dir / profile.id):
+            raise DataRootError("runtime directory is a link or reparse point", category="security_violation")
+        if runtime_path.exists():
+            ensure_tree_safe(runtime_path, self.root)
         if is_active_for_mutation(profile.data_dir, runtime_path):
             raise ProfileRunningError("profile is already running; close it before deletion")
         quarantine = None

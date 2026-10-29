@@ -244,6 +244,18 @@ def _validated_archive_profile(value: Any) -> dict[str, Any]:
     return normalized
 
 
+def _restore_name_index(profiles: list[Profile]) -> dict[str, set[str]]:
+    by_name: dict[str, set[str]] = {}
+    for profile in profiles:
+        by_name.setdefault(profile.name, set()).add(profile.id)
+    return by_name
+
+
+def _restore_name_conflict(by_name: dict[str, set[str]], name: str, profile_id: str) -> str | None:
+    conflicts = by_name.get(name, set()) - {profile_id}
+    return min(conflicts) if conflicts else None
+
+
 def _existing_profile_matches_archive(profile: Profile, archive_profile: dict[str, Any]) -> bool:
     launch_config = profile.launch_config.to_dict() if profile.launch_config is not None else None
     if (
@@ -477,7 +489,7 @@ def _restore_stream(
     with metadata_lock(dst_metadata):
         current_doc = load_metadata(dst_metadata)
         current_id_map = {p.id: p for p in current_doc.profiles}
-        current_name_map = {p.name: p for p in current_doc.profiles}
+        current_name_map = _restore_name_index(current_doc.profiles)
 
         to_restore: list[dict[str, Any]] = []
         skipped: list[RestoreProfileResult] = []
@@ -526,10 +538,10 @@ def _restore_stream(
                         f"cannot overwrite running profile '{existing.name}' ({existing.id})"
                     )
 
-            if pname in current_name_map and current_name_map[pname].id != pid:
-                existing_named = current_name_map[pname]
+            conflicting_id = _restore_name_conflict(current_name_map, pname, pid)
+            if conflicting_id is not None:
                 raise RestoreConflictError(
-                    f"conflict: profile name '{pname}' is already used by profile ID '{existing_named.id}' in destination"
+                    f"conflict: profile name '{pname}' is already used by profile ID '{conflicting_id}' in destination"
                 )
 
             to_restore.append(prof)
