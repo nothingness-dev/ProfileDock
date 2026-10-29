@@ -274,7 +274,7 @@ def test_remote_bind_allows_listed_origin() -> None:
     # the handler instead of being blanket-403'd.
     server, thread = _origin_fixture_server(allowed_origins=frozenset({"http://localhost:6274"}))
     try:
-        assert _post_origin(server.url("/mcp"), "http://localhost:6274") == 200
+        assert _post_origin(f"http://127.0.0.1:{server.server_port}/mcp", "http://localhost:6274") == 200
     finally:
         _shutdown(server, thread)
 
@@ -282,7 +282,7 @@ def test_remote_bind_allows_listed_origin() -> None:
 def test_remote_bind_still_rejects_unlisted_origin() -> None:
     server, thread = _origin_fixture_server(allowed_origins=frozenset({"http://localhost:6274"}))
     try:
-        assert _post_origin(server.url("/mcp"), "http://evil.example.com") == 403
+        assert _post_origin(f"http://127.0.0.1:{server.server_port}/mcp", "http://evil.example.com") == 403
     finally:
         _shutdown(server, thread)
 
@@ -290,7 +290,7 @@ def test_remote_bind_still_rejects_unlisted_origin() -> None:
 def test_remote_bind_without_allowlist_refuses_all_origins() -> None:
     server, thread = _origin_fixture_server(allowed_origins=None)
     try:
-        assert _post_origin(server.url("/mcp"), "http://localhost:6274") == 403
+        assert _post_origin(f"http://127.0.0.1:{server.server_port}/mcp", "http://localhost:6274") == 403
     finally:
         _shutdown(server, thread)
 
