@@ -5,28 +5,41 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+from .dialogs import DIALOG_OPTIONS, DialogPolicy, validate_dialog_options
 from .navigation import DEFAULT_WAIT_TIMEOUT_MS, validate_navigation_options
 from .process.errors import BrowserLaunchError
 
 INTERACTION_WAIT_OPTIONS = frozenset({"expected_url", "wait_for_selector", "timeout_ms"})
+INTERACTION_OPTIONS = INTERACTION_WAIT_OPTIONS | DIALOG_OPTIONS
 
 
 class InteractionError(BrowserLaunchError):
-    def __init__(self, message: str, phase: str, action_attempted: bool | None) -> None:
+    def __init__(
+        self,
+        message: str,
+        phase: str,
+        action_attempted: bool | None,
+        dialog_report: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.phase = phase
         self.action_attempted = action_attempted
+        self.dialog_report = dialog_report
 
     def to_result(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "status": "error",
             "message": str(self),
             "phase": self.phase,
             "action_attempted": self.action_attempted,
         }
+        if self.dialog_report is not None:
+            result["dialog_report"] = self.dialog_report
+        return result
 
 
 def validate_interaction_options(args: dict[str, Any]) -> None:
+    validate_dialog_options(args)
     action, ref, value = args.get("action"), args.get("ref"), args.get("value")
     if not isinstance(action, str) or action not in {"click", "fill", "press", "select"}:
         raise ValueError("unsupported interaction action")
@@ -68,6 +81,9 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
     phase = "pre_action"
     attempted = False
     handle = None
+    policy = None
+    failure = None
+    result = {}
 
     def remaining() -> float:
         budget = (deadline - time.monotonic()) * 1000
@@ -93,6 +109,9 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
         if target is None:
             raise ValueError("unknown or stale snapshot ref; request a new snapshot")
         action, value = args["action"], args.get("value")
+        if "dialog_action" in args:
+            policy = DialogPolicy(page, args, remaining)
+            policy.install()
         budget = remaining()
         phase, attempted = "action", True
         if action == "click":
@@ -103,6 +122,8 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
             target.press("Enter" if value is None else value, timeout=budget, no_wait_after=True)
         else:
             target.select_option(value, timeout=budget)
+        if policy is not None:
+            policy.check()
         phase = "wait"
         if "expected_url" in args:
             page.wait_for_url(
@@ -111,7 +132,9 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
         if selector is not None:
             selector.wait_for(state="visible", timeout=remaining())
         remaining()
-        return {
+        if policy is not None:
+            policy.check()
+        result = {
             "status": "ok",
             "action": action,
             "ref": args["ref"],
@@ -133,10 +156,35 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
                 "Interaction outcome wait failed or timed out; the action was attempted "
                 "and may already have taken effect. Do not automatically retry."
             )
-        raise InteractionError(detail, phase, attempted) from None
+        failure = InteractionError(detail, phase, attempted)
     finally:
+        if policy is not None:
+            policy.close()
         if handle is not None:
             try:
                 handle.dispose()
             except Exception:
                 pass
+
+    if policy is not None:
+        report = policy.report()
+        if report["error"] is not None:
+            detail = (
+                "Dialog policy failed; the action may already have taken effect. Do not automatically retry."
+                if attempted
+                else "Dialog policy failed before action dispatch."
+            )
+            if report["page_closed"]:
+                detail += " The affected tab was closed to recover from the dialog failure."
+            if report["pending"]:
+                detail += " A dialog may remain open; dismiss it manually."
+            if report["error"] == "cleanup_failed" and not report["page_closed"]:
+                detail += " Listener cleanup could not be confirmed; close and relaunch the profile."
+            failure = InteractionError(detail, phase, attempted, report)
+        elif failure is not None:
+            failure.dialog_report = report
+        else:
+            result["dialog_report"] = report
+    if failure is not None:
+        raise failure from None
+    return result

@@ -10,7 +10,7 @@ import typer
 
 from ..cli_contract import EXIT_USER_ERROR
 from ..cli_support import redact_proxy
-from ..interaction import INTERACTION_WAIT_OPTIONS, InteractionError
+from ..interaction import INTERACTION_OPTIONS, InteractionError
 
 
 def _get_manager() -> Any:
@@ -79,7 +79,7 @@ def _send_ipc(
     except (InteractionError, ProfileRunningError):
         raise
     except Exception:
-        if cmd == "interact_wait":
+        if cmd in {"interact_wait", "interact_dialog"}:
             raise InteractionError(
                 "Interaction communication failed; whether the action took effect is unknown. "
                 "Do not automatically retry.",
@@ -165,23 +165,25 @@ class MCPToolDispatcher:
                     args={"script": args.get("script", ""), "tab": tab},
                     auto_start_headless=True,
                 )
-            wait_options = {key: args[key] for key in INTERACTION_WAIT_OPTIONS if key in args}
+            interaction_options = {key: args[key] for key in INTERACTION_OPTIONS if key in args}
             try:
                 return _send_ipc(
                     profile,
-                    cmd="interact_wait" if wait_options else "interact",
+                    cmd=("interact_dialog" if "dialog_action" in interaction_options else "interact_wait")
+                    if interaction_options
+                    else "interact",
                     args={
                         "action": args["action"],
                         "ref": args["ref"],
                         "value": args.get("value"),
                         "tab": tab,
-                        **wait_options,
+                        **interaction_options,
                     },
                 )
             except InteractionError:
                 raise
             except Exception:
-                if wait_options:
+                if interaction_options:
                     raise InteractionError(
                         "Interaction rejected before action dispatch; check the running session.",
                         "pre_action",

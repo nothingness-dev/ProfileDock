@@ -115,6 +115,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "Click, fill, press, or select an @eN snapshot ref. Requires a running session "
             "and a current snapshot; never auto-starts. Optionally await an exact expected_url "
             "and/or visible wait_for_selector within one timeout_ms budget. "
+            "Optional dialog_action handles alerts/confirms/prompts during this request only; "
+            "overflow or failed recovery can close the affected tab. "
             "Never automatically repeat an action after a timeout or uncertain result."
         ),
         "inputSchema": {
@@ -124,6 +126,19 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "action": {"type": "string"},
                 "ref": {"type": "string"},
                 "value": {"type": "string"},
+                "dialog_action": {
+                    "type": "string",
+                    "enum": ["accept", "dismiss"],
+                    "description": "Handle alert/confirm/prompt dialogs during this interaction only.",
+                },
+                "dialog_prompt_text": {
+                    "type": "string",
+                    "description": "Prompt input for accept only; at most 4096 characters. Never echoed.",
+                },
+                "dialog_max_count": {
+                    "type": "integer",
+                    "description": "Maximum dialogs to handle: 1-10, default 3.",
+                },
                 "expected_url": {
                     "type": "string",
                     "description": "Exact absolute HTTP(S) URL expected after the action.",

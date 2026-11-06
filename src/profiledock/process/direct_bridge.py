@@ -13,7 +13,9 @@ from ..validation import validate_cookie_url_filter, validate_url
 from .errors import BrowserLaunchError
 
 
-def _connect(cdp_port: int, *, existing_tab: bool = False) -> tuple[Any, Any, Any, Any]:
+def _connect(
+    cdp_port: int, *, existing_tab: bool = False, create_page: bool = True
+) -> tuple[Any, Any, Any, Any]:
     from playwright.sync_api import sync_playwright
 
     playwright = sync_playwright().start()
@@ -23,7 +25,7 @@ def _connect(cdp_port: int, *, existing_tab: bool = False) -> tuple[Any, Any, An
             raise BrowserLaunchError("profile has no open tabs; open one with 'profiledock open-tab'")
         context = browser.contexts[0] if browser.contexts else browser.new_context()
         page = context.pages[0] if context.pages else None
-        if page is None and not existing_tab:
+        if page is None and not existing_tab and create_page:
             page = context.new_page()
         return playwright, browser, context, page
     except Exception as exc:
@@ -36,8 +38,12 @@ def _with_connection(
     handler: Callable[[Any, Any], dict[str, Any]],
     *,
     existing_tab: bool = False,
+    create_page: bool = True,
 ) -> dict[str, Any]:
-    connection = _connect(cdp_port, existing_tab=True) if existing_tab else _connect(cdp_port)
+    if not create_page:
+        connection = _connect(cdp_port, existing_tab=existing_tab, create_page=False)
+    else:
+        connection = _connect(cdp_port, existing_tab=True) if existing_tab else _connect(cdp_port)
     playwright, _, context, page = connection
     try:
         return handler(context, page)
@@ -249,11 +255,11 @@ def run_direct_cdp_command(
                 "total_cookies": len(context.cookies()),
             }
 
-        if cmd in {"snapshot", "interact", "interact_wait"}:
+        if cmd in {"snapshot", "interact", "interact_wait", "interact_dialog"}:
             from ..ax_snapshot import execute_snapshot_command
 
             page = _page_for_index(context, command_args.get("tab", 0))
-            if cmd == "interact_wait":
+            if cmd in {"interact_wait", "interact_dialog"}:
                 return interact_and_wait(page, command_args)
             return execute_snapshot_command(page, cmd, command_args)
 
@@ -279,13 +285,15 @@ def run_direct_cdp_command(
 
         raise BrowserLaunchError(f"unsupported direct-bridge command: {cmd}")
 
-    if cmd in {"navigate", "read_page_wait", "interact_wait"}:
+    if cmd == "open_tab":
+        return _with_connection(cdp_port, handler, create_page=False)
+    if cmd in {"tabs", "navigate", "read_page_wait", "interact_wait", "interact_dialog"}:
         try:
             return _with_connection(cdp_port, handler, existing_tab=True)
         except InteractionError:
             raise
         except Exception:
-            if cmd == "interact_wait":
+            if cmd in {"interact_wait", "interact_dialog"}:
                 raise InteractionError(
                     "Interaction rejected before action dispatch; check the tab and browser connection.",
                     "pre_action",

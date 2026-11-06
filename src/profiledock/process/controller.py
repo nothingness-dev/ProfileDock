@@ -422,7 +422,7 @@ def _execute_ipc_command(
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
 
-    if cmd in {"snapshot", "interact", "interact_wait"}:
+    if cmd in {"snapshot", "interact", "interact_wait", "interact_dialog"}:
         tab_index = args.get("tab", 0)
         if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
             error = InteractionError(
@@ -430,14 +430,14 @@ def _execute_ipc_command(
             )
             return (
                 error.to_result()
-                if cmd == "interact_wait"
+                if cmd in {"interact_wait", "interact_dialog"}
                 else {"status": "error", "message": f"tab index out of range: {tab_index}"},
                 False,
             )
         try:
             from ..ax_snapshot import execute_snapshot_command
 
-            if cmd == "interact_wait":
+            if cmd in {"interact_wait", "interact_dialog"}:
                 return (interact_and_wait(context.pages[tab_index], args), False)
             return (execute_snapshot_command(context.pages[tab_index], cmd, args), False)
         except InteractionError as exc:

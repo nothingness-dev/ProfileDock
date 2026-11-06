@@ -49,7 +49,7 @@ runtime cleanup. All 19 current tools use `readOnlyHint: false` and
 | `profile_config_get` | `false` | `true` | Reads the redacted preset, but profile resolution can migrate legacy metadata and replace its backup. |
 | `profile_coherence` | `false` | `true` | Reports coherence without applying configuration fixes, but profile resolution can migrate legacy metadata and replace its backup. |
 | `profile_list` | `false` | `true` | Status checks can remove stale runtime records and terminate verified orphan browsers. |
-| `profile_tabs` | `false` | `true` | Status checks can clean runtime state; the Direct bridge can create a context or page if none exists. |
+| `profile_tabs` | `false` | `true` | Profile resolution can migrate metadata, and status checks can clean runtime state. Direct tab inspection does not create contexts or pages. |
 | `profile_launch`, `profile_close` | `false` | `true` | Start/stop sessions, update runtime state, and potentially load saved start URLs. |
 | `profile_read_state`, `profile_navigate`, `profile_get_snapshot` | `false` | `true` | Can auto-start sessions with saved start URLs; reads can navigate, navigation invalidates refs, and snapshots replace the page's reference registry. |
 | `profile_eval`, `profile_interact` | `false` | `true` | Arbitrary page JavaScript or user actions can change local or remote authenticated state. |
@@ -104,6 +104,27 @@ explicitly uncertain (`action_attempted: null`). No action is automatically
 retried. See [interaction completion](commands.md#mcp-interaction-completion)
 for matching rules and phase meanings. These MCP additions do not change the
 CLI JSON version-1 contract.
+
+## Dialog policy compatibility
+
+`profile_interact` supports optional per-request `dialog_action`,
+`dialog_prompt_text`, and `dialog_max_count` arguments. These requests use
+`interact_dialog`, so an older controller rejects them before executing any
+action. There is no fallback to a command that ignores the policy. Close and
+relaunch the profile and refresh MCP discovery to load the updated contract.
+Calls with neither dialog nor wait options retain legacy `interact`; wait-only
+calls retain `interact_wait`. The same implementation handles both engines.
+
+Dialog reports are additive `dialog_report` objects in success and classified
+error results. Failures before policy installation can omit the report.
+Transport failures may leave the report unavailable and the action outcome
+uncertain. Reports contain bounded type/decision/status records,
+an error code, and explicit `pending` and `page_closed` recovery flags. No dialog
+message or prompt value is included. Overflow or an undismissable dialog can
+require closing the affected tab, which may end a last-tab browser session.
+See [dialog policies](commands.md#per-interaction-dialog-policy) for limits,
+beforeunload exclusions, listener lifetime, and recovery behavior. No changes
+are made to CLI JSON version 1 or MCP tool safety annotations.
 
 ## Verified clients
 

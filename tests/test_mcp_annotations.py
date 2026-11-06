@@ -3,7 +3,6 @@ import io
 import json
 import threading
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -165,30 +164,25 @@ def test_profile_listing_accounts_for_orphan_cleanup(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("new_context", [False, True])
-def test_tab_inspection_accounts_for_direct_bridge_page_creation(new_context):
+def test_tab_inspection_does_not_create_direct_bridge_pages(new_context):
     pytest.importorskip("playwright.sync_api")
     from profiledock.process.direct_bridge import run_direct_cdp_command
+    from profiledock.process_manager import BrowserLaunchError
 
-    context = MagicMock()
-    context.pages = []
-    page = SimpleNamespace(url="about:blank", title=lambda: "")
-
-    def create_page():
-        context.pages = [page]
-        return page
-
-    context.new_page.side_effect = create_page
-    browser = MagicMock()
-    browser.contexts = [] if new_context else [context]
-    browser.new_context.return_value = context
+    context = MagicMock(pages=[])
+    browser = MagicMock(contexts=[] if new_context else [context])
     playwright = MagicMock()
     playwright.chromium.connect_over_cdp.return_value = browser
     with patch("playwright.sync_api.sync_playwright") as start:
         start.return_value.start.return_value = playwright
-        result = run_direct_cdp_command("unused", "tabs", cdp_port=9222)
-    assert result["tabs"] == [{"index": 0, "url": "about:blank", "title": ""}]
-    context.new_page.assert_called_once()
-    assert browser.new_context.call_count == int(new_context)
+        if new_context:
+            with pytest.raises(BrowserLaunchError, match="no open tabs"):
+                run_direct_cdp_command("unused", "tabs", cdp_port=9222)
+        else:
+            result = run_direct_cdp_command("unused", "tabs", cdp_port=9222)
+            assert result["tabs"] == []
+    context.new_page.assert_not_called()
+    browser.new_context.assert_not_called()
     playwright.stop.assert_called_once()
     assert annotations("profile_tabs") == {"readOnlyHint": False, "destructiveHint": True}
 

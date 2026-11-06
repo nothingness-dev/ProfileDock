@@ -388,6 +388,74 @@ browser-operation budget; a caller transport timeout is not proof of cancellatio
 Inspect current page or server state before deciding what to do after an
 uncertain result. Never automatically repeat a submission.
 
+#### Per-interaction dialog policy
+
+`profile_interact` accepts these additional optional arguments:
+
+| Argument | Contract |
+| --- | --- |
+| `dialog_action` | `accept` or `dismiss`. Applies to every alert, confirm, or prompt in the selected tab while this interaction is running. There is no message or text matching. |
+| `dialog_prompt_text` | Optional string, at most 4096 characters, allowed only with `accept`. Used for prompts only; an empty string clears the input. If omitted, the prompt's existing default text is preserved. |
+| `dialog_max_count` | Integer 1–10, default 3. Maximum dialogs handled under the requested policy. An additional dialog fails the interaction and triggers recovery. |
+
+`dialog_prompt_text` and `dialog_max_count` require `dialog_action`. The policy is
+installed before executing the action, including synchronous dialogs. It remains
+active during requested URL and selector waits, within the same timeout budget,
+then its listener is removed. It does not wait for a dialog that has not appeared
+by completion. Later dialogs use normal browser/Playwright behavior. With no
+policy, the existing commands and behavior are retained. Normal Playwright
+behavior dismisses alerts, confirms, and prompts automatically when no listener
+is present; external automation clients can install their own handlers.
+The policy covers all dialogs in that tab during its active window, including
+background scripts. Run actions on that tab sequentially; competing clients'
+dialog handlers can interfere with each other.
+
+```json
+{"profile_id":"work","action":"click","ref":"@e3","dialog_action":"accept","dialog_prompt_text":"Example","dialog_max_count":2,"wait_for_selector":"#done","timeout_ms":10000}
+```
+
+Dialog requests use a distinct `interact_dialog` controller command. Controllers
+from older releases reject the request before acting; close and relaunch the
+profile and refresh MCP discovery after upgrading. Existing wait-only requests
+continue using `interact_wait`.
+
+Once the policy is installed, successful and classified failed requests include
+`dialog_report`. Failures before installation and uncertain transport failures
+may omit the report:
+
+```json
+{"handled":[{"type":"prompt","action":"accept","status":"handled"}],"error":null,"pending":false,"page_closed":false}
+```
+
+The report contains at most `dialog_max_count` entries and never includes dialog
+messages, default values, or prompt input. `handled` records dialog type,
+requested or fallback action, and `handled`/`failed` status. No dialogs is a valid
+empty report. Error codes are `limit_exceeded`, `unsupported_type`,
+`handling_failed`, `deadline_exceeded`, and `cleanup_failed`. Existing failure
+phases and `action_attempted` meanings apply; a dialog error can occur after
+the action has already changed state. Unknown transport outcomes may have no
+report. No browser action is replayed.
+
+`beforeunload` is excluded from acceptance policies: if observed while the
+policy is active, it is dismissed to cancel the attempted navigation and an
+`unsupported_type` error is returned. Print dialogs and operating-system dialogs
+are outside this feature.
+
+If the count is exceeded, handling cannot dismiss an open dialog, or listener
+cleanup fails, recovery closes only the affected tab without running its
+before-unload handler. `page_closed: true` reports that closure explicitly.
+An overflow dialog can remain open until the action reaches its existing
+timeout and recovery runs; no further dialogs are accepted in the meantime.
+Other tabs are retained, with no replacement tab or session started. This can
+discard unsaved state in the affected tab. Closing the last tab may end a browser
+session, depending on the engine/browser; relaunch explicitly if necessary.
+Listing Direct-engine tabs after recovery does not create a replacement tab.
+An explicit `profile_open_tab` creates one page when the Direct session has none.
+Snapshot refs from a closed tab are invalid, and remaining tab indices may shift.
+If recovery cannot be confirmed, `pending: true` and the error instruct the
+caller to dismiss the dialog manually or close the profile. Inspect current
+state before choosing a subsequent action.
+
 ### Resources and prompts
 
 The server advertises `resources` and `prompts` capabilities. Resource

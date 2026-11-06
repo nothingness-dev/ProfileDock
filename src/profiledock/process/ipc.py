@@ -3,6 +3,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from ..dialogs import validate_dialog_report
 from ..interaction import InteractionError
 from ..request_limits import MAX_REQUEST_BYTES, encode_request
 from .errors import BrowserLaunchError, ProfileRunningError
@@ -35,6 +36,7 @@ _IPC_COMMANDS = frozenset(
         "snapshot",
         "interact",
         "interact_wait",
+        "interact_dialog",
         "screenshot",
         "pdf",
     }
@@ -181,14 +183,15 @@ def send_controller_command(
             if not isinstance(decoded, dict):
                 raise BrowserLaunchError("invalid response from profile controller")
             res_obj: dict[str, Any] = decoded
-            if cmd == "interact_wait" and res_obj.get("status") not in ("ok", "error"):
+            if cmd in {"interact_wait", "interact_dialog"} and res_obj.get("status") not in ("ok", "error"):
                 raise BrowserLaunchError("unclassified interaction response")
             if res_obj.get("status") == "error":
                 message = res_obj.get("message", "unknown controller error")
-                if cmd == "interact_wait":
-                    if message == "unknown command 'interact_wait'":
+                if cmd in {"interact_wait", "interact_dialog"}:
+                    if message == f"unknown command '{cmd}'":
                         raise InteractionError(
-                            "Controller does not support interaction waits; close and relaunch the profile. "
+                            "Controller does not support the requested interaction options; "
+                            "close and relaunch the profile. "
                             "No action was dispatched.",
                             "pre_action",
                             False,
@@ -200,7 +203,10 @@ def send_controller_command(
                         and type(attempted) is bool
                         and (phase, attempted) in {("pre_action", False), ("action", True), ("wait", True)}
                     ):
-                        raise InteractionError(str(message), phase, attempted)
+                        report = None
+                        if cmd == "interact_dialog" and "dialog_report" in res_obj:
+                            report = validate_dialog_report(res_obj["dialog_report"])
+                        raise InteractionError(str(message), phase, attempted, report)
                     raise InteractionError(
                         "Controller returned an unclassified interaction failure; "
                         "do not automatically retry.",
@@ -210,11 +216,13 @@ def send_controller_command(
                 if cmd in {"navigate", "read_page_wait"} and message == f"unknown command '{cmd}'":
                     message = "controller does not support navigation waits; close and relaunch the profile"
                 raise BrowserLaunchError(message)
+            if cmd == "interact_dialog":
+                validate_dialog_report(res_obj.get("dialog_report"))
             return res_obj
     except InteractionError:
         raise
     except (OSError, ValueError, BrowserLaunchError) as exc:
-        if cmd == "interact_wait":
+        if cmd in {"interact_wait", "interact_dialog"}:
             raise InteractionError(
                 "Interaction communication failed; whether the action took effect is unknown. "
                 "Do not automatically retry."
