@@ -15,7 +15,7 @@ from .data_root import (
 from .models import Profile
 from .process_manager import is_active_for_mutation
 from .profile_manager import resolve_profile
-from .storage import load_metadata
+from .profile_reader import load_profiles_read_only
 
 
 @dataclass
@@ -33,26 +33,6 @@ class OperationPlan:
             "blockers": self.blockers,
             "notes": self.notes,
         }
-
-
-def _profiles(paths: DataPaths) -> list[Profile]:
-    for directory in (
-        paths.metadata_dir,
-        paths.profiles_dir,
-        paths.runtime_dir,
-        paths.logs_dir,
-        paths.backups_dir,
-    ):
-        ensure_within_root(directory, paths.root)
-        if _is_link(directory) or (directory.exists() and not directory.is_dir()):
-            raise DataRootError(
-                f"managed data directory is unsafe: {directory}", category="security_violation"
-            )
-    for path in (paths.profiles_file, paths.backup_file, paths.profiles_file.with_suffix(".lock")):
-        ensure_within_root(path, paths.root)
-        if _is_link(path) or (path.exists() and not path.is_file()):
-            raise DataRootError(f"managed data file is unsafe: {path}", category="security_violation")
-    return load_metadata(paths.profiles_file).profiles
 
 
 def _destination(paths: DataPaths, profile_id: str) -> tuple[Path, Path]:
@@ -82,7 +62,7 @@ def _active(plan: OperationPlan, paths: DataPaths, profile: Profile) -> None:
 
 
 def plan_delete(paths: DataPaths, identifier: str) -> OperationPlan:
-    profile = resolve_profile(_profiles(paths), identifier)
+    profile = resolve_profile(load_profiles_read_only(paths), identifier)
     root, runtime = _managed_profile(paths, profile)
     for directory in (root, runtime):
         if directory.exists():
@@ -115,7 +95,7 @@ def plan_backup(
 
     if all_profiles == (identifier is not None):
         raise ValueError("specify a profile identifier or --all, but not both")
-    profiles = _profiles(paths)
+    profiles = load_profiles_read_only(paths)
     if not all_profiles:
         assert identifier is not None
         profiles = [resolve_profile(profiles, identifier)]
@@ -173,7 +153,7 @@ def plan_restore(
         inspect_restore_archive,
     )
 
-    profiles = _profiles(paths)
+    profiles = load_profiles_read_only(paths)
     archived = inspect_restore_archive(archive, passphrase)
     by_id = {profile.id: profile for profile in profiles}
     by_name = _restore_name_index(profiles)
@@ -228,7 +208,7 @@ def plan_migration(paths: DataPaths, source: Path, remove_source: bool = False) 
         _validate_removal_scope,
     )
 
-    profiles = _profiles(paths)
+    profiles = load_profiles_read_only(paths)
     layout = _detect_source_layout(source)
     if _paths_overlap(layout.root, paths.root):
         raise ValueError("source and destination projects cannot overlap")

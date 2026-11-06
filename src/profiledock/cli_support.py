@@ -8,6 +8,7 @@ import typer
 
 from .cli_contract import CLI_JSON_OUTPUT_VERSION, EXIT_USER_ERROR, error_category
 from .data_root import DataPaths, DataRootError, resolve_data_root
+from .engine import resolve_engine_strict as resolve_engine_strict
 from .models import Profile
 from .profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from .storage import StorageError
@@ -105,31 +106,6 @@ def confirm(message: str) -> bool:
     if _non_interactive.get():
         fail("confirmation required; rerun with --yes", category="confirmation_required")
     return typer.confirm(message)
-
-
-def resolve_engine_strict(cli_engine: str | None, profile: Profile) -> str:
-
-    if cli_engine:
-        clean = cli_engine.strip().lower()
-        if clean not in ("direct", "playwright"):
-            raise ValueError("engine must be 'direct' or 'playwright'")
-        return clean
-
-    launch_config = getattr(profile, "launch_config", None)
-    if launch_config and launch_config.engine:
-        return str(launch_config.engine)
-    profile_engine = getattr(profile, "engine", None)
-    if profile_engine:
-        if profile_engine not in ("direct", "playwright"):
-            raise ValueError("stored profile engine must be 'direct' or 'playwright'")
-        return str(profile_engine)
-    env_value = os.environ.get("PROFILEDOCK_DEFAULT_ENGINE", "").strip()
-    if env_value:
-        env_engine = env_value.lower()
-        if env_engine not in ("direct", "playwright"):
-            raise ValueError("PROFILEDOCK_DEFAULT_ENGINE must be 'direct' or 'playwright'")
-        return env_engine
-    return "direct"
 
 
 def resolve_engine(cli_engine: str | None, profile: Profile) -> str:

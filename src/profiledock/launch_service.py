@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cli_support import resolve_engine_strict
+from .engine import resolve_engine_strict
 from .validation import (
     ValidationError,
     validate_browser,

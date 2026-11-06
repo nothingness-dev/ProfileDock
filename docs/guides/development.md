@@ -96,6 +96,18 @@ profiledock/
 
 The package keeps models, storage, profile operations, browser/process control, backup, restore, migration, diagnostics, logging, validation, CLI behavior, and version constants in focused modules without adding unnecessary framework layers.
 
+Use `profile_reader.load_profiles_read_only(DataPaths)` when an operation must
+inspect profiles without preparing directories, acquiring locks, writing logs,
+or upgrading metadata on disk. It validates managed paths and interprets legacy
+metadata in memory. Missing metadata returns an empty list; corrupt metadata is
+reported without recovery writes. This is a point-in-time read, not a lock or a
+reservation for later changes. Normal `ProfileManager` reads retain their
+existing migration behavior.
+
+Shared engine precedence lives in `engine.resolve_engine_strict`; services
+should import it there. `cli_support.resolve_engine_strict` remains available
+for existing callers, while CLI error rendering stays in `cli_support`.
+
 ## Verification before release
 
 ```bash
