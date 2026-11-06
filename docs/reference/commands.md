@@ -338,6 +338,56 @@ Use a trusted client. Page JavaScript is not a separate security sandbox.
 Disconnecting the MCP client leaves browser sessions running; use
 `profile_close` or the CLI to close them.
 
+#### MCP interaction completion
+
+`profile_interact` still accepts `profile_id`, `action` (`click`, `fill`, `press`,
+or `select`), `ref`, optional `value`, and optional `tab_index`. It requires an
+existing running session and a fresh snapshot reference. `press` defaults to
+`Enter` when `value` is omitted.
+
+Optional completion arguments are:
+
+| Argument | Contract |
+| --- | --- |
+| `expected_url` | Exact absolute HTTP(S) URL, compared with the browser's URL string. No glob, regex, or automatic normalization; include the trailing slash, encoding, query, and fragment as the browser reports them. |
+| `wait_for_selector` | One element that must become visible. Syntax is checked before the action; selectors already matching multiple elements are rejected before acting. A selector that becomes ambiguous afterward fails the outcome wait. |
+| `timeout_ms` | Integer 1–25,000, default 20,000 for completion requests. One shared browser-operation budget for selector preflight, resolving the ref, the action, and outcome waits. Zero is invalid. |
+
+Supplying any of these options enables completion handling. With no options,
+the existing interaction response and 10-second action timeout are retained.
+When both expectations are supplied, the URL is checked first, then selector
+visibility, within the remaining budget. These are state conditions: an already
+matching URL or visible element can satisfy them immediately. They do not prove
+that a server transaction completed or require a new navigation event. Fast
+redirects, fragment changes, and History API navigation are supported. Browser
+URL changes invalidate old snapshot refs; request a fresh snapshot before the
+next action. A failed wait never creates or switches tabs, closes the browser,
+rolls back the action, or automatically retries it.
+
+```json
+{"profile_id":"work","action":"click","ref":"@e3","expected_url":"https://example.com/done","wait_for_selector":"#confirmation","timeout_ms":5000}
+```
+
+Successful completion returns `status`, `action`, `ref`, `phase: "completed"`,
+and `action_attempted: true`. Execution errors retain MCP `isError: true` and
+include `status`, `message`, `phase`, and `action_attempted` in `structuredContent`:
+
+| Phase | `action_attempted` | Meaning |
+| --- | --- | --- |
+| `pre_action` | `false` | The action was not dispatched, for example because the ref is stale, selector is invalid, tab/session is unavailable, or controller lacks support. |
+| `action` | `true` | The browser action method was invoked but failed or timed out. Its effects are uncertain. |
+| `wait` | `true` | The action method returned, but an expected outcome failed or timed out. The action may already have taken effect. |
+| `transport` | `null` | Communication failed after sending began, or the controller returned an unclassified response. Whether the action occurred is unknown. |
+
+Invalid MCP arguments fail with `-32602` before profile resolution and do not
+dispatch an action. A completion request uses a distinct controller command;
+older controllers reject it before acting and require closing and relaunching
+the profile. Refresh MCP discovery after upgrading. Diagnostics omit supplied
+URLs, selectors, and input values. Connection setup and cleanup are outside the
+browser-operation budget; a caller transport timeout is not proof of cancellation.
+Inspect current page or server state before deciding what to do after an
+uncertain result. Never automatically repeat a submission.
+
 ### Resources and prompts
 
 The server advertises `resources` and `prompts` capabilities. Resource

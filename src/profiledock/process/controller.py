@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..interaction import InteractionError, interact_and_wait
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
 from .identity import _find_browser_pid
@@ -421,14 +422,26 @@ def _execute_ipc_command(
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
 
-    if cmd in {"snapshot", "interact"}:
+    if cmd in {"snapshot", "interact", "interact_wait"}:
         tab_index = args.get("tab", 0)
         if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
-            return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
+            error = InteractionError(
+                "Interaction rejected before action dispatch: tab index out of range.", "pre_action", False
+            )
+            return (
+                error.to_result()
+                if cmd == "interact_wait"
+                else {"status": "error", "message": f"tab index out of range: {tab_index}"},
+                False,
+            )
         try:
             from ..ax_snapshot import execute_snapshot_command
 
+            if cmd == "interact_wait":
+                return (interact_and_wait(context.pages[tab_index], args), False)
             return (execute_snapshot_command(context.pages[tab_index], cmd, args), False)
+        except InteractionError as exc:
+            return (exc.to_result(), False)
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
 

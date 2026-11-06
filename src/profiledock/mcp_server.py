@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any, Protocol, cast
 
 from .cli_support import redact_proxy
+from .interaction import InteractionError, validate_interaction_options
 from .navigation import (
     DEFAULT_WAIT_TIMEOUT_MS,
     MAX_WAIT_TIMEOUT_MS,
@@ -112,7 +113,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "name": "profile_interact",
         "description": (
             "Click, fill, press, or select an @eN snapshot ref. Requires a running session "
-            "and a current snapshot; never auto-starts."
+            "and a current snapshot; never auto-starts. Optionally await an exact expected_url "
+            "and/or visible wait_for_selector within one timeout_ms budget. "
+            "Never automatically repeat an action after a timeout or uncertain result."
         ),
         "inputSchema": {
             "type": "object",
@@ -121,6 +124,15 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "action": {"type": "string"},
                 "ref": {"type": "string"},
                 "value": {"type": "string"},
+                "expected_url": {
+                    "type": "string",
+                    "description": "Exact absolute HTTP(S) URL expected after the action.",
+                },
+                "wait_for_selector": _PAGE_WAIT_PROPERTIES["wait_for_selector"],
+                "timeout_ms": {
+                    "type": "integer",
+                    "description": "Shared interaction and outcome-wait budget, 1-25000 ms; default 20000.",
+                },
                 "tab_index": {"type": "integer"},
             },
             "required": ["profile_id", "action", "ref"],
@@ -539,6 +551,8 @@ def validate_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         if "url" in arguments:
             validate_url(arguments["url"])
         validate_navigation_options(arguments, require_url=name == "profile_navigate")
+    if name == "profile_interact":
+        validate_interaction_options(arguments)
     return dict(arguments)
 
 
@@ -677,7 +691,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         except Exception as exc:
             content = redact_proxy(str(exc)) or "tool execution failed"
             blocks = [{"type": "text", "text": content}]
-            structured = None
+            structured = exc.to_result() if isinstance(exc, InteractionError) else None
             failed = True
         result_body: dict[str, Any] = {
             "content": blocks,

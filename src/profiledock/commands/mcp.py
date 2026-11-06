@@ -10,6 +10,7 @@ import typer
 
 from ..cli_contract import EXIT_USER_ERROR
 from ..cli_support import redact_proxy
+from ..interaction import INTERACTION_WAIT_OPTIONS, InteractionError
 
 
 def _get_manager() -> Any:
@@ -71,9 +72,21 @@ def _send_ipc(
             raise ProfileRunningError(
                 f"profile '{profile.id}' is {status}; launch it first or finish the current operation"
             )
-    result = send_controller_command(
-        profile.data_dir, cmd=cmd, args=args, runtime_dir=runtime, auto_start_headless=False
-    )
+    try:
+        result = send_controller_command(
+            profile.data_dir, cmd=cmd, args=args, runtime_dir=runtime, auto_start_headless=False
+        )
+    except (InteractionError, ProfileRunningError):
+        raise
+    except Exception:
+        if cmd == "interact_wait":
+            raise InteractionError(
+                "Interaction communication failed; whether the action took effect is unknown. "
+                "Do not automatically retry.",
+                "transport",
+                None,
+            ) from None
+        raise
     if "warning" in launch_result:
         result["warning"] = launch_result["warning"]
     return result
@@ -152,16 +165,29 @@ class MCPToolDispatcher:
                     args={"script": args.get("script", ""), "tab": tab},
                     auto_start_headless=True,
                 )
-            return _send_ipc(
-                profile,
-                cmd="interact",
-                args={
-                    "action": args.get("action", ""),
-                    "ref": args.get("ref", ""),
-                    "value": args.get("value"),
-                    "tab": tab,
-                },
-            )
+            wait_options = {key: args[key] for key in INTERACTION_WAIT_OPTIONS if key in args}
+            try:
+                return _send_ipc(
+                    profile,
+                    cmd="interact_wait" if wait_options else "interact",
+                    args={
+                        "action": args["action"],
+                        "ref": args["ref"],
+                        "value": args.get("value"),
+                        "tab": tab,
+                        **wait_options,
+                    },
+                )
+            except InteractionError:
+                raise
+            except Exception:
+                if wait_options:
+                    raise InteractionError(
+                        "Interaction rejected before action dispatch; check the running session.",
+                        "pre_action",
+                        False,
+                    ) from None
+                raise
         if name == "profile_close":
             from ..cli import close_controller
 

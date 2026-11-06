@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..interaction import InteractionError, interact_and_wait
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
 from ..validation import validate_cookie_url_filter, validate_url
@@ -248,10 +249,12 @@ def run_direct_cdp_command(
                 "total_cookies": len(context.cookies()),
             }
 
-        if cmd in {"snapshot", "interact"}:
+        if cmd in {"snapshot", "interact", "interact_wait"}:
             from ..ax_snapshot import execute_snapshot_command
 
             page = _page_for_index(context, command_args.get("tab", 0))
+            if cmd == "interact_wait":
+                return interact_and_wait(page, command_args)
             return execute_snapshot_command(page, cmd, command_args)
 
         if cmd in {"screenshot", "pdf"}:
@@ -276,6 +279,17 @@ def run_direct_cdp_command(
 
         raise BrowserLaunchError(f"unsupported direct-bridge command: {cmd}")
 
-    if cmd in {"navigate", "read_page_wait"}:
-        return _with_connection(cdp_port, handler, existing_tab=True)
+    if cmd in {"navigate", "read_page_wait", "interact_wait"}:
+        try:
+            return _with_connection(cdp_port, handler, existing_tab=True)
+        except InteractionError:
+            raise
+        except Exception:
+            if cmd == "interact_wait":
+                raise InteractionError(
+                    "Interaction rejected before action dispatch; check the tab and browser connection.",
+                    "pre_action",
+                    False,
+                ) from None
+            raise
     return _with_connection(cdp_port, handler)

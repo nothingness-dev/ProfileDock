@@ -85,6 +85,26 @@ to receive updated annotations.
   safely; result ids round-trip exactly (int or string, 2^53 included).
 - 20 concurrent HTTP requests all answered with correct id pairing.
 
+## Interaction completion compatibility
+
+`profile_interact` accepts optional `expected_url`, `wait_for_selector`, and
+`timeout_ms` completion options. Calls without these options keep the legacy
+`interact` IPC command and response. Completion calls use `interact_wait`;
+an older controller rejects this command without acting. Close and relaunch
+the profile to load the new controller, and restart the MCP server to refresh
+tool discovery. Direct sessions use the same completion implementation through
+the CDP bridge and never create a replacement tab or context for this command.
+
+Completion failures use the existing MCP `isError` envelope with additive
+`structuredContent` fields `phase` and `action_attempted`. Text-only clients
+receive the same failure explanation. URL, selector, and input values are not
+echoed in new failure messages. An action or outcome-wait failure may already
+have changed authenticated state. A transport failure after sending began is
+explicitly uncertain (`action_attempted: null`). No action is automatically
+retried. See [interaction completion](commands.md#mcp-interaction-completion)
+for matching rules and phase meanings. These MCP additions do not change the
+CLI JSON version-1 contract.
+
 ## Verified clients
 
 | Client | Transport | Status |

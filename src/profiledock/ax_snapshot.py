@@ -83,7 +83,17 @@ def _capture_tree(page: Any) -> dict[str, Any]:
                 by_id[child] for child in node.get("childIds", []) if child in by_id
             ]
         tree = by_id[nodes[0]["nodeId"]] if nodes else {}
-        page.evaluate("(key) => { globalThis[Symbol.for(key)] = new Map(); }", _REGISTRY)
+        page.evaluate(
+            "(key) => { const registry = new Map(); registry.url = location.href;"
+            " globalThis[Symbol.for(key)] = registry;"
+            " const guard = Symbol.for(key + '.navigation');"
+            " if (!globalThis[guard]) { globalThis[guard] = true;"
+            " const clear = () => globalThis[Symbol.for(key)]?.clear();"
+            " addEventListener('hashchange', clear); addEventListener('popstate', clear);"
+            " addEventListener('pageshow', clear);"
+            " globalThis.navigation?.addEventListener('navigate', clear); } }",
+            _REGISTRY,
+        )
         for index, node in enumerate(_snapshot_entries(tree)[:MAX_SNAPSHOT_NODES], 1):
             if not node.get("backend_id"):
                 continue
@@ -126,7 +136,8 @@ def execute_snapshot_command(page: Any, cmd: str, args: dict[str, Any]) -> dict[
         if not isinstance(value, str) or not value:
             raise ValueError("press requires a non-empty string value")
     handle = page.evaluate_handle(
-        "([key, ref]) => { const node = globalThis[Symbol.for(key)]?.get(ref);"
+        "([key, ref]) => { const registry = globalThis[Symbol.for(key)];"
+        " const node = registry?.url === location.href ? registry.get(ref) : null;"
         " return node?.isConnected ? node : null; }",
         [_REGISTRY, ref],
     )

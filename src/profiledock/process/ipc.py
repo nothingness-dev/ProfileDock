@@ -3,6 +3,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from ..interaction import InteractionError
 from ..request_limits import MAX_REQUEST_BYTES, encode_request
 from .errors import BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
@@ -33,6 +34,7 @@ _IPC_COMMANDS = frozenset(
         "delete_cookies",
         "snapshot",
         "interact",
+        "interact_wait",
         "screenshot",
         "pdf",
     }
@@ -151,9 +153,11 @@ def send_controller_command(
     token = str(state.get("token", ""))
     encoded_payload = _encode_controller_command(cmd, args, token)
 
+    sent = False
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as connection:
             connection.settimeout(timeout)
+            sent = True
             connection.sendall(encoded_payload)
             response_raw = b""
             while True:
@@ -177,11 +181,48 @@ def send_controller_command(
             if not isinstance(decoded, dict):
                 raise BrowserLaunchError("invalid response from profile controller")
             res_obj: dict[str, Any] = decoded
+            if cmd == "interact_wait" and res_obj.get("status") not in ("ok", "error"):
+                raise BrowserLaunchError("unclassified interaction response")
             if res_obj.get("status") == "error":
                 message = res_obj.get("message", "unknown controller error")
+                if cmd == "interact_wait":
+                    if message == "unknown command 'interact_wait'":
+                        raise InteractionError(
+                            "Controller does not support interaction waits; close and relaunch the profile. "
+                            "No action was dispatched.",
+                            "pre_action",
+                            False,
+                        )
+                    phase = res_obj.get("phase")
+                    attempted = res_obj.get("action_attempted")
+                    if (
+                        isinstance(phase, str)
+                        and type(attempted) is bool
+                        and (phase, attempted) in {("pre_action", False), ("action", True), ("wait", True)}
+                    ):
+                        raise InteractionError(str(message), phase, attempted)
+                    raise InteractionError(
+                        "Controller returned an unclassified interaction failure; "
+                        "do not automatically retry.",
+                        "transport",
+                        None,
+                    )
                 if cmd in {"navigate", "read_page_wait"} and message == f"unknown command '{cmd}'":
                     message = "controller does not support navigation waits; close and relaunch the profile"
                 raise BrowserLaunchError(message)
             return res_obj
-    except (OSError, json.JSONDecodeError) as exc:
+    except InteractionError:
+        raise
+    except (OSError, ValueError, BrowserLaunchError) as exc:
+        if cmd == "interact_wait":
+            raise InteractionError(
+                "Interaction communication failed; whether the action took effect is unknown. "
+                "Do not automatically retry."
+                if sent
+                else "Interaction could not be dispatched: connection failed.",
+                "transport" if sent else "pre_action",
+                None if sent else False,
+            ) from None
+        if not isinstance(exc, (OSError, json.JSONDecodeError)):
+            raise
         raise BrowserLaunchError(f"failed to communicate with controller: {exc}") from exc
