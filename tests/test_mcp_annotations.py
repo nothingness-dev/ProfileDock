@@ -19,6 +19,7 @@ EXPECTED_HINTS = {
     "profile_launch": (False, True),
     "profile_read_state": (False, True),
     "profile_navigate": (False, True),
+    "profile_frames": (False, True),
     "profile_get_snapshot": (False, True),
     "profile_interact": (False, True),
     "profile_eval": (False, True),

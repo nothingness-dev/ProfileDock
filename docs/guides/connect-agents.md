@@ -61,7 +61,7 @@ profiledock mcp serve --http --port 8765
 
 ## What the agent gets
 
-19 tools: `profile_list`, `profile_launch`, `profile_read_state`, `profile_navigate`,
+20 tools: `profile_list`, `profile_launch`, `profile_frames`, `profile_read_state`, `profile_navigate`,
 `profile_get_snapshot` (compact `@eN` accessibility refs the agent clicks
 through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 (`profile_cookies_get` — values redacted unless explicitly unredacted —
@@ -71,7 +71,7 @@ through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 `profile_coherence`, and preset read/write (`profile_config_get`,
 `profile_config_set`).
 
-`profile_navigate`, `profile_read_state`, `profile_get_snapshot`, and `profile_eval`
+Without `frame_id`, `profile_navigate`, `profile_read_state`, `profile_get_snapshot`, and `profile_eval`
 start a stopped Playwright profile headlessly with its complete saved launch
 preset and leave it running for follow-up agent calls. `profile_interact`
 requires a running session and current snapshot refs; it never auto-starts.
@@ -87,6 +87,14 @@ navigates and waits for the heading. Request a new snapshot after navigation;
 old refs are invalidated even for URL fragment changes. See the
 [navigation and wait contract](../reference/commands.md#mcp-navigation-and-waits)
 for timeout and upgrade behavior.
+
+For iframe content, call `profile_frames` on a running profile, then pass a
+returned `frame_id` to `profile_read_state`, `profile_get_snapshot`,
+`profile_navigate`, or `profile_interact`. This supports nested and cross-origin
+frames. Explicit frame requests never start or replace a session. Use the
+complete scoped reference from that frame's latest snapshot. See
+[frame discovery and selection](../reference/browser-frames.md) for examples,
+identity lifetime, limits, and upgrade requirements (Playwright 1.64 or newer).
 
 Plus three onboarding prompt templates (`login-and-persist`,
 `verify-coherence`, `fleet-sweep`) and per-profile resources (status,

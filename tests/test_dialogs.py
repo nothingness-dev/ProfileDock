@@ -160,6 +160,25 @@ def test_count_limit_is_bounded_and_no_later_accepts():
     late.dismiss.assert_called_once()
 
 
+def test_pending_iframe_dialog_never_forces_browser_crashing_tab_close():
+    page = MagicMock()
+    child = MagicMock()
+    child.is_detached.return_value = False
+    page.frames = [page.main_frame, child]
+    policy = DialogPolicy(page, {"dialog_action": "accept", "dialog_max_count": 1}, lambda: 1000)
+    policy.install()
+    first, overflow = MagicMock(type="alert"), MagicMock(type="alert")
+    policy.handle(first)
+    policy.handle(overflow)
+    policy.close()
+    assert policy.report()["pending"] is True
+    assert policy.report()["page_closed"] is False
+    assert policy.report()["error"] == "limit_exceeded"
+    page.close.assert_not_called()
+    page.remove_listener.assert_called_once()
+    overflow.dismiss.assert_not_called()
+
+
 def test_expired_dialog_budget_never_accepts_and_recovers_by_closing():
     page = MagicMock()
     policy = DialogPolicy(page, {"dialog_action": "accept"}, MagicMock(side_effect=TimeoutError))

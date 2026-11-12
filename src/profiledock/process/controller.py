@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..frames import FRAME_COMMANDS, run_frame_command
 from ..interaction import InteractionError, interact_and_wait
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
@@ -421,6 +422,24 @@ def _execute_ipc_command(
             return ({"status": "ok", "deleted": deleted, "total_cookies": len(context.cookies())}, False)
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
+
+    if cmd in FRAME_COMMANDS:
+        try:
+            index = args.get("tab", 0)
+            if type(index) is not int or not 0 <= index < len(context.pages):
+                if cmd == "frame_interact":
+                    raise InteractionError(
+                        "Frame interaction rejected: tab unavailable.", "pre_action", False
+                    )
+                return ({"status": "error", "message": "Frame tab unavailable."}, False)
+            return (run_frame_command(context.pages[index], cmd, args), False)
+        except InteractionError as exc:
+            return (exc.to_result(), False)
+        except Exception:
+            return (
+                {"status": "error", "message": "Frame operation failed; check the target and timeout."},
+                False,
+            )
 
     if cmd in {"snapshot", "interact", "interact_wait", "interact_dialog"}:
         tab_index = args.get("tab", 0)

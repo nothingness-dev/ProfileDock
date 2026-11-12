@@ -79,7 +79,7 @@ def _send_ipc(
     except (InteractionError, ProfileRunningError):
         raise
     except Exception:
-        if cmd in {"interact_wait", "interact_dialog"}:
+        if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
             raise InteractionError(
                 "Interaction communication failed; whether the action took effect is unknown. "
                 "Do not automatically retry.",
@@ -127,6 +127,29 @@ class MCPToolDispatcher:
             if status not in {"stopped", "crashed"}:
                 raise ValueError(f"profile is {status}; resolve its runtime state before launching")
             return _start_profile(profile, headless=args.get("headless", False), tabs=args.get("tabs"))
+        if name == "profile_frames" or "frame_id" in args:
+            profile = _resolve(manager, args["profile_id"])
+            command = {
+                "profile_frames": "frames",
+                "profile_read_state": "frame_read",
+                "profile_get_snapshot": "frame_snapshot",
+                "profile_navigate": "frame_navigate",
+                "profile_interact": "frame_interact",
+            }[name]
+            frame_args = {key: value for key, value in args.items() if key not in {"profile_id", "tab_index"}}
+            frame_args["tab"] = args.get("tab_index", 0)
+            try:
+                return _send_ipc(profile, command, frame_args)
+            except InteractionError:
+                raise
+            except Exception:
+                if command == "frame_interact":
+                    raise InteractionError(
+                        "Frame interaction rejected before dispatch; check the running session.",
+                        "pre_action",
+                        False,
+                    ) from None
+                raise
         if name in {
             "profile_navigate",
             "profile_read_state",

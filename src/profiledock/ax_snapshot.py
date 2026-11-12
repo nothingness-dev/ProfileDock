@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 MAX_SNAPSHOT_DEPTH = 12
@@ -45,13 +46,13 @@ def _snapshot_entries(ax_tree: dict[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def render_snapshot(ax_tree: dict[str, Any]) -> str:
+def render_snapshot(ax_tree: dict[str, Any], *, ref_prefix: str = "@e") -> str:
     entries = _snapshot_entries(ax_tree)
     lines = []
     for index, node in enumerate(entries[:MAX_SNAPSHOT_NODES], 1):
         name = str(node.get("name", "")).strip().replace("\\", "\\\\").replace("'", "\\'")
         name = name.replace("\n", " ").replace("\r", " ")
-        lines.append(f"[@e{index}: {node.get('role') or 'unknown'} '{name}']")
+        lines.append(f"[{ref_prefix}{index}: {node.get('role') or 'unknown'} '{name}']")
     if len(entries) > MAX_SNAPSHOT_NODES:
         lines.append(TRUNCATION_NOTE)
     return "\n".join(lines)
@@ -65,10 +66,26 @@ def resolve_ref(ax_tree: dict[str, Any], ref: str) -> dict[str, Any] | None:
     return entries[index] if index < len(entries) else None
 
 
-def _capture_tree(page: Any) -> dict[str, Any]:
-    session = page.context.new_cdp_session(page)
+def _capture_tree(
+    page: Any,
+    *,
+    session: Any = None,
+    frame_cdp_id: str | None = None,
+    ref_prefix: str = "@e",
+    frame_id: str | None = None,
+    check: Callable[[], float] | None = None,
+) -> dict[str, Any]:
+    own_session = session is None
+    if own_session:
+        session = page.context.new_cdp_session(page)
     try:
-        nodes = session.send("Accessibility.getFullAXTree")["nodes"]
+        if check is not None:
+            check()
+        nodes = (
+            session.send("Accessibility.getFullAXTree", {"frameId": frame_cdp_id})
+            if frame_cdp_id is not None
+            else session.send("Accessibility.getFullAXTree")
+        )["nodes"]
         by_id = {
             node["nodeId"]: {
                 "role": node.get("role", {}).get("value", "unknown"),
@@ -83,6 +100,28 @@ def _capture_tree(page: Any) -> dict[str, Any]:
                 by_id[child] for child in node.get("childIds", []) if child in by_id
             ]
         tree = by_id[nodes[0]["nodeId"]] if nodes else {}
+        if frame_id is not None:
+            truncated = any(len(str(node["name"])) > 2048 for node in by_id.values())
+            for node in by_id.values():
+                node["name"] = str(node["name"])[:2048]
+            stack = [(tree, 0)]
+            seen: set[int] = set()
+            named = 0
+            while stack:
+                entry, depth = stack.pop()
+                if id(entry) in seen:
+                    continue
+                seen.add(id(entry))
+                if depth > MAX_SNAPSHOT_DEPTH:
+                    truncated = True
+                    continue
+                if str(entry.get("name", "")).strip():
+                    named += 1
+                if named > MAX_SNAPSHOT_NODES:
+                    truncated = True
+                    break
+                stack.extend((child, depth + 1) for child in entry.get("children", []))
+            tree["truncated"] = truncated
         page.evaluate(
             "(key) => { const registry = new Map(); registry.url = location.href;"
             " globalThis[Symbol.for(key)] = registry;"
@@ -94,7 +133,11 @@ def _capture_tree(page: Any) -> dict[str, Any]:
             " globalThis.navigation?.addEventListener('navigate', clear); } }",
             _REGISTRY,
         )
+        if frame_id is not None:
+            page.evaluate("([key,id])=>{globalThis[Symbol.for(key)].frame_id=id}", [_REGISTRY, frame_id])
         for index, node in enumerate(_snapshot_entries(tree)[:MAX_SNAPSHOT_NODES], 1):
+            if check is not None:
+                check()
             if not node.get("backend_id"):
                 continue
             obj = session.send("DOM.resolveNode", {"backendNodeId": node["backend_id"]})["object"]
@@ -110,14 +153,15 @@ def _capture_tree(page: Any) -> dict[str, Any]:
                             "function(key, ref) { const registry = this.ownerDocument?.defaultView"
                             "?.[Symbol.for(key)]; if (registry) registry.set(ref, this); }"
                         ),
-                        "arguments": [{"value": _REGISTRY}, {"value": f"@e{index}"}],
+                        "arguments": [{"value": _REGISTRY}, {"value": f"{ref_prefix}{index}"}],
                     },
                 )
             finally:
                 session.send("Runtime.releaseObject", {"objectId": object_id})
         return tree
     finally:
-        session.detach()
+        if own_session:
+            session.detach()
 
 
 def execute_snapshot_command(page: Any, cmd: str, args: dict[str, Any]) -> dict[str, Any]:

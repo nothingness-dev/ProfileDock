@@ -5,6 +5,7 @@ import re
 EXPECTED_TOOLS = [
     "profile_list",
     "profile_launch",
+    "profile_frames",
     "profile_read_state",
     "profile_navigate",
     "profile_get_snapshot",

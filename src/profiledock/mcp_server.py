@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any, Protocol, cast
 
 from .cli_support import redact_proxy
+from .frames import validate_frame_id
 from .interaction import InteractionError, validate_interaction_options
 from .navigation import (
     DEFAULT_WAIT_TIMEOUT_MS,
@@ -61,10 +62,26 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "profile_frames",
+        "description": (
+            "Discover a bounded frame hierarchy in an existing tab. Requires a running session; "
+            "never creates tabs or starts a browser. Main-document navigation invalidates IDs."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string"},
+                "tab_index": {"type": "integer"},
+                "timeout_ms": deepcopy(_PAGE_WAIT_PROPERTIES["timeout_ms"]),
+            },
+            "required": ["profile_id"],
+        },
+    },
+    {
         "name": "profile_read_state",
         "description": (
             "Read a tab URL, title, and Markdown content, optionally navigating and waiting first. "
-            "Auto-starts stopped Playwright profiles "
+            "Without frame_id, auto-starts stopped Playwright profiles "
             "headlessly with their saved preset; Direct requires explicit launch."
         ),
         "inputSchema": {
@@ -72,6 +89,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "profile_id": {"type": "string"},
                 "tab_index": {"type": "integer"},
+                "frame_id": {
+                    "type": "string",
+                    "description": "Opaque ID from profile_frames; requires the existing session.",
+                },
                 **deepcopy(_PAGE_WAIT_PROPERTIES),
             },
             "required": ["profile_id"],
@@ -81,7 +102,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "name": "profile_navigate",
         "description": (
             "Navigate an existing tab and optionally wait for page readiness or a visible selector. "
-            "Invalidates snapshot refs, including same-document navigation. Auto-starts stopped "
+            "Invalidates snapshot refs, including same-document navigation. "
+            "Without frame_id, auto-starts stopped "
             "Playwright profiles with their saved preset; Direct requires explicit launch."
         ),
         "inputSchema": {
@@ -89,6 +111,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "profile_id": {"type": "string"},
                 "tab_index": {"type": "integer"},
+                "frame_id": {
+                    "type": "string",
+                    "description": "Opaque ID from profile_frames; requires the existing session.",
+                },
                 **deepcopy(_PAGE_WAIT_PROPERTIES),
             },
             "required": ["profile_id", "url"],
@@ -97,14 +123,21 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "profile_get_snapshot",
         "description": (
-            "Compact accessibility-tree snapshot with stable @eN refs. Auto-starts stopped Playwright "
-            "profiles headlessly with their saved preset; Direct requires explicit launch."
+            "Compact accessibility snapshot with @eN refs, or scoped @f...eN refs when frame_id is set. "
+            "Frame selection and timeout_ms require an existing session and frame_id respectively. "
+            "Without frame_id, auto-starts stopped Playwright profiles with their saved preset; "
+            "Direct requires explicit launch."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "profile_id": {"type": "string"},
                 "tab_index": {"type": "integer"},
+                "timeout_ms": deepcopy(_PAGE_WAIT_PROPERTIES["timeout_ms"]),
+                "frame_id": {
+                    "type": "string",
+                    "description": "Opaque ID from profile_frames; requires the existing session.",
+                },
             },
             "required": ["profile_id"],
         },
@@ -112,7 +145,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "profile_interact",
         "description": (
-            "Click, fill, press, or select an @eN snapshot ref. Requires a running session "
+            "Click, fill, press, or select a snapshot ref (@f...eN with frame_id, otherwise @eN). "
+            "Requires a running session "
             "and a current snapshot; never auto-starts. Optionally await an exact expected_url "
             "and/or visible wait_for_selector within one timeout_ms budget. "
             "Optional dialog_action handles alerts/confirms/prompts during this request only; "
@@ -149,6 +183,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "description": "Shared interaction and outcome-wait budget, 1-25000 ms; default 20000.",
                 },
                 "tab_index": {"type": "integer"},
+                "frame_id": {
+                    "type": "string",
+                    "description": "Opaque ID from profile_frames; requires the existing session.",
+                },
             },
             "required": ["profile_id", "action", "ref"],
         },
@@ -566,6 +604,12 @@ def validate_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         if "url" in arguments:
             validate_url(arguments["url"])
         validate_navigation_options(arguments, require_url=name == "profile_navigate")
+    if "frame_id" in arguments:
+        validate_frame_id(arguments["frame_id"])
+    if name in {"profile_frames", "profile_get_snapshot"}:
+        validate_navigation_options({key: arguments[key] for key in ("timeout_ms",) if key in arguments})
+    if name == "profile_get_snapshot" and "timeout_ms" in arguments and "frame_id" not in arguments:
+        raise ValueError("snapshot timeout_ms requires frame_id")
     if name == "profile_interact":
         validate_interaction_options(arguments)
     return dict(arguments)

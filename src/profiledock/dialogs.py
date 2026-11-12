@@ -153,6 +153,11 @@ class DialogPolicy:
 
         if self.pending or self.error == "cleanup_failed":
             try:
+                # Forcing an iframe modal closed can crash Chromium and terminate unrelated tabs.
+                if self.pending and any(
+                    frame != self.page.main_frame and not frame.is_detached() for frame in self.page.frames
+                ):
+                    return
                 self.page.close(run_before_unload=False)
                 self.page_closed = True
                 self.pending = False

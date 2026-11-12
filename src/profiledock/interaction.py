@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .dialogs import DIALOG_OPTIONS, DialogPolicy, validate_dialog_options
+from .frames import validate_frame_id
 from .navigation import DEFAULT_WAIT_TIMEOUT_MS, validate_navigation_options
 from .process.errors import BrowserLaunchError
 
@@ -43,7 +44,12 @@ def validate_interaction_options(args: dict[str, Any]) -> None:
     action, ref, value = args.get("action"), args.get("ref"), args.get("value")
     if not isinstance(action, str) or action not in {"click", "fill", "press", "select"}:
         raise ValueError("unsupported interaction action")
-    if not isinstance(ref, str) or re.fullmatch(r"@e[1-9][0-9]*", ref) is None:
+    if "frame_id" in args:
+        validate_frame_id(args["frame_id"])
+    pattern = r"@f[0-9a-f]{32}e[1-9][0-9]*" if "frame_id" in args else r"@e[1-9][0-9]*"
+    if not isinstance(ref, str) or re.fullmatch(pattern, ref) is None:
+        if "frame_id" in args:
+            raise ValueError("ref must be a scoped reference from the selected frame's snapshot")
         raise ValueError("ref must be a snapshot @eN reference")
     if action in {"fill", "select"} and not isinstance(value, str):
         raise ValueError(f"{action} requires a string value")
@@ -67,7 +73,13 @@ def validate_interaction_options(args: dict[str, Any]) -> None:
             raise ValueError("expected_url must be an exact absolute HTTP(S) URL") from None
 
 
-def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
+def interact_and_wait(
+    page: Any,
+    args: dict[str, Any],
+    *,
+    deadline: float | None = None,
+    owner_page: Any = None,
+) -> dict[str, Any]:
     from .ax_snapshot import _REGISTRY
 
     try:
@@ -77,7 +89,7 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
             "Interaction rejected before action dispatch: invalid arguments.", "pre_action", False
         ) from None
     timeout: int = args.get("timeout_ms", DEFAULT_WAIT_TIMEOUT_MS)
-    deadline = time.monotonic() + timeout / 1000
+    deadline = time.monotonic() + timeout / 1000 if deadline is None else deadline
     phase = "pre_action"
     attempted = False
     handle = None
@@ -98,10 +110,11 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
             if selector.count() > 1:
                 raise ValueError("ambiguous selector")
         handle = page.wait_for_function(
-            "([key, ref]) => { const registry = globalThis[Symbol.for(key)];"
-            " const node = registry?.url === location.href ? registry.get(ref) : null;"
+            "([key, ref, frameId]) => { const registry = globalThis[Symbol.for(key)];"
+            " const matches = !frameId || registry?.frame_id === frameId;"
+            " const node = matches && registry?.url === location.href ? registry.get(ref) : null;"
             " return node?.isConnected ? node : 'stale'; }",
-            arg=[_REGISTRY, args["ref"]],
+            arg=[_REGISTRY, args["ref"], args.get("frame_id")],
             polling=25,
             timeout=remaining(),
         )
@@ -110,7 +123,7 @@ def interact_and_wait(page: Any, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("unknown or stale snapshot ref; request a new snapshot")
         action, value = args["action"], args.get("value")
         if "dialog_action" in args:
-            policy = DialogPolicy(page, args, remaining)
+            policy = DialogPolicy(owner_page if owner_page is not None else page, args, remaining)
             policy.install()
         budget = remaining()
         phase, attempted = "action", True

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .validation import validate_url
@@ -29,10 +30,17 @@ def validate_navigation_options(args: dict[str, Any], *, require_url: bool = Fal
             raise ValueError("wait_for_selector must be a non-empty selector of at most 8192 characters")
 
 
-def navigate_and_wait(page: Any, args: dict[str, Any], *, require_url: bool = False) -> None:
+def navigate_and_wait(
+    page: Any,
+    args: dict[str, Any],
+    *,
+    require_url: bool = False,
+    deadline: float | None = None,
+    invalidate_refs: Callable[[float], None] | None = None,
+) -> None:
     validate_navigation_options(args, require_url=require_url)
     timeout: int = args.get("timeout_ms", DEFAULT_WAIT_TIMEOUT_MS)
-    deadline = time.monotonic() + timeout / 1000
+    deadline = time.monotonic() + timeout / 1000 if deadline is None else deadline
 
     def remaining() -> float:
         milliseconds = (deadline - time.monotonic()) * 1000
@@ -44,7 +52,10 @@ def navigate_and_wait(page: Any, args: dict[str, Any], *, require_url: bool = Fa
     if url:
         from .ax_snapshot import invalidate_snapshot_refs
 
-        invalidate_snapshot_refs(page, remaining())
+        if invalidate_refs is None:
+            invalidate_snapshot_refs(page, remaining())
+        else:
+            invalidate_refs(remaining())
         page.goto(url, wait_until=args.get("wait_until", "domcontentloaded"), timeout=remaining())
     elif "wait_until" in args:
         page.wait_for_load_state(args["wait_until"], timeout=remaining())

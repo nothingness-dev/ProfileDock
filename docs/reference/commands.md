@@ -268,7 +268,7 @@ MCP automation uses the following session policy:
 | Tools | Stopped Playwright profile | Running profile |
 | --- | --- | --- |
 | `profile_navigate`, `profile_read_state`, `profile_get_snapshot`, `profile_eval`, `profile_cookies_get`, `profile_cookies_set`, `profile_cookies_delete`, `profile_open_tab`, `profile_screenshot`, `profile_pdf` | Start headlessly with the saved launch preset | Use the current session |
-| `profile_tabs`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
+| `profile_tabs`, `profile_frames`, `profile_close_tab`, `profile_interact` | Require an explicit launch | Use the current session |
 | `profile_list` | Reports status; may clean stale runtime state and reap verified orphan browsers | Reports status |
 | `profile_config_get`, `profile_config_set`, `profile_coherence` | Do not launch a browser | Do not change the running browser session |
 
@@ -279,6 +279,9 @@ startup. A stopped Direct profile must be launched explicitly with
 `profile_launch`; automation never silently substitutes Playwright. Already-running
 Direct and Playwright sessions retain their engine and headed/headless mode.
 For PDF output, close a headed session and explicitly relaunch it headlessly.
+
+Explicit `frame_id` on reads, snapshots, navigation, and interactions always
+requires an existing session, overriding the automatic-start behavior above.
 
 Starting, closing, and ambiguous/error runtime states are not automatically
 restarted. Resolve those states before retrying. A failed startup reports a tool
@@ -338,6 +341,14 @@ Use a trusted client. Page JavaScript is not a separate security sandbox.
 Disconnecting the MCP client leaves browser sessions running; use
 `profile_close` or the CLI to close them.
 
+#### MCP frame selection
+
+`profile_frames` lists the selected tab's frame hierarchy. Optional `frame_id`
+on `profile_read_state`, `profile_get_snapshot`, `profile_navigate`, and
+`profile_interact` scopes the operation to an existing frame. See
+[browser frames](browser-frames.md) for schemas, examples, identity lifetime,
+limits, and controller compatibility.
+
 #### MCP interaction completion
 
 `profile_interact` still accepts `profile_id`, `action` (`click`, `fill`, `press`,
@@ -389,6 +400,11 @@ Inspect current page or server state before deciding what to do after an
 uncertain result. Never automatically repeat a submission.
 
 #### Per-interaction dialog policy
+
+If a dialog failure leaves an open modal in a tab with iframes, recovery reports
+`pending: true` and leaves manual dismissal to the user. Forcing that tab closed
+can crash Chromium and terminate unrelated tabs. Main-document tabs without
+iframes retain automatic tab-close recovery. See [frame recovery](browser-frames.md#dialogs-and-compatibility).
 
 `profile_interact` accepts these additional optional arguments:
 

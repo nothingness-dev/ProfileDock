@@ -21,7 +21,7 @@ new client or protocol version is verified.
 |---|---|---|
 | `initialize` negotiation | yes | yes |
 | `ping` | yes | yes |
-| `tools/list` (19 tools, schemas, annotations) | yes | yes |
+| `tools/list` (20 tools, schemas, annotations) | yes | yes |
 | `tools/call` with `structuredContent` | yes | yes |
 | Capture tools (image/resource content blocks) | yes | yes |
 | Notifications (no response, HTTP 202) | yes | yes |
@@ -41,7 +41,7 @@ distinguish read-only operations from operations that may change their
 environment; `destructiveHint: false` promises only additive updates when the
 tool is not read-only. ProfileDock classifies the complete supported behavior,
 including automatic metadata migration, auto-start, optional navigation, and
-runtime cleanup. All 19 current tools use `readOnlyHint: false` and
+runtime cleanup. All 20 current tools use `readOnlyHint: false` and
 `destructiveHint: true`.
 
 | Tools | `readOnlyHint` | `destructiveHint` | Reason |
@@ -50,6 +50,7 @@ runtime cleanup. All 19 current tools use `readOnlyHint: false` and
 | `profile_coherence` | `false` | `true` | Reports coherence without applying configuration fixes, but profile resolution can migrate legacy metadata and replace its backup. |
 | `profile_list` | `false` | `true` | Status checks can remove stale runtime records and terminate verified orphan browsers. |
 | `profile_tabs` | `false` | `true` | Profile resolution can migrate metadata, and status checks can clean runtime state. Direct tab inspection does not create contexts or pages. |
+| `profile_frames` | `false` | `true` | Profile resolution can migrate metadata and status checks can clean runtime state. Discovery registers document and frame identity markers, without creating contexts or tabs. |
 | `profile_launch`, `profile_close` | `false` | `true` | Start/stop sessions, update runtime state, and potentially load saved start URLs. |
 | `profile_read_state`, `profile_navigate`, `profile_get_snapshot` | `false` | `true` | Can auto-start sessions with saved start URLs; reads can navigate, navigation invalidates refs, and snapshots replace the page's reference registry. |
 | `profile_eval`, `profile_interact` | `false` | `true` | Arbitrary page JavaScript or user actions can change local or remote authenticated state. |
@@ -125,6 +126,29 @@ require closing the affected tab, which may end a last-tab browser session.
 See [dialog policies](commands.md#per-interaction-dialog-policy) for limits,
 beforeunload exclusions, listener lifetime, and recovery behavior. No changes
 are made to CLI JSON version 1 or MCP tool safety annotations.
+
+## Frame compatibility
+
+`profile_frames` discovers a bounded hierarchy in an existing session.
+`frame_id` is optional on `profile_read_state`, `profile_get_snapshot`,
+`profile_navigate`, and `profile_interact`; other tools reject it.
+These calls use distinct `frames`, `frame_read`, `frame_snapshot`,
+`frame_navigate`, and `frame_interact` controller commands. Older controllers
+reject them without falling back to a main-document operation. Relaunch the
+profile and refresh MCP tool discovery after upgrading. Calls without
+`frame_id` retain their existing commands and behavior.
+
+The optional Playwright dependency now requires 1.64 or newer. Earlier releases
+omit nested frames of existing out-of-process iframes on Direct CDP reconnects;
+some shapes can even replace Playwright's main-frame mapping. The
+[upstream fix](https://github.com/microsoft/playwright/pull/43000) is required
+for safe frame selection. Both engines share frame handling using public
+Playwright and CDP APIs, with no additional runtime package.
+
+Frame interactions preserve classified failures, uncertainty, dialog reports,
+and the at-most-once dispatch policy. See [the frame contract](browser-frames.md)
+for identity, snapshot lifetime, limits, and dialog scope. CLI JSON version 1
+and the supported MCP protocol versions are unchanged.
 
 ## Verified clients
 

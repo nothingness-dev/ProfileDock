@@ -18,7 +18,7 @@ dependencies = [
 version = {attr = "profiledock.version.__version__"}
 
 [project.optional-dependencies]
-playwright = ["playwright>=1.49"]
+playwright = ["playwright>=1.64"]
 interactive = ["textual>=1.0"]
 encryption = ["cryptography>=44"]
 # Optional acceleration for resource metrics: the samplers fall back to
@@ -28,7 +28,7 @@ test = [
     "pytest>=8.4",
     "pytest-asyncio>=1.0",
     "pytest-timeout>=2.3",
-    "playwright>=1.49",
+    "playwright>=1.64",
     "textual>=1.0",
 ]
 dev = [
@@ -36,7 +36,7 @@ dev = [
     "pytest-asyncio>=1.0",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
-    "playwright>=1.49",
+    "playwright>=1.64",
     "textual>=1.0",
     "ruff>=0.16",
     "mypy>=1.19",

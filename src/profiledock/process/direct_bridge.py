@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..frames import FRAME_COMMANDS, run_frame_command
 from ..interaction import InteractionError, interact_and_wait
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
@@ -113,6 +114,9 @@ def run_direct_cdp_command(
     command_args = args or {}
 
     def handler(context: Any, _: Any) -> dict[str, Any]:
+        if cmd in FRAME_COMMANDS:
+            page = _page_for_index(context, command_args.get("tab", 0))
+            return run_frame_command(page, cmd, command_args)
         if cmd == "tabs":
             return {
                 "status": "ok",
@@ -287,13 +291,13 @@ def run_direct_cdp_command(
 
     if cmd == "open_tab":
         return _with_connection(cdp_port, handler, create_page=False)
-    if cmd in {"tabs", "navigate", "read_page_wait", "interact_wait", "interact_dialog"}:
+    if cmd in FRAME_COMMANDS | {"tabs", "navigate", "read_page_wait", "interact_wait", "interact_dialog"}:
         try:
             return _with_connection(cdp_port, handler, existing_tab=True)
         except InteractionError:
             raise
         except Exception:
-            if cmd in {"interact_wait", "interact_dialog"}:
+            if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
                 raise InteractionError(
                     "Interaction rejected before action dispatch; check the tab and browser connection.",
                     "pre_action",
