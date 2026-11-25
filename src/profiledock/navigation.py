@@ -37,6 +37,7 @@ def navigate_and_wait(
     require_url: bool = False,
     deadline: float | None = None,
     invalidate_refs: Callable[[float], None] | None = None,
+    navigate: Callable[[str, str], None] | None = None,
 ) -> None:
     validate_navigation_options(args, require_url=require_url)
     timeout: int = args.get("timeout_ms", DEFAULT_WAIT_TIMEOUT_MS)
@@ -56,7 +57,11 @@ def navigate_and_wait(
             invalidate_snapshot_refs(page, remaining())
         else:
             invalidate_refs(remaining())
-        page.goto(url, wait_until=args.get("wait_until", "domcontentloaded"), timeout=remaining())
+        wait_until = args.get("wait_until", "domcontentloaded")
+        if navigate is None:
+            page.goto(url, wait_until=wait_until, timeout=remaining())
+        else:
+            navigate(url, wait_until)
     elif "wait_until" in args:
         page.wait_for_load_state(args["wait_until"], timeout=remaining())
     if "wait_for_selector" in args:

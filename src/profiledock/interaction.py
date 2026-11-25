@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -46,7 +47,7 @@ def validate_interaction_options(args: dict[str, Any]) -> None:
         raise ValueError("unsupported interaction action")
     if "frame_id" in args:
         validate_frame_id(args["frame_id"])
-    pattern = r"@f[0-9a-f]{32}e[1-9][0-9]*" if "frame_id" in args else r"@e[1-9][0-9]*"
+    pattern = r"@f[0-9a-f]{32}e[1-9][0-9]{0,2}" if "frame_id" in args else r"@e[1-9][0-9]*"
     if not isinstance(ref, str) or re.fullmatch(pattern, ref) is None:
         if "frame_id" in args:
             raise ValueError("ref must be a scoped reference from the selected frame's snapshot")
@@ -79,6 +80,7 @@ def interact_and_wait(
     *,
     deadline: float | None = None,
     owner_page: Any = None,
+    check_target: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     from .ax_snapshot import _REGISTRY
 
@@ -111,9 +113,11 @@ def interact_and_wait(
                 raise ValueError("ambiguous selector")
         handle = page.wait_for_function(
             "([key, ref, frameId]) => { const registry = globalThis[Symbol.for(key)];"
-            " const matches = !frameId || registry?.frame_id === frameId;"
+            " const matches = !frameId || (registry?.frame_id === frameId &&"
+            " registry.root === document.documentElement);"
             " const node = matches && registry?.url === location.href ? registry.get(ref) : null;"
-            " return node?.isConnected ? node : 'stale'; }",
+            " return node?.isConnected && (!frameId || (node.nodeType === 1 &&"
+            " node.ownerDocument === document)) ? node : 'stale'; }",
             arg=[_REGISTRY, args["ref"], args.get("frame_id")],
             polling=25,
             timeout=remaining(),
@@ -121,6 +125,8 @@ def interact_and_wait(
         target = handle.as_element()
         if target is None:
             raise ValueError("unknown or stale snapshot ref; request a new snapshot")
+        if check_target is not None:
+            check_target()
         action, value = args["action"], args.get("value")
         if "dialog_action" in args:
             policy = DialogPolicy(owner_page if owner_page is not None else page, args, remaining)

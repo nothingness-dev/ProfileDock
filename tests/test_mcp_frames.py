@@ -1,6 +1,7 @@
 import http.server
 import json
 import threading
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,16 @@ pytestmark = pytest.mark.browser
 @pytest.fixture
 def frame_env(navigation_env):
     env = navigation_env
+    env.frame_requests = Counter()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            env.frame_requests[self.path] += 1
+            if self.path == "/switch":
+                self.send_response(302)
+                self.send_header("Location", "/target")
+                self.end_headers()
+                return
             if self.path.startswith("/root"):
                 body = f"""<title>Root</title><h1>Parent only</h1>
                     <iframe name="duplicate" src="/child?token=secret"></iframe>
@@ -122,6 +130,91 @@ def test_discovery_and_scoped_snapshots_across_origins(frame_env):
         assert "Clicked 1" in read(env, row["frame_id"])["content"]
     assert "Child only" not in read(env, root["frame_id"])["content"]
     assert len(env.dispatcher.call_tool("profile_tabs", {"profile_id": env.profile.id})["tabs"]) == 2
+
+
+def test_new_snapshot_invalidates_previous_refs_and_leaves_text_readable(frame_env):
+    env = frame_env
+    frame_id = discover(env)[1]["frame_id"]
+    _, first_ref = snapshot(env, frame_id)
+    result, current_ref = snapshot(env, frame_id)
+    assert current_ref != first_ref
+    assert "[StaticText 'Child only']" in result["snapshot"]
+    with pytest.raises(InteractionError) as caught:
+        interact(env, frame_id, first_ref)
+    assert caught.value.phase == "pre_action" and caught.value.action_attempted is False
+    interact(env, frame_id, current_ref, wait_for_selector="#done")
+    assert "Clicked 1" in read(env, frame_id)["content"]
+
+
+def test_frame_keeps_identity_when_switching_renderer_processes(frame_env):
+    env = frame_env
+    _, _, _, cross, nested = discover(env)
+    frame_id = cross["frame_id"]
+    _, prior_ref = snapshot(env, frame_id)
+    for url, expected in (
+        (env.frame_url + "/switch", env.frame_url + "/target"),
+        (cross["url"], cross["url"]),
+    ):
+        response = env.dispatcher.call_tool(
+            "profile_navigate", {**env.args, "frame_id": frame_id, "url": url, "wait_until": "load"}
+        )
+        assert response["url"] == expected
+        ids = {row["frame_id"] for row in discover(env)}
+        assert frame_id in ids and nested["frame_id"] not in ids
+    assert env.frame_requests["/switch"] == 1
+    assert env.frame_requests["/target"] == 1
+    with pytest.raises(InteractionError) as caught:
+        interact(env, frame_id, prior_ref)
+    assert caught.value.action_attempted is False
+    _, new_ref = snapshot(env, frame_id)
+    interact(env, frame_id, new_ref, wait_for_selector="#done")
+    assert "Clicked 1" in read(env, frame_id)["content"]
+
+
+def test_document_rewrite_invalidates_main_frame_identity(frame_env):
+    env = frame_env
+    before = discover(env)
+    env.dispatcher.call_tool(
+        "profile_eval",
+        {
+            **env.args,
+            "script": (
+                "document.open();document.write('<title>Rewritten</title><h1>New document</h1>');"
+                "document.close();true"
+            ),
+        },
+    )
+    after = discover(env)
+    assert len(after) == 1
+    assert after[0]["url"] == before[0]["url"]
+    assert after[0]["frame_id"] != before[0]["frame_id"]
+    with pytest.raises(BrowserLaunchError, match="stale frame"):
+        read(env, before[0]["frame_id"])
+    assert "New document" in read(env, after[0]["frame_id"])["content"]
+
+
+def test_sandboxed_srcdoc_frame_supports_read_and_snapshot(frame_env):
+    env = frame_env
+    env.dispatcher.call_tool(
+        "profile_eval",
+        {
+            **env.args,
+            "script": (
+                "new Promise(resolve => {"
+                " const iframe = document.createElement('iframe');"
+                " iframe.name = 'sandboxed'; iframe.setAttribute('sandbox', '');"
+                " iframe.srcdoc = '<title>Sandbox</title><h1>Sandbox content</h1><button>Static</button>';"
+                " iframe.onload = () => resolve(true); document.body.append(iframe);"
+                "})"
+            ),
+        },
+    )
+    sandboxed = next(frame for frame in discover(env) if frame["name"] == "sandboxed")
+    state = read(env, sandboxed["frame_id"], wait_for_selector="h1")
+    assert state["url"] == "about:srcdoc" and state["title"] == "Sandbox"
+    result, _ = snapshot(env, sandboxed["frame_id"], "Static")
+    assert "Sandbox content" in result["snapshot"]
+    assert "Parent only" not in result["snapshot"]
 
 
 def test_frame_navigation_preserves_siblings_and_invalidates_refs(frame_env):

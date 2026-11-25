@@ -2,6 +2,7 @@ import json
 from typing import Any
 
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 REQUEST_TOO_LARGE = "request exceeds maximum size"
 
 

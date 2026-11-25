@@ -72,11 +72,14 @@ their existing scope and reject `frame_id`.
 The selected frame supplies the content, URL, title, and wait target. Reads
 exclude documents inside child iframes. Snapshots retain the existing maximum
 of 200 named entries through depth 12, and frame snapshot names are capped at
-2,048 characters. Frame success results add `frame_id` to the existing fields.
+2,048 characters. Only live DOM elements receive refs. Text without an
+associated element remains readable in the snapshot. Frame success results add
+`frame_id` to the existing fields.
 Reads cap content at 1,000,000 characters and links at 200; URL, title, and link
 strings are capped at 2,048 characters. Reads, navigation, and snapshots report
 `truncated` when output is clipped, including snapshot depth or node limits.
-These bounds keep frame responses below the existing 16 MiB controller limit.
+Reads also stop after 4 million HTML code units and can shorten content further
+to fit the 16 MiB encoded controller response limit.
 Discovery metadata is redacted as above; authorized read and navigation
 results retain the existing URL/content behavior.
 
@@ -86,6 +89,8 @@ match; `wait_for_selector` requires one visible match in the selected document.
 Frame resolution, navigation or action, dialog handling, and outcome waits
 share one finite `timeout_ms` budget, rather than restarting it at each stage.
 Connection and IPC setup retain their existing transport timeouts.
+When navigation changes renderer processes, ProfileDock checks whether the
+original navigation committed in the same frame.
 
 ## Lifetime and failures
 
@@ -93,8 +98,9 @@ IDs survive separate calls and Direct CDP reconnects while the frame remains
 attached. A frame keeps its ID across its own document navigation, but its old
 snapshot refs become invalid. Removing and reinserting the same iframe
 element gives it a new identity. Main-document navigation, including relevant
-same-document changes, invalidates all frame IDs in that tab. Parent document
-replacement invalidates its removed descendant frames. Closing the tab or
+same-document changes, invalidates all frame IDs in that tab. Rewriting the
+main document also invalidates its IDs. Parent document replacement invalidates
+its removed descendant frames. Closing the tab or
 restarting the browser also invalidates its targets. Discover again after
 these changes; an old ID never starts or selects a replacement session.
 

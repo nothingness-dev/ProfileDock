@@ -6,7 +6,7 @@ from typing import Any
 from ..dialogs import validate_dialog_report
 from ..frames import FRAME_COMMANDS
 from ..interaction import InteractionError
-from ..request_limits import MAX_REQUEST_BYTES, encode_request
+from ..request_limits import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, encode_request
 from .errors import BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
 from .state import (
@@ -19,7 +19,7 @@ from .state import (
 )
 
 _MAX_COMMAND_BYTES = MAX_REQUEST_BYTES
-_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_MAX_RESPONSE_BYTES = MAX_RESPONSE_BYTES
 _IPC_COMMANDS = FRAME_COMMANDS | frozenset(
     {
         "probe",
@@ -164,12 +164,12 @@ def send_controller_command(
             connection.settimeout(timeout)
             sent = True
             connection.sendall(encoded_payload)
-            response_raw = b""
+            response_raw = bytearray()
             while True:
                 chunk = connection.recv(65536)
                 if not chunk:
                     break
-                response_raw += chunk
+                response_raw.extend(chunk)
                 if len(response_raw) > _max_response_bytes:
                     raise BrowserLaunchError("profile controller response exceeds the maximum size")
                 if b"\n" in chunk:

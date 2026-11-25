@@ -132,7 +132,7 @@ def test_catalog_bounds_and_metadata_redaction(monkeypatch):
     root = mock_frame(mock_frame() for _ in range(250))
     monkeypatch.setattr(frames, "root_token", lambda page, timeout: "a" * 32)
     tokens = iter(f"{index:032x}" for index in range(250))
-    monkeypatch.setattr(frames, "owner_token", lambda frame: next(tokens))
+    monkeypatch.setattr(frames, "owner_token", lambda frame, remaining: next(tokens))
     rows, truncated = frames.frame_catalog(SimpleNamespace(main_frame=root), lambda: 1000)
     assert len(rows) == frames.MAX_FRAMES and truncated is True
     assert rows[0][1]["parent_id"] is None
@@ -146,7 +146,7 @@ def test_catalog_depth_limit_and_main_navigation_race(monkeypatch):
     root = mock_frame()
     for _ in range(25):
         root = mock_frame([root])
-    monkeypatch.setattr(frames, "owner_token", lambda frame: "b" * 32)
+    monkeypatch.setattr(frames, "owner_token", lambda frame, remaining: "b" * 32)
     monkeypatch.setattr(frames, "root_token", lambda page, timeout: "a" * 32)
     page = SimpleNamespace(main_frame=root)
     rows, truncated = frames.frame_catalog(page, lambda: 1000)
@@ -168,7 +168,11 @@ def test_resolution_and_navigation_share_deadline(monkeypatch):
         return [(selected, {"frame_id": FID})], False
 
     monkeypatch.setattr(frames, "frame_catalog", catalog)
-    selected.title.return_value = "Title"
+    monkeypatch.setattr(frames, "root_token", lambda page, timeout: "a" * 32)
+    selected.wait_for_function.return_value.json_value.side_effect = [
+        {"cleared": True},
+        {"url": "about:blank", "title": "Title", "html": "", "truncated": False},
+    ]
     frames.run_frame_command(
         page, "frame_navigate", {"frame_id": FID, "url": "about:blank", "timeout_ms": 1000}
     )
@@ -192,6 +196,19 @@ def test_expired_resolution_cannot_dispatch_action(monkeypatch):
         )
     assert caught.value.phase == "pre_action" and caught.value.action_attempted is False
     page.wait_for_function.assert_not_called()
+
+
+def test_interaction_rechecks_main_document_after_resolving_the_ref(monkeypatch):
+    page, selected = MagicMock(), mock_frame()
+    monkeypatch.setattr(frames, "frame_catalog", lambda *args: ([(selected, {"frame_id": FID})], False))
+    monkeypatch.setattr(frames, "root_token", lambda page, timeout: "c" * 32)
+    handle = selected.wait_for_function.return_value
+    target = handle.as_element.return_value
+    with pytest.raises(InteractionError) as caught:
+        frames.run_frame_command(page, "frame_interact", {"frame_id": FID, "ref": REF, "action": "click"})
+    assert caught.value.phase == "pre_action" and caught.value.action_attempted is False
+    target.click.assert_not_called()
+    handle.dispose.assert_called_once()
 
 
 @pytest.mark.parametrize("command", sorted(frames.FRAME_COMMANDS))
@@ -220,6 +237,79 @@ def test_frame_output_limits_are_explicit(monkeypatch):
     assert result["links"][1] == {"index": 1, "url": "x" * 5, "text": "y" * 5}
 
 
+def test_frame_read_fits_the_controller_response_limit_after_json_encoding():
+    wide = "\U0001f642"
+    long_field = wide * frames.MAX_METADATA_CHARS
+    result = frames._bound_result(
+        {
+            "status": "ok",
+            "frame_id": FID,
+            "content": wide * frames.MAX_CONTENT_CHARS,
+            "url": "https://example.com/",
+            "title": long_field,
+            "links": [{"index": index, "url": long_field, "text": long_field} for index in range(200)],
+        }
+    )
+    assert result["truncated"]
+    assert len(result["links"]) == 200
+    assert result["content"]
+    assert json.loads(controller._encode_ipc_response(result))["status"] == "ok"
+
+
+def test_frame_snapshot_search_uses_the_same_prefix_of_a_wide_tree_as_discovery(monkeypatch):
+    monkeypatch.setattr(frames, "MAX_FRAMES", 3)
+    root, selected, page = mock_frame(), mock_frame(), MagicMock()
+    root.parent_frame = None
+    selected.parent_frame = root
+    page.main_frame = root
+    session = MagicMock()
+
+    def open_session(target):
+        if target is page:
+            return session
+        raise RuntimeError("Frame has no separate CDP target")
+
+    def send(method, params=None):
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"childFrames": [{"frame": {"id": str(index)}} for index in range(5)]}}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": params["frameId"]}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": params["backendNodeId"]}}
+        if method == "Runtime.callFunctionOn" and params["objectId"] == "0":
+            return {"result": {"value": FID.split(".")[1]}}
+        return {}
+
+    page.context.new_cdp_session.side_effect = open_session
+    session.send.side_effect = send
+    assert frames.frame_cdp_session(page, selected, FID, lambda: 1000) == (session, "0")
+
+
+def test_discovery_does_not_evaluate_the_document_in_an_unselected_leaf(monkeypatch):
+    leaf = mock_frame()
+    leaf.wait_for_function.side_effect = TimeoutError
+    monkeypatch.setattr(frames, "root_token", lambda page, timeout: "a" * 32)
+    monkeypatch.setattr(frames, "owner_token", lambda *args: "b" * 32)
+    rows, _ = frames.frame_catalog(SimpleNamespace(main_frame=mock_frame([leaf])), lambda: 1000)
+    assert rows[1][1]["frame_id"] == FID
+    leaf.wait_for_function.assert_not_called()
+
+
+def test_ambiguous_frame_identity_is_rejected_before_targeting(monkeypatch):
+    page, first, second = MagicMock(), mock_frame(), mock_frame()
+    monkeypatch.setattr(
+        frames,
+        "frame_catalog",
+        lambda *args: ([(first, {"frame_id": FID}), (second, {"frame_id": FID})], False),
+    )
+    for frame in (first, second):
+        frame.title.return_value = "Title"
+    with pytest.raises(frames.FrameError, match="Ambiguous"):
+        frames.run_frame_command(page, "frame_navigate", {"frame_id": FID, "url": "about:blank"})
+    first.goto.assert_not_called()
+    second.goto.assert_not_called()
+
+
 def test_catalog_omits_retained_detached_objects(monkeypatch):
     detached = mock_frame()
     detached.is_detached.return_value = True
@@ -231,15 +321,37 @@ def test_catalog_omits_retained_detached_objects(monkeypatch):
 
 
 def test_snapshot_depth_and_name_clipping_are_reported():
-    from profiledock.ax_snapshot import _capture_tree
+    from profiledock.ax_snapshot import MAX_SNAPSHOT_DEPTH, _capture_tree
 
     nodes = [
-        {"nodeId": str(i), "name": {"value": "n" * 2050 if i == 0 else "node"}, "childIds": [str(i + 1)]}
+        {
+            "nodeId": str(i),
+            "name": {"value": "n" * 2050 if i == 0 else "node"},
+            "childIds": [str(i + 1)],
+            "backendDOMNodeId": i + 1,
+        }
         for i in range(15)
     ]
     session = MagicMock()
-    session.send.return_value = {"nodes": nodes}
-    tree = _capture_tree(MagicMock(), session=session, frame_cdp_id="selected", frame_id=FID)
+    session.send.return_value = {"nodes": nodes, "object": {"objectId": "node"}, "result": {"value": True}}
+    tree = _capture_tree(
+        MagicMock(), session=session, frame_cdp_id="selected", frame_id=FID, check=lambda: 1000
+    )
     assert tree["truncated"] is True
     assert len(tree["name"]) == 2048
-    session.send.assert_any_call("Accessibility.getFullAXTree", {"frameId": "selected"})
+    session.send.assert_any_call(
+        "Accessibility.getFullAXTree", {"frameId": "selected", "depth": MAX_SNAPSHOT_DEPTH + 1}
+    )
+
+
+def test_snapshot_never_returns_accessibility_content_from_the_wrong_document():
+    from profiledock.ax_snapshot import _capture_tree
+
+    session = MagicMock()
+    session.send.return_value = {
+        "nodes": [{"nodeId": "root", "backendDOMNodeId": 1, "name": {"value": "Unrelated heading"}}],
+        "object": {"objectId": "other_document"},
+        "result": {"value": False},
+    }
+    with pytest.raises(frames.FrameError, match="selected document"):
+        _capture_tree(MagicMock(), session=session, frame_cdp_id="selected", frame_id=FID, check=lambda: 1000)
