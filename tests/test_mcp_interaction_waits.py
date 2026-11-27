@@ -39,9 +39,7 @@ def test_fast_navigation_redirect_and_combined_expectations(navigation_env):
     args = prepare(env, '<a href="/redirect">Continue</a>')
     ref = ref_for(env, args, "link 'Continue'")
     state = state_path(env.profile.data_dir, env.runtime).read_bytes()
-    result = submit(
-        env, args, ref, expected_url=env.url + "/ready", wait_for_selector="#ready", timeout_ms=5000
-    )
+    result = submit(env, args, ref, expected_url=env.url + "/ready", wait_for_selector="#ready")
     assert result["phase"] == "completed" and result["action_attempted"] is True
     with pytest.raises(InteractionError) as caught:
         submit(env, args, ref, timeout_ms=1000)

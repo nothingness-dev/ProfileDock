@@ -7,7 +7,13 @@ import pytest
 
 from profiledock.commands.mcp import MCPToolDispatcher
 from profiledock.data_root import resolve_data_root
-from profiledock.process_manager import BrowserLaunchError, close_controller, get_status, state_path
+from profiledock.process_manager import (
+    BrowserLaunchError,
+    ProfileRunningError,
+    close_controller,
+    get_status,
+    state_path,
+)
 from profiledock.profile_manager import ProfileManager
 
 
@@ -80,7 +86,11 @@ def navigation_env(request, tmp_path, monkeypatch):
     finally:
         try:
             if get_status(profile.data_dir, runtime_dir=runtime) == "running":
-                close_controller(profile.data_dir, runtime_dir=runtime, timeout=5)
+                try:
+                    close_controller(profile.data_dir, runtime_dir=runtime, timeout=5)
+                except ProfileRunningError as exc:
+                    if not exc.stopped:
+                        raise
         finally:
             server.shutdown()
             server.server_close()

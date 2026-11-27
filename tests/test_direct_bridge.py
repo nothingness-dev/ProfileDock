@@ -176,6 +176,44 @@ def test_bridge_requires_cdp_port(tmp_path: Path) -> None:
         send_controller_command(str(data_dir), "tabs", auto_start_headless=False)
 
 
+def test_dialog_lock_timeout_is_classified_before_action(tmp_path: Path) -> None:
+    from profiledock.interaction import InteractionError
+    from profiledock.process_manager import send_controller_command
+    from profiledock.storage import metadata_lock
+
+    data_dir = _make_data_dir(tmp_path)
+    (data_dir.parent / "running.json").write_text(
+        json.dumps(_direct_state(data_dir.parent.name)), encoding="utf-8"
+    )
+    with (
+        metadata_lock(data_dir.parent / "direct-cdp.json"),
+        patch("profiledock.process.direct_bridge.run_direct_cdp_command") as run_direct,
+        pytest.raises(InteractionError) as caught,
+    ):
+        send_controller_command(
+            str(data_dir),
+            "interact_dialog",
+            {"action": "click", "ref": "@e1", "dialog_action": "accept"},
+            timeout=0.02,
+        )
+    assert caught.value.phase == "pre_action" and caught.value.action_attempted is False
+    run_direct.assert_not_called()
+
+
+def test_direct_request_does_not_attach_after_runtime_changes(tmp_path: Path) -> None:
+    from profiledock.process_manager import ProfileRunningError, send_controller_command
+
+    data_dir = _make_data_dir(tmp_path)
+    state = _direct_state(data_dir.parent.name)
+    with (
+        patch("profiledock.process.ipc._read_state", side_effect=[state, {**state, "cdp_port": 9555}]),
+        patch("profiledock.process.direct_bridge.run_direct_cdp_command") as run_direct,
+        pytest.raises(ProfileRunningError, match="same session"),
+    ):
+        send_controller_command(str(data_dir), "tabs", auto_start_headless=False)
+    run_direct.assert_not_called()
+
+
 def test_bridge_rejects_direct_auto_start(tmp_path: Path) -> None:
     from profiledock.process_manager import ProfileRunningError, send_controller_command
 

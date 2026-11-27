@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..frames import FRAME_COMMANDS, FrameError, run_frame_command
-from ..interaction import InteractionError, interact_and_wait
+from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
 from .identity import _find_browser_pid
@@ -425,6 +425,7 @@ def _execute_ipc_command(
 
     if cmd in FRAME_COMMANDS:
         try:
+            validate_dialog_command(cmd, args)
             index = args.get("tab", 0)
             if type(index) is not int or not 0 <= index < len(context.pages):
                 if cmd == "frame_interact":
@@ -458,6 +459,7 @@ def _execute_ipc_command(
         try:
             from ..ax_snapshot import execute_snapshot_command
 
+            validate_dialog_command(cmd, args)
             if cmd in {"interact_wait", "interact_dialog"}:
                 return (interact_and_wait(context.pages[tab_index], args), False)
             return (execute_snapshot_command(context.pages[tab_index], cmd, args), False)

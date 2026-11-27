@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..frames import FRAME_COMMANDS, run_frame_command
-from ..interaction import InteractionError, interact_and_wait
+from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
 from ..validation import validate_cookie_url_filter, validate_url
@@ -112,6 +112,7 @@ def run_direct_cdp_command(
     if type(cdp_port) is not int or not 1 <= cdp_port <= 65535:
         raise BrowserLaunchError("direct engine session has no valid DevTools endpoint; relaunch the profile")
     command_args = args or {}
+    validate_dialog_command(cmd, command_args)
 
     def handler(context: Any, _: Any) -> dict[str, Any]:
         if cmd in FRAME_COMMANDS:

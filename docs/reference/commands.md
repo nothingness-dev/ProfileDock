@@ -401,11 +401,6 @@ uncertain result. Never automatically repeat a submission.
 
 #### Per-interaction dialog policy
 
-If a dialog failure leaves an open modal in a tab with iframes, recovery reports
-`pending: true` and leaves manual dismissal to the user. Forcing that tab closed
-can crash Chromium and terminate unrelated tabs. Main-document tabs without
-iframes retain automatic tab-close recovery. See [frame recovery](browser-frames.md#dialogs-and-compatibility).
-
 `profile_interact` accepts these additional optional arguments:
 
 | Argument | Contract |
@@ -423,8 +418,10 @@ policy, the existing commands and behavior are retained. Normal Playwright
 behavior dismisses alerts, confirms, and prompts automatically when no listener
 is present; external automation clients can install their own handlers.
 The policy covers all dialogs in that tab during its active window, including
-background scripts. Run actions on that tab sequentially; competing clients'
-dialog handlers can interfere with each other.
+background scripts. ProfileDock serializes Direct CDP requests per running
+profile because each connection attaches to all its tabs. An interaction that
+times out acquiring this lock reports `pre_action` and `action_attempted: false`.
+External DevTools clients can still interfere with the browser's dialog handling.
 
 ```json
 {"profile_id":"work","action":"click","ref":"@e3","dialog_action":"accept","dialog_prompt_text":"Example","dialog_max_count":2,"wait_for_selector":"#done","timeout_ms":10000}
@@ -452,25 +449,27 @@ phases and `action_attempted` meanings apply; a dialog error can occur after
 the action has already changed state. Unknown transport outcomes may have no
 report. No browser action is replayed.
 
-`beforeunload` is excluded from acceptance policies: if observed while the
-policy is active, it is dismissed to cancel the attempted navigation and an
-`unsupported_type` error is returned. Print dialogs and operating-system dialogs
-are outside this feature.
+`beforeunload` is excluded from acceptance policies. Within the remaining
+budget, the first such confirmation is dismissed to cancel navigation and
+reports `unsupported_type` if there was no earlier error. This cancellation
+also applies after the report's count limit. Recovery leaves the affected tab
+open to preserve its unsaved state if this confirmation was observed. Print
+dialogs and operating-system dialogs are outside this feature.
 
-If the count is exceeded, handling cannot dismiss an open dialog, or listener
-cleanup fails, recovery closes only the affected tab without running its
-before-unload handler. `page_closed: true` reports that closure explicitly.
-An overflow dialog can remain open until the action reaches its existing
-timeout and recovery runs; no further dialogs are accepted in the meantime.
-Other tabs are retained, with no replacement tab or session started. This can
-discard unsaved state in the affected tab. Closing the last tab may end a browser
-session, depending on the engine/browser; relaunch explicitly if necessary.
+If the count is exceeded, handling leaves a modal open, or listener removal
+fails, recovery can close the affected tab without running its before-unload
+handler. A confirmed closure reports `page_closed: true`. A failed close
+without evidence of an open modal does not set `pending`. If a dialog may remain
+open in a tab with iframes, recovery leaves the tab open because forcing it
+closed can crash Chromium. See [frame recovery](browser-frames.md#dialogs-and-compatibility).
+An overflow modal can remain open until the action reaches its timeout.
+Closing the last tab may end the browser session. Relaunch explicitly if necessary.
 Listing Direct-engine tabs after recovery does not create a replacement tab.
 An explicit `profile_open_tab` creates one page when the Direct session has none.
 Snapshot refs from a closed tab are invalid, and remaining tab indices may shift.
-If recovery cannot be confirmed, `pending: true` and the error instruct the
-caller to dismiss the dialog manually or close the profile. Inspect current
-state before choosing a subsequent action.
+A `pending: true` report asks the caller to dismiss a potentially open dialog
+manually. A `cleanup_failed` report with the tab still open asks the caller to
+relaunch the profile because listener removal could not be confirmed.
 
 ### Resources and prompts
 

@@ -74,6 +74,8 @@ def test_routing_is_backward_compatible(monkeypatch, options, command):
 def page_fixture():
     page = MagicMock()
     page.locator.return_value.count.return_value = 0
+    page.is_closed.return_value = False
+    page.close.side_effect = lambda **kw: setattr(page.is_closed, "return_value", True)
     return page, page.wait_for_function.return_value.as_element.return_value
 
 

@@ -123,6 +123,8 @@ uncertain. Reports contain bounded type/decision/status records,
 an error code, and explicit `pending` and `page_closed` recovery flags. No dialog
 message or prompt value is included. Overflow or an undismissable dialog can
 require closing the affected tab, which may end a last-tab browser session.
+Direct requests share a per-profile CDP lock to prevent competing ProfileDock
+calls from handling the same dialog. Lock timeouts report a pre-action failure.
 See [dialog policies](commands.md#per-interaction-dialog-policy) for limits,
 beforeunload exclusions, listener lifetime, and recovery behavior. No changes
 are made to CLI JSON version 1 or MCP tool safety annotations.

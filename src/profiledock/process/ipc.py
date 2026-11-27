@@ -5,7 +5,7 @@ from typing import Any
 
 from ..dialogs import validate_dialog_report
 from ..frames import FRAME_COMMANDS
-from ..interaction import InteractionError
+from ..interaction import InteractionError, validate_dialog_command
 from ..request_limits import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, encode_request
 from .errors import BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
@@ -49,6 +49,7 @@ def _encode_controller_command(cmd: str, args: dict[str, Any] | None, token: str
         raise ValueError(f"unsupported controller command: {cmd}")
     if args is not None and not isinstance(args, dict):
         raise ValueError("controller command arguments must be an object")
+    validate_dialog_command(cmd, args or {})
     return (
         encode_request({"cmd": cmd, "token": token, "args": args or {}}, max_bytes=_MAX_COMMAND_BYTES) + b"\n"
     )
@@ -95,7 +96,7 @@ def send_controller_command(
     from profiledock.process_manager import _is_matching_process as _is_matching_process_impl
 
     _encode_controller_command(cmd, args)
-    if cmd in FRAME_COMMANDS:
+    if cmd in FRAME_COMMANDS or cmd == "interact_dialog":
         auto_start_headless = False
     path = state_path(data_dir, runtime_dir)
     state = _read_state(path)
@@ -121,13 +122,26 @@ def send_controller_command(
                 f"profile '{profile_id}' runs on the direct engine without a DevTools endpoint; "
                 "relaunch it to enable automation"
             )
-        if not _is_matching_process_impl(
-            int(state["pid"]), state.get("process_create_time"), require_verification=True
-        ):
-            raise ProfileRunningError(f"profile '{profile_id}' is not running")
+        from ..storage import MetadataLockedError, metadata_lock
         from .direct_bridge import run_direct_cdp_command
 
-        result = run_direct_cdp_command(data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port)
+        try:
+            # Competing CDP connections can dismiss dialogs in any tab of the browser.
+            with metadata_lock(path.with_name("direct-cdp.json"), timeout=timeout):
+                if (
+                    state.get("closing")
+                    or _read_state(path) != state
+                    or not _is_matching_process_impl(
+                        int(state["pid"]), state.get("process_create_time"), require_verification=True
+                    )
+                ):
+                    raise ProfileRunningError(f"profile '{profile_id}' is not running in the same session")
+                result = run_direct_cdp_command(data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port)
+        except MetadataLockedError:
+            message = "Could not acquire the Direct browser command lock."
+            if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
+                raise InteractionError(message + " No action was dispatched.", "pre_action", False) from None
+            raise BrowserLaunchError(message) from None
         if result.get("status") == "error":
             raise BrowserLaunchError(str(result.get("message", "unknown direct browser error")))
         return result

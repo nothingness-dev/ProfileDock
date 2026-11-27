@@ -150,12 +150,38 @@ class MCPToolDispatcher:
                         False,
                     ) from None
                 raise
+        if name == "profile_interact":
+            interaction_options = {key: args[key] for key in INTERACTION_OPTIONS if key in args}
+            try:
+                profile = _resolve(manager, args["profile_id"])
+                return _send_ipc(
+                    profile,
+                    cmd=("interact_dialog" if "dialog_action" in interaction_options else "interact_wait")
+                    if interaction_options
+                    else "interact",
+                    args={
+                        "action": args["action"],
+                        "ref": args["ref"],
+                        "value": args.get("value"),
+                        "tab": args.get("tab_index", 0),
+                        **interaction_options,
+                    },
+                )
+            except InteractionError:
+                raise
+            except Exception:
+                if interaction_options:
+                    raise InteractionError(
+                        "Interaction rejected before action dispatch; check the running session.",
+                        "pre_action",
+                        False,
+                    ) from None
+                raise
         if name in {
             "profile_navigate",
             "profile_read_state",
             "profile_get_snapshot",
             "profile_eval",
-            "profile_interact",
         }:
             profile = _resolve(manager, str(args.get("profile_id", "")))
             tab = args.get("tab_index", 0)
@@ -181,38 +207,12 @@ class MCPToolDispatcher:
                     args={"tab": tab},
                     auto_start_headless=True,
                 )
-            if name == "profile_eval":
-                return _send_ipc(
-                    profile,
-                    cmd="eval",
-                    args={"script": args.get("script", ""), "tab": tab},
-                    auto_start_headless=True,
-                )
-            interaction_options = {key: args[key] for key in INTERACTION_OPTIONS if key in args}
-            try:
-                return _send_ipc(
-                    profile,
-                    cmd=("interact_dialog" if "dialog_action" in interaction_options else "interact_wait")
-                    if interaction_options
-                    else "interact",
-                    args={
-                        "action": args["action"],
-                        "ref": args["ref"],
-                        "value": args.get("value"),
-                        "tab": tab,
-                        **interaction_options,
-                    },
-                )
-            except InteractionError:
-                raise
-            except Exception:
-                if interaction_options:
-                    raise InteractionError(
-                        "Interaction rejected before action dispatch; check the running session.",
-                        "pre_action",
-                        False,
-                    ) from None
-                raise
+            return _send_ipc(
+                profile,
+                cmd="eval",
+                args={"script": args.get("script", ""), "tab": tab},
+                auto_start_headless=True,
+            )
         if name == "profile_close":
             from ..cli import close_controller
 

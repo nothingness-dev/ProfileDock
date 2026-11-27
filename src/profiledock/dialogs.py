@@ -67,6 +67,7 @@ class DialogPolicy:
         self.pending = False
         self.page_closed = False
         self.active = True
+        self._saw_beforeunload = False
         self.listener = self.handle
 
     def install(self) -> None:
@@ -84,23 +85,34 @@ class DialogPolicy:
         if self.error:
             raise ValueError("dialog policy failed")
 
+    def _within_deadline(self) -> bool:
+        try:
+            self.remaining()
+        except Exception:
+            self.error = self.error or "deadline_exceeded"
+            return False
+        return True
+
     def dismiss(self, dialog: Any) -> bool:
         try:
             dialog.dismiss()
             return True
         except Exception:
+            self.error = self.error or "handling_failed"
             self.pending = True
             return False
 
     def handle(self, dialog: Any) -> None:
+        kind = dialog.type
+        first_beforeunload = kind == "beforeunload" and not self._saw_beforeunload
+        if kind == "beforeunload":
+            self._saw_beforeunload = True
+        if self.pending:
+            return
         if not self.active:
             self.dismiss(dialog)
             return
-        try:
-            self.remaining()
-        except Exception:
-            self.error = self.error or "deadline_exceeded"
-        kind = dialog.type
+        expired = not self._within_deadline()
         supported = kind in ("alert", "confirm", "prompt")
         if not supported:
             self.error = self.error or "unsupported_type"
@@ -109,14 +121,18 @@ class DialogPolicy:
             self.error = self.error or "limit_exceeded"
         if self.error:
             entry = None
-            if len(self.entries) < self.args.get("dialog_max_count", 3):
+            if not over_limit:
                 entry = {
                     "type": kind if supported or kind == "beforeunload" else "unknown",
                     "action": "dismiss",
                     "status": "failed",
                 }
                 self.entries.append(entry)
-            if over_limit or self.error == "deadline_exceeded":
+            if (
+                expired
+                or (over_limit and not first_beforeunload)
+                or (kind == "beforeunload" and not first_beforeunload)
+            ):
                 self.pending = True
                 return
             dismissed = self.dismiss(dialog)
@@ -128,7 +144,9 @@ class DialogPolicy:
         try:
             if entry["action"] == "accept":
                 if kind == "prompt":
-                    text = self.args.get("dialog_prompt_text", dialog.default_value)
+                    text = self.args.get("dialog_prompt_text")
+                    if text is None:
+                        text = dialog.default_value
                     dialog.accept(prompt_text=text)
                 else:
                     dialog.accept()
@@ -136,30 +154,42 @@ class DialogPolicy:
                 dialog.dismiss()
         except Exception:
             self.error = self.error or "handling_failed"
-            self.dismiss(dialog)
+            if entry["action"] == "accept" and self._within_deadline():
+                self.dismiss(dialog)
+            else:
+                self.pending = True
         else:
             entry["status"] = "handled"
-            try:
-                self.remaining()
-            except Exception:
-                self.error = self.error or "deadline_exceeded"
+            self._within_deadline()
 
     def close(self) -> None:
         self.active = False
+        cleanup_failed = False
         try:
             self.page.remove_listener("dialog", self.listener)
         except Exception:
+            cleanup_failed = True
             self.error = self.error or "cleanup_failed"
 
-        if self.pending or self.error == "cleanup_failed":
-            try:
+        if not self.pending and not cleanup_failed:
+            return
+        try:
+            self.page_closed = self.page.is_closed()
+            if not self.page_closed:
                 # Forcing an iframe modal closed can crash Chromium and terminate unrelated tabs.
-                if self.pending and any(
-                    frame != self.page.main_frame and not frame.is_detached() for frame in self.page.frames
-                ):
-                    return
-                self.page.close(run_before_unload=False)
-                self.page_closed = True
-                self.pending = False
-            except Exception:
-                self.pending = True
+                unsafe_close = self._saw_beforeunload or (
+                    self.pending
+                    and any(
+                        frame != self.page.main_frame and not frame.is_detached()
+                        for frame in self.page.frames
+                    )
+                )
+                if not unsafe_close:
+                    self.page.close(run_before_unload=False)
+                    self.page_closed = self.page.is_closed()
+        except Exception:
+            pass
+        if self.page_closed:
+            self.pending = False
+        elif cleanup_failed:
+            self.error = "cleanup_failed"

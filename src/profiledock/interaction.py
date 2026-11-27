@@ -40,6 +40,24 @@ class InteractionError(BrowserLaunchError):
         return result
 
 
+def validate_dialog_command(command: str, args: dict[str, Any]) -> None:
+    try:
+        if command == "interact_dialog":
+            if "dialog_action" not in args:
+                raise ValueError("dialog_action is required")
+            validate_dialog_options(args)
+        elif command == "frame_interact":
+            validate_dialog_options(args)
+        elif command in {"interact", "interact_wait"} and DIALOG_OPTIONS.intersection(args):
+            raise ValueError("dialog options require the dialog command")
+    except ValueError:
+        raise InteractionError(
+            "Interaction rejected before action dispatch: invalid dialog command or options.",
+            "pre_action",
+            False,
+        ) from None
+
+
 def validate_interaction_options(args: dict[str, Any]) -> None:
     validate_dialog_options(args)
     action, ref, value = args.get("action"), args.get("ref"), args.get("value")
@@ -131,6 +149,7 @@ def interact_and_wait(
         if "dialog_action" in args:
             policy = DialogPolicy(owner_page if owner_page is not None else page, args, remaining)
             policy.install()
+            policy.check()
         budget = remaining()
         phase, attempted = "action", True
         if action == "click":
@@ -194,7 +213,7 @@ def interact_and_wait(
                 else "Dialog policy failed before action dispatch."
             )
             if report["page_closed"]:
-                detail += " The affected tab was closed to recover from the dialog failure."
+                detail += " The affected tab is closed."
             if report["pending"]:
                 detail += " A dialog may remain open; dismiss it manually."
             if report["error"] == "cleanup_failed" and not report["page_closed"]:
