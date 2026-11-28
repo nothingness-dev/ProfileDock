@@ -19,10 +19,10 @@ from ..actions import (
     ActionSpec,
     FieldKind,
     FieldSpec,
-    build_argv,
     fuzzy_score,
 )
 from ..backend import BrowserInfo, ProfileRow
+from ..preview import command_preview
 from .deck import VimOptionList
 
 CURSOR_GLYPH = ">"
@@ -449,6 +449,7 @@ class FormPanel(VerticalScroll):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._spec: ActionSpec | None = None
+        self._data_root: Path | None = None
         self._rows: list[ProfileRow] = []
         self._browsers: list[BrowserInfo] = []
         self._order: list[Widget] = []
@@ -489,8 +490,11 @@ class FormPanel(VerticalScroll):
         rows: list[ProfileRow],
         browsers: list[BrowserInfo],
         preselect_profile: str = "",
+        *,
+        data_root: Path | None = None,
     ) -> None:
         self._spec = spec
+        self._data_root = data_root
         self._rows = rows
         self._browsers = browsers
         self._submitted_once = False
@@ -653,6 +657,13 @@ class FormPanel(VerticalScroll):
             return "" if spec.kind is not FieldKind.FLAGS else []
         return ""
 
+    def preview_command(self, values: dict[str, object]) -> str:
+        spec = self._spec
+        if spec is None:
+            return ""
+        profile = next((row.profile for row in self._rows if row.profile_id == values.get("profile")), None)
+        return command_preview(spec, values, self._data_root, profile)
+
     def _refresh_preview(self) -> None:
         if self._spec is None:
             return
@@ -660,8 +671,7 @@ class FormPanel(VerticalScroll):
             preview = self.query_one("#form-preview", Static)
         except NoMatches:
             return
-        argv = build_argv(self._spec, self.values())
-        preview.update(Text("$ profiledock " + " ".join(argv), style="dim"))
+        preview.update(Text(self.preview_command(self.values()), style="dim"))
         if self._submitted_once:
             errors = self.validate()
             if errors:

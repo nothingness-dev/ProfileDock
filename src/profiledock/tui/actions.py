@@ -82,6 +82,7 @@ ENGINE_INHERIT = "(inherit)"
 
 
 ALL_PROFILES = "__all__"
+DEFAULT_LAUNCH_TABS = 1
 
 CHROMIUM_FLAGS: tuple[str, ...] = (
     "--incognito",
@@ -147,8 +148,12 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 hint="inherit preset",
                 advanced=True,
             ),
-            FieldSpec("browser", "Browser", FieldKind.BROWSER, placeholder="auto-detect", advanced=True),
-            FieldSpec("flags", "Chromium flags", FieldKind.FLAGS, hint="space to toggle", advanced=True),
+            FieldSpec(
+                "browser", "Browser", FieldKind.BROWSER, placeholder="auto-detect", advanced=True, argv="flag"
+            ),
+            FieldSpec(
+                "flags", "Chromium flags", FieldKind.FLAGS, hint="space to toggle", advanced=True, argv="none"
+            ),
             FieldSpec(
                 "urls",
                 "Start URLs",
@@ -251,6 +256,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 required=True,
                 options=ENGINE_OPTIONS,
                 hint="stored profile default",
+                argv="positional",
             ),
         ),
     ),
@@ -547,11 +553,6 @@ def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
             continue
         if mode == "none":
             continue
-        if spec.kind is FieldKind.FLAGS:
-            flags = value if isinstance(value, list) else []
-            if flags:
-                tail.extend(str(flag) for flag in flags)
-            continue
         text = str(value or "").strip()
         if not text:
             continue
@@ -572,7 +573,8 @@ def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
             tail.extend([_cli_flag(spec), text])
         else:
             argv.append(text)
-    argv.extend(tail)
     if action.id == "backup" and str(values.get("target") or "").strip() == ALL_PROFILES:
-        argv.append("--all")
-    return argv
+        tail.append("--all")
+    if any(token.startswith("-") for token in argv[1:]):
+        return [action.id, *tail, "--", *argv[1:]]
+    return [*argv, *tail]

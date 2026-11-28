@@ -460,45 +460,38 @@ class TestInteractiveLifecycle:
             app_instance.exit()
 
     @pytest.mark.asyncio
-    async def test_output_header_uses_cli_faithful_argv(self):
+    async def test_form_and_result_show_the_same_command_preview(self):
 
         from unittest.mock import patch as _patch
 
         from rich.text import Text
+        from textual.widgets import Input, Static
 
         from profiledock.interactive import ProfileDockApp
-        from profiledock.tui.backend import ActionResult
-
-        captured: dict[str, object] = {}
+        from profiledock.tui import backend
+        from profiledock.tui.widgets.forms import FormPanel
 
         def fake_run_action(paths, action_id, values):
-            captured["argv_seen"] = None
-
-            from profiledock.tui.actions import ACTIONS_BY_ID, build_argv
-            from profiledock.tui.backend import EXIT_SUCCESS
-
-            spec = ACTIONS_BY_ID[action_id]
-            argv = build_argv(spec, values)
-            return ActionResult(argv=argv, exit_code=EXIT_SUCCESS, body=Text("ok"))
+            return backend.ActionResult(exit_code=backend.EXIT_SUCCESS, body=Text("ok"))
 
         self._make_profiles()
         app_instance = ProfileDockApp()
         async with app_instance.run_test() as pilot:
             await self._settle(pilot, app_instance)
             await pilot.press("b")
+            form = app_instance.query_one("#form-pane", FormPanel)
+            form.query_one("#field-output", Input).value = "backup folder/Work's backup.tar.gz"
             await pilot.pause()
-            from profiledock.tui.widgets.forms import FormPanel
-
-            with _patch.object(
-                __import__("profiledock.tui.app", fromlist=["backend"]).backend,
-                "run_action",
-                fake_run_action,
-            ):
-                form = app_instance.query_one("#form-pane", FormPanel)
+            preview = str(form.query_one("#form-preview", Static).content)
+            assert preview.startswith("profiledock --data-root ")
+            assert str(self._data_root) in preview
+            assert " backup " in preview and "backup folder/Work" in preview
+            with _patch.object(backend, "run_action", fake_run_action):
                 form.submit()
                 await self._settle(pilot, app_instance, rounds=3)
             body = app_instance.query_one("#output-body")
             text = str(getattr(body, "content", "") or getattr(body, "renderable", ""))
+            assert text.splitlines()[1] == preview
             assert "['" not in text, f"raw python list leaked into argv: {text[:120]}"
             assert "__all__" not in text, f"sentinel leaked into argv: {text[:120]}"
 

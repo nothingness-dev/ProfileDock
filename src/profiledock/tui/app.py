@@ -12,7 +12,8 @@ from textual.widgets import Input, Label
 
 from ..data_root import DataPaths
 from . import backend, theme
-from .actions import ACTIONS, ACTIONS_BY_ID, GROUP_TITLES, ActionSpec, build_argv
+from .actions import ACTIONS, ACTIONS_BY_ID, GROUP_TITLES, ActionSpec
+from .preview import command_preview
 from .widgets import (
     CommandDeck,
     CommandPreview,
@@ -192,19 +193,15 @@ class ProfileDockApp(App[None]):
         fn: Callable[[], Any],
         on_done: Callable[[Any], None],
         group: str,
-        fallback_argv: list[str] | None = None,
     ) -> None:
         def wrapper() -> None:
             try:
                 result = fn()
             except Exception as exc:
                 if group == "action":
-                    from rich.text import Text
-
                     from ..cli_support import redact_proxy
 
                     result = backend.ActionResult(
-                        argv=fallback_argv or ["profiledock"],
                         exit_code=1,
                         body=Text(redact_proxy(str(exc)) or str(exc), style="bold red"),
                         category="internal_error",
@@ -365,33 +362,40 @@ class ProfileDockApp(App[None]):
         if not preselect_id and self._rows:
             preselect_id = self._rows[0].profile_id
         form = self.query_one("#form-pane", FormPanel)
-        await form.set_context(spec, self._rows, self._browsers, preselect_profile=preselect_id or "")
+        await form.set_context(
+            spec,
+            self._rows,
+            self._browsers,
+            preselect_profile=preselect_id or "",
+            data_root=self._paths.root if self._paths is not None else None,
+        )
         self._set_mode(Mode.FORM)
 
     def _execute(self, spec: ActionSpec, values: dict[str, object]) -> None:
         self._last_spec = spec
         self._set_mode(Mode.OUTPUT)
         output = self.query_one("#output-pane", OutputPane)
-        if self._paths is None:
-            output.set_result(
-                [spec.label], 1, Text("data root unavailable", style="bold red"), "storage_error"
-            )
+        paths = self._paths
+        if paths is None:
+            output.set_result("", 1, Text("data root unavailable", style="bold red"), "storage_error")
             return
         self._busy = True
         output.set_busy(f"running profiledock {spec.label} …")
-        paths = self._paths
-        fallback_argv = build_argv(spec, values)
+        preview = (
+            command_preview(spec, values, paths.root)
+            if spec.instant
+            else self.query_one("#form-pane", FormPanel).preview_command(values)
+        )
         self._launch_worker(
             lambda: backend.run_action(paths, spec.id, values),
-            self._apply_result,
+            lambda result: self._apply_result(result, preview),
             group="action",
-            fallback_argv=fallback_argv,
         )
 
-    def _apply_result(self, result: backend.ActionResult) -> None:
+    def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
         self._busy = False
         output = self.query_one("#output-pane", OutputPane)
-        output.set_result(result.argv, result.exit_code, result.body, result.category, result.hint)
+        output.set_result(preview, result.exit_code, result.body, result.category, result.hint)
         self.refresh_profiles(with_sizes=result.ok)
         crumbs, chips = self._footer_args()
         status = "ok" if result.ok else f"error: {result.category or 'failed'}"

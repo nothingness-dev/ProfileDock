@@ -190,13 +190,13 @@ class CommandPreview(Static):
     def show_action(self, spec: ActionSpec) -> None:
         destructive = "\n[bold $error]destructive: confirmation required[/]" if spec.destructive else ""
         self.update(
-            f"[bold]profiledock {spec.label}[/]"
+            f"[bold]{spec.label}[/]"
             f" [$text-muted]- {spec.description}[/]"
             f"\n[$text-muted]key {spec.hotkey.upper()} · group {spec.group}{destructive}[/]"
         )
 
     def show_placeholder(self) -> None:
-        self.update("[$text-muted italic]highlight a command to preview it[/]")
+        self.update("[$text-muted italic]highlight a command to see its details[/]")
 
 
 class OutputPane(VerticalScroll):
@@ -224,7 +224,7 @@ class OutputPane(VerticalScroll):
 
     def set_result(
         self,
-        argv: list[str],
+        preview: str,
         exit_code: int,
         body: Text,
         category: str = "",
@@ -240,13 +240,13 @@ class OutputPane(VerticalScroll):
         else:
             label = f" EXIT {exit_code} " + (f"[{category}] " if category else "")
             title.append(label, style="bold black on red")
-        title.append("  $ ", style="dim")
-        title.append("profiledock " + " ".join(argv))
         if exit_code != 0 and hint:
             body = body.copy()
             body.append(f"\nNext steps: {hint}", style="italic dim")
         combined = Text()
         combined.append_text(title)
+        if preview:
+            combined.append(f"\n{preview}", style="dim")
         combined.append("\n\n")
         combined.append_text(body)
         self._body.update(combined)

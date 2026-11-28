@@ -1,5 +1,20 @@
 from __future__ import annotations
 
+import base64
+import os
+import shutil
+import subprocess
+import sysconfig
+from pathlib import Path
+
+import pytest
+from typer.main import get_command
+
+from profiledock.cli import app
+from profiledock.cli_contract import EXIT_USER_ERROR
+from profiledock.data_root import resolve_data_root
+from profiledock.models import LaunchConfig, Profile
+from profiledock.profile_manager import ProfileManager
 from profiledock.tui.actions import (
     ACTIONS,
     ALL_PROFILES,
@@ -9,6 +24,7 @@ from profiledock.tui.actions import (
     FieldSpec,
     build_argv,
 )
+from profiledock.tui.preview import command_preview
 
 
 def _spec(action_id: str) -> ActionSpec:
@@ -61,14 +77,140 @@ def test_launch_argv_engine_inherit_is_omitted():
     assert ENGINE_INHERIT not in argv
 
 
-def test_launch_argv_flags_render_individually():
+def test_launch_browser_matches_cli_parser():
+    argv = build_argv(
+        _spec("launch"),
+        {"profile": "Work", "tabs": "1", "engine": "playwright", "browser": "chromium"},
+    )
+    assert argv == ["launch", "Work", "--tabs", "1", "--engine", "playwright", "--browser", "chromium"]
+    with get_command(app).commands["launch"].make_context("launch", argv[1:]) as context:
+        assert context.params["profile_id"] == "Work"
+        assert context.params["browser"] == "chromium"
+
+
+def test_set_engine_is_positional_in_cli():
+    argv = build_argv(_spec("set-engine"), {"profile": "Work", "engine": "playwright"})
+    assert argv == ["set-engine", "Work", "playwright"]
+    with get_command(app).commands["set-engine"].make_context("set-engine", argv[1:]) as context:
+        assert context.params == {"profile_id": "Work", "engine": "playwright"}
+
+
+def test_dash_prefixed_profile_name_is_positional():
+    argv = build_argv(_spec("create"), {"name": "-Work", "engine": "direct"})
+    with get_command(app).commands["create"].make_context("create", argv[1:]) as context:
+        assert context.params == {"name": "-Work", "engine": "direct"}
+
+
+def test_launch_argv_excludes_raw_switches():
     argv = build_argv(
         _spec("launch"),
         {"profile": "W", "tabs": "1", "engine": ENGINE_INHERIT, "flags": ["--incognito", "--disable-gpu"]},
     )
-    assert "--incognito" in argv
-    assert "--disable-gpu" in argv
-    assert not any("[" in token for token in argv)
+    assert argv == ["launch", "W", "--tabs", "1"]
+
+
+@pytest.mark.parametrize(
+    ("stored_engine", "override", "tui_only"),
+    [
+        ("direct", ENGINE_INHERIT, True),
+        ("playwright", ENGINE_INHERIT, False),
+        ("direct", "playwright", False),
+        ("playwright", "direct", True),
+    ],
+)
+def test_launch_preview_uses_effective_engine_for_raw_switches(
+    tmp_path: Path, stored_engine: str, override: str, tui_only: bool
+) -> None:
+    profile = Profile("work", "Work", "", str(tmp_path), launch_config=LaunchConfig(engine=stored_engine))
+    preview = command_preview(
+        _spec("launch"),
+        {"profile": profile.id, "engine": override, "flags": ["--incognito"]},
+        tmp_path,
+        profile,
+    )
+    if tui_only:
+        assert preview == "TUI only. The Direct launch uses custom Chromium flags."
+    else:
+        assert preview.startswith("profiledock --data-root ")
+        assert "--incognito" not in preview
+        assert ("--engine" in preview) is (override != ENGINE_INHERIT)
+
+
+@pytest.mark.parametrize("default_tabs", [None, 3])
+def test_launch_preview_uses_same_tab_default(tmp_path: Path, default_tabs: int | None) -> None:
+    profile = Profile(
+        "work",
+        "Work",
+        "",
+        str(tmp_path),
+        engine="direct",
+        launch_config=LaunchConfig(default_tabs=default_tabs),
+    )
+    preview = command_preview(_spec("launch"), {"profile": profile.id}, tmp_path, profile)
+    assert ("--tabs 1" in preview) is (default_tabs is None)
+    assert "--engine" not in preview
+
+
+def test_launch_preview_hides_proxy_credentials(tmp_path: Path) -> None:
+    profile = Profile("work", "Work", "", str(tmp_path), engine="playwright")
+    preview = command_preview(
+        _spec("launch"),
+        {"profile": profile.id, "proxy": "https://sample:synthetic-value@proxy.invalid:8080"},
+        tmp_path,
+        profile,
+    )
+    assert preview == "Command preview hidden for proxy credentials."
+
+
+@pytest.mark.skipif(os.name != "nt", reason="tests native argument passing on Windows")
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
+def test_powershell_preview_round_trips_through_real_cli(tmp_path: Path, shell: str) -> None:
+    executable = shutil.which(shell)
+    scripts = sysconfig.get_path("scripts")
+    if not executable or not shutil.which("profiledock.exe", path=scripts):
+        pytest.skip(f"{shell} and the installed ProfileDock launcher are required")
+
+    selected = resolve_data_root(tmp_path / "Data Root's & review")
+    manager = ProfileManager(selected)
+    ordinary = manager.create("Work")
+    literal_root = resolve_data_root(tmp_path / "Literal $$TUI_PREVIEW_SENTINEL %%TUI_PREVIEW_SENTINEL%% []")
+    literal_manager = ProfileManager(literal_root)
+    quoted = literal_manager.create("Personal")
+    other = resolve_data_root(tmp_path / "other root")
+    other_manager = ProfileManager(other)
+    other_profile = other_manager.create("Work")
+    name = "O'Brien\u2019s \x60value; & (QA) #"
+    quoted_name = 'Report "verbatim" %TUI_PREVIEW_SENTINEL% $TUI_PREVIEW_SENTINEL path\\'
+    commands = []
+    for record, new_name, root in ((ordinary, name, selected.root), (quoted, quoted_name, literal_root.root)):
+        commands.append(command_preview(_spec("rename"), {"profile": record.id, "new_name": new_name}, root))
+        commands.append("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }")
+    commands.append(
+        command_preview(
+            _spec("rename"), {"profile": "missing-profile", "new_name": quoted_name}, literal_root.root
+        )
+    )
+    commands.append("exit $LASTEXITCODE")
+    encoded = base64.b64encode("\n".join(commands).encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        env={
+            **os.environ,
+            "PATH": scripts + os.pathsep + os.environ.get("PATH", ""),
+            "PROFILEDOCK_DATA_ROOT": str(other.root),
+            "PROFILEDOCK_NON_INTERACTIVE": "1",
+            "TUI_PREVIEW_SENTINEL": "expanded",
+        },
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == EXIT_USER_ERROR, result.stderr
+    assert manager.resolve(ordinary.id).name == name
+    assert literal_manager.resolve(quoted.id).name == quoted_name
+    assert other_manager.resolve(other_profile.id).name == "Work"
 
 
 def test_backup_argv_all_maps_to_flag():

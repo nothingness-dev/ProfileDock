@@ -42,7 +42,7 @@ from ..process_manager import (
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..restore import restore_backup_archive
 from ..validation import ValidationError, validate_browser, validate_url
-from .actions import ACTIONS_BY_ID, build_argv
+from .actions import DEFAULT_LAUNCH_TABS
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -94,7 +94,6 @@ class BrowserInfo:
 
 @dataclass
 class ActionResult:
-    argv: list[str]
     exit_code: int
     body: Text
     category: str = ""
@@ -382,7 +381,7 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
             raise BackendError("tab count must be a positive integer", "invalid_input")
         tabs = int(raw_tabs)
     else:
-        tabs = resolve_launch_tabs(profile, None) or 1
+        tabs = resolve_launch_tabs(profile, None) or DEFAULT_LAUNCH_TABS
     raw_urls = str(values.get("urls") or "").strip()
     urls = _parse_urls(raw_urls) if raw_urls else None
     raw_browser = str(values.get("browser") or "").strip()
@@ -456,37 +455,28 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
 
 
 def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> ActionResult:
-
-    spec = ACTIONS_BY_ID.get(action_id)
-    argv = build_argv(spec, values) if spec is not None else [action_id]
     try:
         body = _dispatch(paths, action_id, values)
-        return ActionResult(argv=argv, exit_code=EXIT_SUCCESS, body=body)
+        return ActionResult(exit_code=EXIT_SUCCESS, body=body)
     except BackendError as exc:
         body = Text()
         body.append(f"Error [{exc.category}]: ", style="bold red")
         body.append(redact_proxy(exc.message) or exc.message)
         if exc.hint:
             body.append(f"\nNext steps: {exc.hint}", style="dim")
-        return ActionResult(
-            argv=argv,
-            exit_code=EXIT_USER_ERROR,
-            body=body,
-            category=exc.category,
-            hint=exc.hint,
-        )
+        return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=exc.category, hint=exc.hint)
     except (ProfileRunningError, BrowserLaunchError) as exc:
         category = "profile_active" if isinstance(exc, ProfileRunningError) else "browser_launch_failed"
         body = Text()
         body.append(f"Error [{category}]: ", style="bold red")
         body.append(redact_proxy(str(exc)) or str(exc))
-        return ActionResult(argv=argv, exit_code=EXIT_USER_ERROR, body=body, category=category)
+        return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=category)
     except (OSError, ValueError) as exc:
         category = error_category(str(exc))
         body = Text()
         body.append(f"Error [{category}]: ", style="bold red")
         body.append(redact_proxy(str(exc)) or str(exc))
-        return ActionResult(argv=argv, exit_code=EXIT_USER_ERROR, body=body, category=category)
+        return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=category)
 
 
 def _dispatch(paths: DataPaths, action_id: str, values: dict[str, object]) -> Text:

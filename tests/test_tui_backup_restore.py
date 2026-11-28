@@ -79,7 +79,7 @@ def test_backup_output_shows_elapsed_seconds(monkeypatch: pytest.MonkeyPatch, tm
                 if "elapsed 1s" in str(output_pane._body.content):
                     break
             assert "elapsed 1s" in str(output_pane._body.content), "elapsed did not advance"
-            output_pane.set_result(["backup"], 0, Text("done"))
+            output_pane.set_result("profiledock backup", 0, Text("done"))
             text2 = str(output_pane._body.content)
             assert "elapsed" not in text2, f"result did not replace busy line: {text2!r}"
 
