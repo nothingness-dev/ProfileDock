@@ -12,7 +12,7 @@ from typing import Any
 from rich.table import Table
 from rich.text import Text
 
-from ..backup import create_backup_archive
+from ..backup import BackupError, create_backup_archive
 from ..browser_detection import browser_rows
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
 from ..cli_support import format_cpu_percent, redact_proxy
@@ -29,6 +29,7 @@ from ..launch_service import (
 )
 from ..logger import read_profile_logs
 from ..models import Profile
+from ..operation_plans import OperationPlan, plan_backup, plan_delete, plan_restore
 from ..process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
@@ -40,9 +41,10 @@ from ..process_manager import (
     state_path,
 )
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
-from ..restore import restore_backup_archive
+from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
+from ..storage import StorageError
 from ..validation import ValidationError, validate_browser, validate_url
-from .actions import DEFAULT_LAUNCH_TABS
+from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -102,6 +104,93 @@ class ActionResult:
     @property
     def ok(self) -> bool:
         return self.exit_code == EXIT_SUCCESS
+
+
+@dataclass(frozen=True)
+class ActionPreview:
+    plan: OperationPlan
+    archive_revision: tuple[int, int, int, int, int] | None = None
+
+
+def _archive_revision(path: Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def preview_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> ActionPreview:
+    try:
+        if action_id == "delete":
+            return ActionPreview(plan_delete(paths, str(values.get("profile") or "")))
+        if action_id == "backup":
+            target, archive, force, exclude_cache = _backup_inputs(values)
+            before = _archive_revision(archive)
+            plan = plan_backup(paths, target, target is None, archive, force, exclude_cache)
+        elif action_id == "restore":
+            archive, force = _restore_inputs(values)
+            before = _archive_revision(archive)
+            plan = plan_restore(paths, archive, force)
+        else:
+            raise ValueError("preview is unavailable for this action")
+        after = _archive_revision(archive)
+        if after != before:
+            plan.blockers.append("The archive path changed during the preview. Preview it again.")
+        return ActionPreview(plan, after)
+    except (
+        BackendError,
+        BackupError,
+        RestoreError,
+        StorageError,
+        ProfileNotFoundError,
+        AmbiguousProfileError,
+        OSError,
+        ValueError,
+    ) as exc:
+        message = redact_proxy(str(exc)) or "Could not prepare the preview."
+        if isinstance(exc, InvalidArchiveError) and message.startswith("archive is encrypted;"):
+            message = "This archive requires a passphrase. Restore it with the ProfileDock CLI."
+    except Exception:
+        message = "Could not prepare the preview. Check the data root and selected paths, then try again."
+    return ActionPreview(OperationPlan(action_id, blockers=[message]))
+
+
+def render_operation_plan(plan: OperationPlan, *, revised: bool = False) -> Text:
+    body = Text()
+    body.append(f"{plan.command.title()} preview\n", style="bold")
+    body.append("Blocked\n" if plan.blockers else "Ready\n", style="red" if plan.blockers else "green")
+    if revised:
+        body.append("The plan changed. Review the current effects before continuing.\n", style="yellow")
+    for action in plan.actions:
+        operation = action["operation"]
+        label = "Create" if operation == "restore" else operation.capitalize()
+        body.append(f"\n{label} {action['name']} ({action['profile_id']})\n", style="bold")
+        if operation == "delete":
+            profile_dir, runtime_dir = action["paths"]
+            body.append(f"  Profile data  {profile_dir}\n  Runtime data  {runtime_dir}\n")
+            body.append(f"  Remove profile entry from  {action['metadata_file']}\n")
+            continue
+        body.append(f"  Source  {action['source']}\n  Destination  {action['target']}\n")
+        size = format_size(action["bytes"])
+        body.append(f"  {action['files']} files · {size}\n")
+        if operation == "archive":
+            cache = "excluded" if action["exclude_cache"] else "included"
+            encryption = "encrypted" if action["encrypted"] else "unencrypted"
+            body.append(f"  Cache {cache} · {encryption.title()} archive\n")
+            if action["replace_output"]:
+                body.append("  Overwrite existing archive\n", style="yellow")
+        elif operation != "skip":
+            body.append(f"  Update profile metadata in  {action['metadata_file']}\n")
+    if plan.blockers:
+        body.append("\nBlockers\n", style="bold red")
+        for blocker in plan.blockers:
+            body.append(f"  {blocker}\n", style="red")
+    if plan.notes:
+        body.append("\nNotes\n", style="bold")
+        for note in plan.notes:
+            body.append(f"  {note}\n", style="dim")
+    return body
 
 
 def compute_size(path_str: str) -> int | None:
@@ -985,9 +1074,8 @@ def _delete(manager: ProfileManager, values: dict[str, object]) -> Text:
     return Text(f"Deleted '{profile.name}'.", style="green")
 
 
-def _selected_profiles(paths: DataPaths, manager: ProfileManager, target: str) -> list[Profile]:
-    target = target.strip()
-    if not target or target == "__all__":
+def _selected_profiles(manager: ProfileManager, target: str | None) -> list[Profile]:
+    if target is None:
         profiles = manager.list_profiles()
         if not profiles:
             raise BackendError("no profiles found to backup", "not_found")
@@ -995,20 +1083,29 @@ def _selected_profiles(paths: DataPaths, manager: ProfileManager, target: str) -
     return [_require_profile(manager, target)]
 
 
-def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    target = str(values.get("target") or "__all__")
+def _backup_inputs(values: dict[str, object]) -> tuple[str | None, Path, bool, bool]:
+    target = str(values.get("target") or "").strip()
     output_raw = str(values.get("output") or "").strip()
     if not output_raw:
         raise BackendError("an output archive path is required", "invalid_input")
-    output = Path(output_raw).expanduser()
-    profiles = _selected_profiles(paths, manager, target)
+    return (
+        None if target in ("", ALL_PROFILES) else target,
+        Path(output_raw).expanduser(),
+        bool(values.get("force")),
+        bool(values.get("exclude_cache", True)),
+    )
+
+
+def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
+    target, output, force, exclude_cache = _backup_inputs(values)
+    profiles = _selected_profiles(manager, target)
     try:
         report = create_backup_archive(
             profiles=profiles,
             data_paths=paths,
             output_file=output,
-            force=bool(values.get("force")),
-            exclude_cache=bool(values.get("exclude_cache", True)),
+            force=force,
+            exclude_cache=exclude_cache,
         )
     except Exception as exc:
         raise BackendError(str(exc), error_category(str(exc))) from exc
@@ -1025,16 +1122,20 @@ def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]
     return body
 
 
-def _restore(paths: DataPaths, values: dict[str, object]) -> Text:
+def _restore_inputs(values: dict[str, object]) -> tuple[Path, bool]:
     archive_raw = str(values.get("archive") or "").strip()
     if not archive_raw:
         raise BackendError("an archive path is required", "invalid_input")
-    archive = Path(archive_raw).expanduser()
+    return Path(archive_raw).expanduser(), bool(values.get("force"))
+
+
+def _restore(paths: DataPaths, values: dict[str, object]) -> Text:
+    archive, force = _restore_inputs(values)
     try:
         report = restore_backup_archive(
             archive_path=archive,
             data_paths=paths,
-            overwrite=bool(values.get("force")),
+            overwrite=force,
         )
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))

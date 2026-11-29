@@ -230,10 +230,6 @@ class OutputPane(VerticalScroll):
         category: str = "",
         hint: str = "",
     ) -> None:
-        if self._busy_timer is not None:
-            self._busy_timer.stop()
-            self._busy_timer = None
-        self._busy_started = None
         title = Text()
         if exit_code == 0:
             title.append(" OK ", style="bold black on green")
@@ -249,7 +245,14 @@ class OutputPane(VerticalScroll):
             combined.append(f"\n{preview}", style="dim")
         combined.append("\n\n")
         combined.append_text(body)
-        self._body.update(combined)
+        self.show_body(combined)
+
+    def show_body(self, body: Text) -> None:
+        if self._busy_timer is not None:
+            self._busy_timer.stop()
+            self._busy_timer = None
+        self._busy_started = None
+        self._body.update(body)
         self.scroll_home(animate=False)
 
     def set_busy(self, message: str) -> None:

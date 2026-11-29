@@ -83,6 +83,7 @@ ENGINE_INHERIT = "(inherit)"
 
 ALL_PROFILES = "__all__"
 DEFAULT_LAUNCH_TABS = 1
+OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore"})
 
 CHROMIUM_FLAGS: tuple[str, ...] = (
     "--incognito",

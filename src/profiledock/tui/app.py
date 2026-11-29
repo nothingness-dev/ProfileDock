@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from threading import Lock
 from typing import Any, ClassVar
 
 from rich.text import Text
@@ -8,11 +10,12 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Input, Label
+from textual.widgets import Button, Input, Label
 
 from ..data_root import DataPaths
+from ..operation_plans import OperationPlan
 from . import backend, theme
-from .actions import ACTIONS, ACTIONS_BY_ID, GROUP_TITLES, ActionSpec
+from .actions import ACTIONS, ACTIONS_BY_ID, GROUP_TITLES, OPERATION_PREVIEW_ACTIONS, ActionSpec
 from .preview import command_preview
 from .widgets import (
     CommandDeck,
@@ -45,7 +48,15 @@ OUTPUT_CHIPS = [("↑↓", "Scroll"), ("Esc", "Back"), ("Q", "Quit")]
 class Mode:
     BROWSE = "browse"
     FORM = "form"
+    PREVIEW = "preview"
     OUTPUT = "output"
+
+
+@dataclass
+class OperationReview:
+    spec: ActionSpec
+    values: dict[str, object]
+    result: backend.ActionPreview | None = None
 
 
 class ProfileDockApp(App[None]):
@@ -99,7 +110,17 @@ class ProfileDockApp(App[None]):
         border-top: solid $pd-border;
     }
 
-    #form-pane, #output-pane { display: none; height: 1fr; }
+    #form-pane, #output-view { display: none; height: 1fr; }
+    #output-pane { height: 1fr; }
+    #operation-preview-buttons {
+        display: none;
+        height: auto;
+        padding: 0 1;
+    }
+    #operation-preview-buttons Button {
+        width: 1fr;
+        min-width: 0;
+    }
 
     #too-small {
         display: none;
@@ -133,10 +154,12 @@ class ProfileDockApp(App[None]):
         self._mode: str = Mode.BROWSE
         self._busy = False
         self._selected_profile_id: str | None = None
-        self._pending: tuple[ActionSpec, dict[str, object]] | None = None
+        self._pending: tuple[ActionSpec, dict[str, object], backend.ActionPreview | None] | None = None
+        self._operation_review: OperationReview | None = None
         self._last_spec: ActionSpec | None = None
 
         self._profiles_generation = 0
+        self._profiles_read_lock = Lock()
         self._cards_generation = 0
 
     def compose(self) -> ComposeResult:
@@ -151,7 +174,11 @@ class ProfileDockApp(App[None]):
                     yield TelemetryCards(id="cards")
                     yield CommandPreview(id="preview")
                 yield FormPanel(id="form-pane")
-                yield OutputPane(id="output-pane")
+                with Vertical(id="output-view"):
+                    yield OutputPane(id="output-pane")
+                    with Horizontal(id="operation-preview-buttons"):
+                        yield Button("Back", id="operation-preview-back")
+                        yield Button("Continue", variant="primary", id="operation-preview-continue")
         yield FooterBar(id="app-footer")
         yield Label(
             f"Terminal too small for ProfileDock — resize to at least {MIN_WIDTH}x{MIN_HEIGHT}.",
@@ -225,12 +252,18 @@ class ProfileDockApp(App[None]):
         self._profiles_generation += 1
         generation = self._profiles_generation
 
-        def deliver(rows: list[backend.ProfileRow]) -> None:
-            if generation == self._profiles_generation:
+        def read() -> list[backend.ProfileRow] | None:
+            with self._profiles_read_lock:
+                if self._mode == Mode.PREVIEW:
+                    return None
+                return backend.list_profile_rows(paths, with_sizes=with_sizes)
+
+        def deliver(rows: list[backend.ProfileRow] | None) -> None:
+            if rows is not None and generation == self._profiles_generation and self._mode != Mode.PREVIEW:
                 self._apply_rows(rows, keep)
 
         self._launch_worker(
-            lambda: backend.list_profile_rows(paths, with_sizes=with_sizes),
+            read,
             deliver,
             group="profiles",
         )
@@ -253,7 +286,7 @@ class ProfileDockApp(App[None]):
         self._show_cards()
 
     def _periodic_refresh(self) -> None:
-        if self._busy:
+        if self._busy or self._mode == Mode.PREVIEW:
             return
         any_running = any(row.status in ("running", "starting", "closing") for row in self._rows)
         if any_running != self._fast_poll:
@@ -307,7 +340,8 @@ class ProfileDockApp(App[None]):
         output_pane = self.query_one("#output-pane", OutputPane)
         inspect_pane.styles.display = "block" if mode == Mode.BROWSE else "none"
         form_pane.styles.display = "block" if mode == Mode.FORM else "none"
-        output_pane.styles.display = "block" if mode == Mode.OUTPUT else "none"
+        self.query_one("#output-view", Vertical).display = mode in (Mode.OUTPUT, Mode.PREVIEW)
+        self.query_one("#operation-preview-buttons", Horizontal).display = mode == Mode.PREVIEW
 
         interactive = mode == Mode.BROWSE
         deck = self.query_one("#deck", CommandDeck)
@@ -340,6 +374,9 @@ class ProfileDockApp(App[None]):
                 label = "Hide Advanced" if form.advanced_visible else "Advanced"
                 chips.append(("Ctrl+O", label))
             return breadcrumb(group_title, spec.label if spec else "form"), chips
+        if self._mode == Mode.PREVIEW:
+            label = self._last_spec.label if self._last_spec else ""
+            return breadcrumb(label, "Dry run"), [("↑↓", "Scroll"), ("Tab", "Choose"), ("Esc", "Back")]
         if self._mode == Mode.OUTPUT:
             label = self._last_spec.label if self._last_spec else ""
             return breadcrumb(label, "Result"), OUTPUT_CHIPS
@@ -352,7 +389,7 @@ class ProfileDockApp(App[None]):
         self.query_one("#app-footer", FooterBar).set_context(crumbs, chips)
 
     async def begin_action(self, spec: ActionSpec, preselect: str | None = None) -> None:
-        if self._busy:
+        if self._busy or self._mode == Mode.PREVIEW:
             return
         self._last_spec = spec
         if spec.instant:
@@ -406,6 +443,70 @@ class ProfileDockApp(App[None]):
         self.query_one("#form-pane", FormPanel).clear()
         self._set_mode(Mode.BROWSE)
 
+    def _preview_operation(
+        self,
+        spec: ActionSpec,
+        values: dict[str, object],
+        approved: backend.ActionPreview | None = None,
+    ) -> None:
+        review = OperationReview(spec, dict(values))
+        self._operation_review = review
+        self._set_mode(Mode.PREVIEW)
+        proceed = self.query_one("#operation-preview-continue", Button)
+        proceed.label = "Run Backup" if spec.id == "backup" else "Continue"
+        proceed.disabled = True
+        output = self.query_one("#output-pane", OutputPane)
+        output.set_busy("Checking before execution" if approved is not None else "Preparing preview")
+        paths = self._paths
+
+        def prepare() -> backend.ActionPreview:
+            if paths is None:
+                return backend.ActionPreview(OperationPlan(spec.id, blockers=["Data root unavailable."]))
+            # Let any status refresh already in flight finish before building the read-only plan.
+            with self._profiles_read_lock:
+                pass
+            return backend.preview_action(paths, spec.id, review.values)
+
+        self._launch_worker(
+            prepare,
+            lambda result: self._show_operation_preview(review, result, approved),
+            group="operation-preview",
+        )
+
+    def _show_operation_preview(
+        self, review: OperationReview, result: backend.ActionPreview, approved: backend.ActionPreview | None
+    ) -> None:
+        if self._operation_review is not review or self._mode != Mode.PREVIEW:
+            return
+        form = self.query_one("#form-pane", FormPanel)
+        if form.spec is not review.spec or form.values() != review.values:
+            self._back_from_preview()
+            return
+        if approved is not None and result == approved and not result.plan.blockers:
+            self._operation_review = None
+            self._execute(review.spec, review.values)
+            return
+        review.result = result
+        self.query_one("#output-pane", OutputPane).show_body(
+            backend.render_operation_plan(result.plan, revised=approved is not None)
+        )
+        self.query_one("#operation-preview-continue", Button).disabled = bool(result.plan.blockers)
+
+    def _back_from_preview(self) -> None:
+        self._operation_review = None
+        self.query_one("#output-pane", OutputPane).show_body(Text())
+        self._set_mode(Mode.FORM)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if self._mode != Mode.PREVIEW or self._pending is not None:
+            return
+        if event.button.id == "operation-preview-back":
+            self._back_from_preview()
+        elif event.button.id == "operation-preview-continue":
+            review = self._operation_review
+            if review is not None and review.result is not None and not review.result.plan.blockers:
+                self._confirm_action(review.spec, review.values, review.result)
+
     def on_command_deck_highlighted(self, event: CommandDeck.Highlighted) -> None:
         try:
             preview = self.query_one("#preview", CommandPreview)
@@ -436,31 +537,50 @@ class ProfileDockApp(App[None]):
 
     def on_form_panel_submitted(self, event: FormPanel.Submitted) -> None:
         spec = event.form.spec
-        if spec is None:
+        if spec is None or self._mode != Mode.FORM or self._pending is not None:
             return
+        if event.preview:
+            if spec.id in OPERATION_PREVIEW_ACTIONS:
+                self._preview_operation(spec, event.values)
+            return
+        self._confirm_action(spec, event.values)
+
+    def _confirm_action(
+        self, spec: ActionSpec, values: dict[str, object], approved: backend.ActionPreview | None = None
+    ) -> None:
         if spec.destructive:
-            values = event.values
             raw_target = str(
                 values.get("profile") or values.get("archive") or values.get("target") or ""
             ).strip()
             target = next((row.name for row in self._rows if row.profile_id == raw_target), raw_target)
+            if approved is not None and spec.id == "delete":
+                target = str(approved.plan.actions[0]["name"])
             modal = ConfirmModal(spec, target or "all profiles", typed=spec.id == "delete")
-            self._pending = (spec, values)
+            self._pending = (spec, values, approved)
             self.push_screen(modal, self._on_confirmed)
             return
-        self._execute(spec, event.values)
+        self._run_confirmed_action(spec, values, approved)
 
     def _on_confirmed(self, confirmed: bool | None) -> None:
         if self._pending is None:
             return
-        spec, values = self._pending
+        spec, values, approved = self._pending
         self._pending = None
         if not confirmed:
             return
-        self._execute(spec, values)
+        self._run_confirmed_action(spec, values, approved)
+
+    def _run_confirmed_action(
+        self, spec: ActionSpec, values: dict[str, object], approved: backend.ActionPreview | None
+    ) -> None:
+        if approved is None:
+            self._execute(spec, values)
+        else:
+            self._preview_operation(spec, values, approved)
 
     def on_form_panel_cancelled(self, event: FormPanel.Cancelled) -> None:
-        self._cancel_form()
+        if self._mode == Mode.FORM and self._pending is None:
+            self._cancel_form()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "deck-filter":
@@ -550,6 +670,8 @@ class ProfileDockApp(App[None]):
             return
         if self._mode == Mode.FORM:
             self._cancel_form()
+        elif self._mode == Mode.PREVIEW and self._pending is None:
+            self._back_from_preview()
         elif self._mode == Mode.OUTPUT:
             self._set_mode(Mode.BROWSE)
 

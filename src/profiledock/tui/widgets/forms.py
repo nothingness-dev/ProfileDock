@@ -16,6 +16,7 @@ from ...browser_detection import DIRECT_BROWSER_ALIASES
 from ..actions import (
     ALL_PROFILES,
     CHROMIUM_FLAGS,
+    OPERATION_PREVIEW_ACTIONS,
     ActionSpec,
     FieldKind,
     FieldSpec,
@@ -411,6 +412,12 @@ class FormPanel(VerticalScroll):
         margin-right: 1;
         min-width: 12;
     }
+    FormPanel .form-buttons.with-preview Button {
+        width: 1fr;
+        min-width: 0;
+        margin-right: 0;
+        padding: 0 1;
+    }
     FormPanel FieldRow.advanced {
         display: none;
     }
@@ -428,9 +435,10 @@ class FormPanel(VerticalScroll):
     """
 
     class Submitted(Message):
-        def __init__(self, form: FormPanel, values: dict[str, object]) -> None:
+        def __init__(self, form: FormPanel, values: dict[str, object], *, preview: bool = False) -> None:
             self.form = form
             self.values = values
+            self.preview = preview
             super().__init__()
 
         @property
@@ -557,15 +565,15 @@ class FormPanel(VerticalScroll):
         else:
             self.submit()
 
-    def submit(self) -> None:
+    def submit(self, *, preview: bool = False) -> None:
         self._submitted_once = True
-        errors = self.validate()
+        errors = self.validate(check_archive_exists=not preview)
         if errors:
             self._show_errors(errors)
             return
         self._clear_errors()
         if self._spec is not None:
-            self.post_message(self.Submitted(self, self.values()))
+            self.post_message(self.Submitted(self, self.values(), preview=preview))
 
     def _show_errors(self, errors: list[str]) -> None:
         try:
@@ -581,7 +589,7 @@ class FormPanel(VerticalScroll):
             return
         validation.update("")
 
-    def validate(self) -> list[str]:
+    def validate(self, *, check_archive_exists: bool = True) -> list[str]:
         spec = self._spec
         if spec is None:
             return []
@@ -596,7 +604,8 @@ class FormPanel(VerticalScroll):
                 if text and field_spec.kind is FieldKind.NUMBER and (not text.isdigit() or int(text) < 1):
                     errors.append(f"{field_spec.label} must be a positive integer")
                 if (
-                    text
+                    check_archive_exists
+                    and text
                     and field_spec.kind is FieldKind.PATH
                     and field_spec.name == "archive"
                     and not Path(text).expanduser().exists()
@@ -692,7 +701,11 @@ class FormPanel(VerticalScroll):
             widgets.append(self._build_field(field_spec, preselect_profile))
         widgets.append(Label("", id="form-validation"))
         widgets.append(Static("", id="form-preview", markup=False))
-        submit_label = f"Run {spec.label}" if not spec.destructive else f"Confirm {spec.label}"
+        preview_available = spec.id in OPERATION_PREVIEW_ACTIONS
+        submit_label = "Confirm" if spec.destructive else "Run"
+        if not preview_available:
+            submit_label += f" {spec.label}"
+        buttons = [Button("Preview", id="form-dry-run")] if preview_available else []
         widgets.append(
             Horizontal(
                 Button(
@@ -700,8 +713,9 @@ class FormPanel(VerticalScroll):
                     variant="primary" if not spec.destructive else "error",
                     id="form-submit",
                 ),
+                *buttons,
                 Button("Cancel", variant="default", id="form-cancel"),
-                classes="form-buttons",
+                classes="form-buttons with-preview" if preview_available else "form-buttons",
             )
         )
         return widgets
@@ -810,6 +824,8 @@ class FormPanel(VerticalScroll):
         event.stop()
         if event.button.id == "form-submit":
             self.submit()
+        elif event.button.id == "form-dry-run":
+            self.submit(preview=True)
         elif event.button.id == "form-cancel":
             self.post_message(self.Cancelled(self))
 

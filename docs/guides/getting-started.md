@@ -142,6 +142,13 @@ Windows, paste it into PowerShell. Use the TUI's working directory for relative
 file paths. Direct launches with custom Chromium flags show a TUI-only notice.
 Entering proxy credentials in the launch form hides the command preview.
 
+Choose **Preview** in the Delete, Backup, or Restore form to review targets,
+planned changes, and blockers before running the operation. **Back** returns to
+the form with your selections intact. Continuing from the preview rechecks the
+operation after any required confirmation. If the plan changes, review the
+new result before continuing. The TUI writes unencrypted backups. Use the CLI
+to create or restore passphrase-protected archives.
+
 Keys: `j`/`k` or `↑`/`↓` navigate, `Enter` runs, `Tab`/`Shift+Tab` switch panes and form fields, `Esc` steps back, `/` filters commands, `t` toggles the dark and light themes, and single letters run commands instantly (`l` list, `s` status, `i` show, `d` doctor, `g` logs, `c` create, `o` launch, `w` close, `r` rename, `e` set-engine, `a` tabs, `p` open-tab, `m` read, `K` shot, `f` cookies, `b` backup, `u` restore, `x` delete, `q` quit). `Enter` runs the highlighted command or submits the focused form.
 
 In the command deck and profile rail, a single click highlights an item and a double click activates it once. Enter activates the highlighted item, including immediately after a single click. Profile pickers and radio lists select with one click. Form fields scroll within the pane, while Submit and Cancel stay docked at the bottom.

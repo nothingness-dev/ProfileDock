@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ class OperationPlan:
     actions: list[dict[str, Any]] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    archive_digest: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,7 +161,9 @@ def plan_restore(
     by_id = {profile.id: profile for profile in profiles}
     by_name = _restore_name_index(profiles)
     plan = OperationPlan(
-        "restore", notes=["Archive paths, sizes, and SHA-256 checksums verified without extraction."]
+        "restore",
+        notes=["Archive paths, sizes, and SHA-256 checksums verified without extraction."],
+        archive_digest=sha256(json.dumps(archived, sort_keys=True).encode("utf-8")).hexdigest(),
     )
     for item in archived:
         pid, name = item["id"], item["name"]
