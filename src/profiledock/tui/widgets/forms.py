@@ -12,7 +12,6 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from ...browser_detection import DIRECT_BROWSER_ALIASES
 from ..actions import (
     ALL_PROFILES,
     CHROMIUM_FLAGS,
@@ -29,8 +28,8 @@ from .deck import VimOptionList
 from .tabs import TabPicker
 
 CURSOR_GLYPH = ">"
-KNOWN_BROWSER_NAMES = frozenset(DIRECT_BROWSER_ALIASES)
 CUSTOM_BROWSER = "__custom__"
+INHERIT_BROWSER = "__inherit__"
 
 _STATUS_COLORS = {
     "running": "$success",
@@ -256,6 +255,12 @@ class ProfilePicker(Vertical):
     @property
     def value(self) -> str:
         return self._value
+
+    def set_selection(self, value: str, *, rows: list[ProfileRow] | None = None) -> None:
+        if rows is not None:
+            self._rows = rows
+        self._value = value
+        self._repaint()
 
     def compose(self) -> ComposeResult:
         yield Input(placeholder="fuzzy-search profiles…")
@@ -652,19 +657,7 @@ class FormPanel(VerticalScroll):
             elif field_spec.kind is FieldKind.TAB:
                 if value is None:
                     errors.append("Choose a browser tab")
-            elif field_spec.kind is FieldKind.BROWSER:
-                if str(value or "").strip() == CUSTOM_BROWSER:
-                    continue
-                custom = self._custom_text(f"{field_spec.name}-custom")
-                if str(value or "").strip() == "" and custom and not self._browser_path_ok(custom):
-                    errors.append(f"browser binary not found: {custom}")
         return errors
-
-    @staticmethod
-    def _browser_path_ok(raw: str) -> bool:
-        if Path(raw).expanduser().is_file():
-            return True
-        return raw.strip().lower() in KNOWN_BROWSER_NAMES
 
     def values(self) -> dict[str, object]:
         spec = self._spec
@@ -689,6 +682,8 @@ class FormPanel(VerticalScroll):
                 choice = self.query_one(f"#choice-{spec.name}", ChoiceList).value
                 if choice == CUSTOM_BROWSER:
                     return self._custom_text(f"{spec.name}-custom")
+                if choice == INHERIT_BROWSER:
+                    return ""
                 return choice
             if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
                 return self.query_one(f"#picker-{spec.name}", ProfilePicker).value
@@ -791,14 +786,11 @@ class FormPanel(VerticalScroll):
             control = ChoiceList(entries, selected=spec.default or entries[0][0], id=f"choice-{spec.name}")
             return self._simple_row(spec, control)
         if spec.kind is FieldKind.BROWSER:
-            entries = [(browser.label(), browser.path) for browser in self._browsers]
+            entries = [("Inherit saved browser", INHERIT_BROWSER)]
+            entries.extend((browser.label(), browser.path) for browser in self._browsers)
             entries.append(("Custom Binary Path…", CUSTOM_BROWSER))
-            choice = ChoiceList(
-                entries,
-                selected=entries[0][1] if entries else CUSTOM_BROWSER,
-                id=f"choice-{spec.name}",
-            )
-            custom = FormInput(placeholder="/path/to/browser", id=f"field-{spec.name}-custom")
+            choice = ChoiceList(entries, selected=INHERIT_BROWSER, id=f"choice-{spec.name}")
+            custom = FormInput(placeholder="Browser alias or executable path", id=f"field-{spec.name}-custom")
             custom.display = False
             return self._stacked_row(spec, choice, custom, focus_custom_on=True)
         if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
@@ -890,7 +882,6 @@ class FormPanel(VerticalScroll):
                 custom.display = event.value == CUSTOM_BROWSER
                 if event.value == CUSTOM_BROWSER:
                     custom.focus()
-                    return
             except NoMatches:
                 pass
 

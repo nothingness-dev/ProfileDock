@@ -266,6 +266,16 @@ ACTIONS: tuple[ActionSpec, ...] = (
         ),
     ),
     ActionSpec(
+        id="launch-preset",
+        label="presets",
+        description="Edit a profile's saved launch defaults",
+        group=Group.CONFIG.value,
+        glyph="󰒓",
+        glyph_fallback="*",
+        hotkey="v",
+        fields=(PROFILE_FIELD,),
+    ),
+    ActionSpec(
         id="status",
         label="status",
         description="Show runtime status",

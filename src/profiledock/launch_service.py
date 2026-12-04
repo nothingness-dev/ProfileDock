@@ -7,6 +7,7 @@ from typing import Any
 from .engine import resolve_engine_strict
 from .validation import (
     ValidationError,
+    normalize_browser_choice,
     validate_browser,
     validate_locale,
     validate_proxy,
@@ -18,6 +19,10 @@ from .validation import (
 
 class LaunchPlanError(ValueError):
     category = "invalid_input"
+
+    def __init__(self, message: str, *, setting: str = "") -> None:
+        super().__init__(message)
+        self.setting = setting
 
 
 @dataclass(frozen=True)
@@ -88,18 +93,19 @@ def build_launch_plan(
         for target_url in target_urls:
             validate_url(target_url)
         if len(target_urls) > tabs:
-            raise LaunchPlanError("number of start URLs cannot exceed the requested tab count")
+            raise LaunchPlanError(
+                "number of start URLs cannot exceed the requested tab count", setting="start_urls"
+            )
     except ValidationError as exc:
         raise LaunchPlanError(str(exc)) from exc
 
     target_browser = browser if browser is not None else (cfg.browser if cfg else None)
     if target_browser is not None:
-        candidate = Path(target_browser).expanduser()
-        target_browser = str(candidate.resolve()) if candidate.is_file() else target_browser.strip().lower()
+        target_browser = normalize_browser_choice(target_browser)
         try:
             validate_browser(target_browser, active_engine, require_executable=True)
         except ValidationError as exc:
-            raise LaunchPlanError(str(exc)) from exc
+            raise LaunchPlanError(str(exc), setting="browser") from exc
 
     target_proxy = _resolve_identity_field(proxy, cfg.proxy if cfg else None)
     target_user_agent = _resolve_identity_field(user_agent, cfg.user_agent if cfg else None)

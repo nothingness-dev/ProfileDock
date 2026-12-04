@@ -1,5 +1,7 @@
 import shutil
 import uuid
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from .data_root import (
     resolve_data_root,
     validate_path_component,
 )
+from .engine import resolve_engine_strict
 from .fsops import rmtree_with_retry
 from .models import LaunchConfig, MetadataDocument, Profile, utc_now
 from .process_manager import ProfileRunningError, is_active_for_mutation
@@ -23,10 +26,10 @@ from .storage import (
     remove_profile_atomic,
     rename_profile_atomic,
     set_engine_atomic,
-    set_launch_config_atomic,
     set_tags_atomic,
+    update_launch_config_atomic,
 )
-from .validation import validate_engine, validate_launch_config
+from .validation import validate_browser, validate_engine, validate_launch_config
 
 
 class ProfileNotFoundError(Exception):
@@ -200,17 +203,23 @@ class ProfileManager:
         normalized = validate_tags([tag])[0]
         return [p for p in self.list_profiles() if normalized in p.tags]
 
-    def _apply_launch_config(self, profile: Profile, config: LaunchConfig | None) -> Profile:
-        if config is not None:
-            validate_launch_config(config, profile.engine, require_browser_executable=True)
-        doc = set_launch_config_atomic(
-            profile.id, config, self.profiles_file, self.profiles_dir, self.backup_file
+    def edit_launch_config(
+        self, profile_id: str, update: Callable[[Profile], LaunchConfig | None]
+    ) -> Profile:
+        def validate_update(current: Profile) -> LaunchConfig | None:
+            config = update(current)
+            if config is not None and config is not current.launch_config:
+                validate_launch_config(config, current.engine, require_browser_executable=True)
+            return config
+
+        doc = update_launch_config_atomic(
+            profile_id, validate_update, self.profiles_file, self.profiles_dir, self.backup_file
         )
-        return self._updated_profile(doc, profile.id)
+        return self._updated_profile(doc, profile_id)
 
     def set_launch_config(self, identifier: str, config: LaunchConfig | None) -> Profile:
         profile = self.resolve(identifier)
-        return self._apply_launch_config(profile, config)
+        return self.edit_launch_config(profile.id, lambda _: config)
 
     def get_launch_config(self, identifier: str) -> LaunchConfig:
         profile = self.resolve(identifier)
@@ -218,34 +227,43 @@ class ProfileManager:
 
     def update_launch_config(self, identifier: str, **kwargs: Any) -> Profile:
         profile = self.resolve(identifier)
-        current = profile.launch_config or LaunchConfig()
-        cfg_dict = current.to_dict()
-        for k, v in kwargs.items():
-            if k not in cfg_dict:
-                raise ValueError(f"unknown launch configuration field: {k}")
-            cfg_dict[k] = v
-        new_cfg = LaunchConfig.from_dict(cfg_dict)
-        return self._apply_launch_config(profile, new_cfg)
+
+        def update(current: Profile) -> LaunchConfig:
+            cfg_dict = (current.launch_config or LaunchConfig()).to_dict()
+            for key, value in kwargs.items():
+                if key not in cfg_dict:
+                    raise ValueError(f"unknown launch configuration field: {key}")
+                cfg_dict[key] = value
+            config = LaunchConfig.from_dict(cfg_dict)
+            if "browser" in kwargs and config.browser is not None:
+                engine = resolve_engine_strict(None, replace(current, launch_config=config))
+                validate_browser(config.browser, engine, require_executable=True)
+            return config
+
+        return self.edit_launch_config(profile.id, update)
 
     def add_start_url(self, identifier: str, url: str) -> Profile:
         profile = self.resolve(identifier)
-        current = profile.launch_config or LaunchConfig()
         clean_url = url.strip()
-        urls = list(current.start_urls)
-        if clean_url not in urls:
-            urls.append(clean_url)
-        cfg_dict = current.to_dict()
-        cfg_dict["start_urls"] = urls
-        return self._apply_launch_config(profile, LaunchConfig.from_dict(cfg_dict))
+
+        def add_url(current: Profile) -> LaunchConfig:
+            config = current.launch_config or LaunchConfig()
+            if clean_url in config.start_urls:
+                return config
+            return replace(config, start_urls=[*config.start_urls, clean_url])
+
+        return self.edit_launch_config(profile.id, add_url)
 
     def remove_start_url(self, identifier: str, url: str) -> Profile:
         profile = self.resolve(identifier)
-        current = profile.launch_config or LaunchConfig()
         clean_url = url.strip()
-        urls = [u for u in current.start_urls if u != clean_url]
-        cfg_dict = current.to_dict()
-        cfg_dict["start_urls"] = urls
-        return self._apply_launch_config(profile, LaunchConfig.from_dict(cfg_dict))
+
+        def remove_url(current: Profile) -> LaunchConfig:
+            config = current.launch_config or LaunchConfig()
+            urls = [url for url in config.start_urls if url != clean_url]
+            return replace(config, start_urls=urls)
+
+        return self.edit_launch_config(profile.id, remove_url)
 
     def reset_launch_config(self, identifier: str) -> Profile:
         return self.set_launch_config(identifier, None)

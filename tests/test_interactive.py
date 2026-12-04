@@ -351,7 +351,7 @@ class TestInteractiveApp:
             await pilot.pause()
             assert filt.styles.display == "none"
 
-            assert deck.match_count == 19
+            assert deck.match_count == len(ACTIONS)
 
     @pytest.mark.asyncio
     async def test_rail_enter_opens_launch_form(self):

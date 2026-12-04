@@ -142,6 +142,9 @@ Windows, paste it into PowerShell. Use the TUI's working directory for relative
 file paths. Direct launches with custom Chromium flags show a TUI-only notice.
 Entering proxy credentials in the launch form hides the command preview.
 
+Open **Presets** with `v` to edit the tab count, browser, window size, and
+startup URLs for future launches. [Edit launch presets](configuration.md#edit-presets-in-the-tui).
+
 Choose **Preview** in the Delete, Backup, or Restore form to review targets,
 planned changes, and blockers before running the operation. **Back** returns to
 the form with your selections intact. Continuing from the preview rechecks the

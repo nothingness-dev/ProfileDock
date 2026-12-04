@@ -20,6 +20,13 @@ _ALLOWED_PROXY_SCHEMES = frozenset({"http", "https", "socks5"})
 _ALLOWED_PLAYWRIGHT_CHANNELS = frozenset({"chromium", "chrome"})
 _ALLOWED_DIRECT_BROWSERS = DIRECT_BROWSER_ALIASES
 _LOCALE_RE = re.compile(r"^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$")
+MAX_START_URLS = 64
+
+
+def normalize_browser_choice(value: str) -> str:
+    clean = value.strip()
+    candidate = Path(clean).expanduser()
+    return str(candidate.resolve()) if candidate.is_file() else clean.lower()
 
 
 def validate_url(url: str) -> None:
@@ -171,8 +178,8 @@ def validate_launch_config(
     if config.default_tabs is not None and config.default_tabs < 1:
         raise ValidationError("default_tabs must be at least 1")
 
-    if len(config.start_urls) > 64:
-        raise ValidationError("start_urls cannot contain more than 64 URLs")
+    if len(config.start_urls) > MAX_START_URLS:
+        raise ValidationError(f"start_urls cannot contain more than {MAX_START_URLS} URLs")
 
     for u in config.start_urls:
         validate_url(u)

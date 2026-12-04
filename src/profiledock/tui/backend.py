@@ -57,7 +57,7 @@ from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotF
 from ..profile_reader import load_profiles_read_only
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import StorageError
-from ..validation import ValidationError, validate_browser, validate_url
+from ..validation import ValidationError, validate_url
 from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
 
 _HINTS = {
@@ -476,18 +476,6 @@ def _parse_urls(raw: str) -> list[str]:
     return urls
 
 
-def _resolve_browser(raw: str, engine: str) -> str:
-    candidate = Path(raw).expanduser()
-    if candidate.is_file():
-        return str(candidate.resolve())
-    cleaned = raw.strip().lower()
-    try:
-        validate_browser(cleaned, engine, require_executable=False)
-    except ValidationError as exc:
-        raise BackendError(str(exc), "invalid_input") from exc
-    return cleaned
-
-
 def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
     manager = _manager(paths)
     profile = _require_profile(manager, str(values.get("profile", "")))
@@ -503,8 +491,7 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
         tabs = resolve_launch_tabs(profile, None) or DEFAULT_LAUNCH_TABS
     raw_urls = str(values.get("urls") or "").strip()
     urls = _parse_urls(raw_urls) if raw_urls else None
-    raw_browser = str(values.get("browser") or "").strip()
-    browser: str | None = _resolve_browser(raw_browser, effective_engine(profile)) if raw_browser else None
+    browser = str(values.get("browser") or "").strip() or None
     flags = values.get("flags")
     extra_flags = [str(flag) for flag in flags] if isinstance(flags, list) else []
 

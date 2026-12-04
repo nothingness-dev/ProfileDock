@@ -29,6 +29,7 @@ from .widgets import (
     TelemetryCards,
     breadcrumb,
 )
+from .widgets.presets import LaunchPresetEditor
 
 MIN_WIDTH = 70
 MIN_HEIGHT = 18
@@ -49,6 +50,7 @@ class Mode:
     BROWSE = "browse"
     FORM = "form"
     PREVIEW = "preview"
+    PRESET = "preset"
     OUTPUT = "output"
 
 
@@ -110,7 +112,7 @@ class ProfileDockApp(App[None]):
         border-top: solid $pd-border;
     }
 
-    #form-pane, #output-view { display: none; height: 1fr; }
+    #form-pane, #preset-view, #output-view { display: none; height: 1fr; }
     #output-pane { height: 1fr; }
     #operation-preview-buttons {
         display: none;
@@ -175,6 +177,7 @@ class ProfileDockApp(App[None]):
                     yield TelemetryCards(id="cards")
                     yield CommandPreview(id="preview")
                 yield FormPanel(id="form-pane")
+                yield LaunchPresetEditor(id="preset-view")
                 with Vertical(id="output-view"):
                     yield OutputPane(id="output-pane")
                     with Horizontal(id="operation-preview-buttons"):
@@ -287,7 +290,7 @@ class ProfileDockApp(App[None]):
         self._show_cards()
 
     def _periodic_refresh(self) -> None:
-        if self._busy or self._mode == Mode.PREVIEW:
+        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET):
             return
         any_running = any(row.status in ("running", "starting", "closing") for row in self._rows)
         if any_running != self._fast_poll:
@@ -341,6 +344,7 @@ class ProfileDockApp(App[None]):
         output_pane = self.query_one("#output-pane", OutputPane)
         inspect_pane.styles.display = "block" if mode == Mode.BROWSE else "none"
         form_pane.styles.display = "block" if mode == Mode.FORM else "none"
+        self.query_one("#preset-view", Vertical).display = mode == Mode.PRESET
         self.query_one("#output-view", Vertical).display = mode in (Mode.OUTPUT, Mode.PREVIEW)
         self.query_one("#operation-preview-buttons", Horizontal).display = mode == Mode.PREVIEW
 
@@ -361,11 +365,13 @@ class ProfileDockApp(App[None]):
             deck.focus()
         elif mode == Mode.FORM:
             form_pane.focus_first()
-        else:
+        elif mode != Mode.PRESET:
             output_pane.focus()
         self._update_footer()
 
     def _footer_args(self) -> tuple[list[str], list[tuple[str, str]]]:
+        if self._mode == Mode.PRESET:
+            return breadcrumb("Configuration", "Launch presets"), [("Tab", "Next Field"), ("Esc", "Cancel")]
         if self._mode == Mode.FORM:
             form = self.query_one("#form-pane", FormPanel)
             spec = form.spec
@@ -390,7 +396,7 @@ class ProfileDockApp(App[None]):
         self.query_one("#app-footer", FooterBar).set_context(crumbs, chips)
 
     async def begin_action(self, spec: ActionSpec, preselect: str | None = None) -> None:
-        if self._busy or self._mode == Mode.PREVIEW:
+        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET):
             return
         self._last_spec = spec
         if spec.instant:
@@ -399,6 +405,12 @@ class ProfileDockApp(App[None]):
         preselect_id = preselect or self._selected_profile_id
         if not preselect_id and self._rows:
             preselect_id = self._rows[0].profile_id
+        if spec.id == "launch-preset":
+            self._set_mode(Mode.PRESET)
+            self.query_one("#preset-view", LaunchPresetEditor).open(
+                self._paths, self._rows, preselect_id or ""
+            )
+            return
         form = self.query_one("#form-pane", FormPanel)
         await form.set_context(
             spec,
@@ -639,6 +651,14 @@ class ProfileDockApp(App[None]):
         if self._mode == Mode.FORM and self._pending is None:
             self._cancel_form()
 
+    def on_launch_preset_editor_cancelled(self, event: LaunchPresetEditor.Cancelled) -> None:
+        if self._mode == Mode.PRESET:
+            self._set_mode(Mode.BROWSE)
+
+    def on_launch_preset_editor_saved(self, event: LaunchPresetEditor.Saved) -> None:
+        if self._mode == Mode.PRESET:
+            self.refresh_profiles()
+
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "deck-filter":
             deck = self.query_one("#deck", CommandDeck)
@@ -669,7 +689,7 @@ class ProfileDockApp(App[None]):
                 Mode.BROWSE,
                 Mode.OUTPUT,
             )
-        return True
+        return action != "force_quit" or self._mode != Mode.PRESET
 
     def action_quit_app(self) -> None:
         self.exit()
@@ -727,6 +747,9 @@ class ProfileDockApp(App[None]):
             return
         if self._mode == Mode.FORM:
             self._cancel_form()
+        elif self._mode == Mode.PRESET:
+            editor = self.query_one("#preset-view", LaunchPresetEditor)
+            editor.cancel()
         elif self._mode == Mode.PREVIEW and self._pending is None:
             self._back_from_preview()
         elif self._mode == Mode.OUTPUT:

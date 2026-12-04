@@ -80,6 +80,8 @@ class ConfirmModal(ModalScreen[bool]):
         target: str,
         typed: bool = False,
         countdown: int = 10,
+        *,
+        prompt: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -87,11 +89,18 @@ class ConfirmModal(ModalScreen[bool]):
         self._target = target
         self._typed = typed
         self._remaining = countdown
+        self._prompt = prompt
 
     def compose(self) -> ComposeResult:
         is_tab = self._spec.id == "close-tab"
-        with Vertical(id="confirm-box", classes="tab-confirm" if is_tab else None):
-            title = "Close Tab?" if is_tab else f"Warning: profiledock {self._spec.label}"
+        with Vertical(id="confirm-box", classes="tab-confirm" if is_tab or self._prompt else None):
+            title = (
+                "Discard unsaved changes?"
+                if self._prompt
+                else "Close Tab?"
+                if is_tab
+                else f"Warning: profiledock {self._spec.label}"
+            )
             yield Label(title, id="confirm-title")
             message: str | Text
             if is_tab:
@@ -102,6 +111,8 @@ class ConfirmModal(ModalScreen[bool]):
                     limited = Text(line)
                     limited.truncate(55, overflow="ellipsis")
                     message.append(limited)
+            elif self._prompt:
+                message = self._prompt
             elif self._typed:
                 message = (
                     f"Delete profile '{self._target}' and all of its browser data permanently?\n"
@@ -118,7 +129,7 @@ class ConfirmModal(ModalScreen[bool]):
                 yield Label("[Y] confirm  ·  [N/Esc] cancel", id="confirm-hint")
             with Horizontal(id="confirm-buttons"):
                 yield Button("Cancel", variant="default", id="confirm-cancel")
-                yield Button("Confirm", variant="error", id="confirm-ok")
+                yield Button("Discard" if self._prompt else "Confirm", variant="error", id="confirm-ok")
 
     def on_mount(self) -> None:
         if self._typed:

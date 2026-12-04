@@ -77,15 +77,16 @@ def test_launch_argv_engine_inherit_is_omitted():
     assert ENGINE_INHERIT not in argv
 
 
-def test_launch_browser_matches_cli_parser():
+@pytest.mark.parametrize("browser", ["chromium", r"C:\Browser Setup\Browser's $test` build.exe"])
+def test_launch_browser_matches_cli_parser(browser):
     argv = build_argv(
         _spec("launch"),
-        {"profile": "Work", "tabs": "1", "engine": "playwright", "browser": "chromium"},
+        {"profile": "Work", "tabs": "1", "engine": "playwright", "browser": browser},
     )
-    assert argv == ["launch", "Work", "--tabs", "1", "--engine", "playwright", "--browser", "chromium"]
+    assert argv == ["launch", "Work", "--tabs", "1", "--engine", "playwright", "--browser", browser]
     with get_command(app).commands["launch"].make_context("launch", argv[1:]) as context:
         assert context.params["profile_id"] == "Work"
-        assert context.params["browser"] == "chromium"
+        assert context.params["browser"] == browser
 
 
 def test_set_engine_is_positional_in_cli():

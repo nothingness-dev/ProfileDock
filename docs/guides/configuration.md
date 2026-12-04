@@ -59,6 +59,25 @@ profiledock config set Work engine playwright
 
 ## Launch configuration
 
+### Edit presets in the TUI
+
+Open **Presets** with `v` and select a profile. Edit its default tab count,
+browser alias or executable path, window dimensions, and startup URLs. Blank
+fields inherit defaults. Clear both window dimensions together. Enter one URL
+per line, in the order you want tabs to open.
+
+**Save** applies the fields together for future launches, including when the
+profile is running. If the preset or engine changed while you were editing,
+review the saved values with **Reload** before trying again. Reloading or
+switching profiles asks you to confirm discarding any draft. **Cancel** or
+`Esc` discards it immediately.
+
+Use the Launch form to override saved defaults for a single session. If the
+startup URL list exceeds the tab count, increase the tab count or shorten
+the list.
+
+### Edit presets from the CLI
+
 Show the preset:
 
 ```bash

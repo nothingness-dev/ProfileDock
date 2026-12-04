@@ -447,6 +447,20 @@ def set_launch_config_atomic(
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
 ) -> MetadataDocument:
+    return update_launch_config_atomic(profile_id, lambda _: launch_config, path, profile_root, backup_path)
+
+
+def update_launch_config_atomic(
+    profile_id: str,
+    update: Callable[[Profile], LaunchConfig | None],
+    path: str | Path = "profiles.json",
+    profile_root: str | Path = "profiles",
+    backup_path: str | Path | None = None,
+) -> MetadataDocument:
     return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, launch_config=launch_config), path, profile_root, backup_path
+        profile_id,
+        lambda profile: replace(profile, launch_config=update(profile)),
+        path,
+        profile_root,
+        backup_path,
     )
