@@ -4,10 +4,11 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from rich.table import Table
 from rich.text import Text
@@ -17,7 +18,7 @@ from ..browser_detection import browser_rows
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
 from ..cli_support import format_cpu_percent, redact_proxy
 from ..commands.automation import _identity_preset_kwargs
-from ..data_root import DataPaths
+from ..data_root import DataPaths, ensure_within_root
 from ..doctor import STATUS_FAILED, STATUS_OK, STATUS_WARNING, DiagnosticCheck, run_diagnostics
 from ..fsops import write_private_json
 from ..launch_service import (
@@ -30,6 +31,18 @@ from ..launch_service import (
 from ..logger import read_profile_logs
 from ..models import Profile
 from ..operation_plans import OperationPlan, plan_backup, plan_delete, plan_restore
+from ..process.tabs import (
+    CLOSE_SELECTED_TAB,
+    READ_SELECTED_TAB,
+    SCREENSHOT_SELECTED_TAB,
+    SELECTABLE_TABS,
+    SELECTED_TAB_COMMANDS,
+    TAB_ACTION_FAILED,
+    TAB_LIST_FAILED,
+    StaleTabError,
+    TabCommandError,
+    valid_tab_ref,
+)
 from ..process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
@@ -40,11 +53,12 @@ from ..process_manager import (
     start_direct_chrome,
     state_path,
 )
-from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError, resolve_profile
+from ..profile_reader import load_profiles_read_only
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import StorageError
 from ..validation import ValidationError, validate_browser, validate_url
-from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS
+from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -92,6 +106,22 @@ class BrowserInfo:
         version = f" {self.version}" if self.version else ""
         suffix = "  (Default System Binary)" if self.is_default else ""
         return f"{self.name}{version}{suffix}"
+
+
+@dataclass(frozen=True)
+class TabChoice:
+    data_root: Path
+    profile_id: str
+    index: int
+    title: str
+    url: str
+    ref: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class TabListing:
+    choices: tuple[TabChoice, ...] = ()
+    message: str = ""
 
 
 @dataclass
@@ -556,6 +586,8 @@ def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> A
         return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=exc.category, hint=exc.hint)
     except (ProfileRunningError, BrowserLaunchError) as exc:
         category = "profile_active" if isinstance(exc, ProfileRunningError) else "browser_launch_failed"
+        if isinstance(exc, TabCommandError):
+            category = exc.category
         body = Text()
         body.append(f"Error [{category}]: ", style="bold red")
         body.append(redact_proxy(str(exc)) or str(exc))
@@ -600,10 +632,19 @@ def _dispatch(paths: DataPaths, action_id: str, values: dict[str, object]) -> Te
         return _tabs(paths, manager, values)
     if action_id == "open-tab":
         return _open_tab(paths, manager, values)
-    if action_id == "read":
-        return _read_page(paths, manager, values)
-    if action_id == "shot":
-        return _screenshot(paths, manager, values)
+    if action_id in TAB_PICKER_ACTIONS:
+        try:
+            profile = _resolve_profile(manager, values)
+        except BackendError:
+            if isinstance(values.get("tab"), TabChoice):
+                raise StaleTabError from None
+            raise
+        if action_id == "read":
+            return _read_page(paths, profile, values)
+        if action_id == "shot":
+            return _screenshot(paths, profile, values)
+        res = _send_tab_action(paths, profile, values, CLOSE_SELECTED_TAB, {}, timeout=30.0)
+        return Text(f"Tab closed. {res['remaining_tabs']} tab(s) remain.", style="green")
     if action_id == "cookies":
         return _cookies(paths, manager, values)
     raise BackendError(f"unknown action '{action_id}'", "invalid_input")
@@ -614,6 +655,116 @@ def _resolve_profile(manager: ProfileManager, values: dict[str, object]) -> Prof
     if not identifier:
         raise BackendError("a profile identifier is required", "invalid_input")
     return _require_profile(manager, identifier)
+
+
+def _literal_tab_label(value: str) -> str:
+    return "".join(char if char.isprintable() else " " for char in value).strip()
+
+
+def _tab_label_url(url: str) -> str:
+    parts = urlsplit(url)
+    if "@" in parts.netloc:
+        url = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
+    return _literal_tab_label(url)
+
+
+def _tab_runtime_dir(paths: DataPaths, profile: Profile) -> Path:
+    try:
+        runtime = state_path(profile.data_dir, paths.runtime_dir / profile.id)
+        return ensure_within_root(runtime, paths.root).parent
+    except (OSError, ValueError):
+        raise TabCommandError("The profile runtime path is unsafe. Check the profile with doctor.") from None
+
+
+def list_tab_choices(paths: DataPaths, profile_id: str) -> TabListing:
+    try:
+        profile = resolve_profile(load_profiles_read_only(paths), profile_id)
+        reply = send_controller_command(
+            profile.data_dir,
+            SELECTABLE_TABS,
+            runtime_dir=_tab_runtime_dir(paths, profile),
+            auto_start_headless=False,
+            timeout=8.0,
+        )
+        tabs = reply.get("tabs")
+        if not isinstance(tabs, list):
+            return TabListing(message=TAB_LIST_FAILED)
+        choices = []
+        for index, info in enumerate(tabs):
+            if (
+                not isinstance(info, dict)
+                or type(info.get("index")) is not int
+                or info["index"] != index
+                or not valid_tab_ref(info.get("tab_ref"))
+                or not isinstance(info.get("title"), str)
+                or not isinstance(info.get("url"), str)
+            ):
+                return TabListing(message=TAB_LIST_FAILED)
+            choices.append(
+                TabChoice(
+                    paths.root,
+                    profile.id,
+                    index,
+                    _literal_tab_label(info["title"]),
+                    _tab_label_url(info["url"]),
+                    info["tab_ref"],
+                )
+            )
+        if len({choice.ref for choice in choices}) != len(choices):
+            return TabListing(message=TAB_LIST_FAILED)
+        return TabListing(tuple(choices), "Choose a tab." if choices else "No open tabs.")
+    except (ProfileNotFoundError, AmbiguousProfileError):
+        return TabListing(message="Profile unavailable. Reopen this form and reselect the profile.")
+    except ProfileRunningError as exc:
+        message = "Session stopped. Launch the profile and refresh." if exc.stopped else TAB_LIST_FAILED
+        return TabListing(message=message)
+    except TabCommandError as exc:
+        return TabListing(message=str(exc))
+    except Exception:
+        return TabListing(message=TAB_LIST_FAILED)
+
+
+def _send_tab_action(
+    paths: DataPaths,
+    profile: Profile,
+    values: dict[str, object],
+    selected_command: str,
+    args: dict[str, Any],
+    *,
+    timeout: float,
+) -> dict[str, Any]:
+    choice = values.get("tab", DEFAULT_TAB)
+    if isinstance(choice, TabChoice):
+        if choice.profile_id != profile.id or choice.data_root != paths.root:
+            raise StaleTabError
+        try:
+            return send_controller_command(
+                profile.data_dir,
+                selected_command,
+                args={**args, "tab": choice.index, "tab_ref": choice.ref},
+                runtime_dir=_tab_runtime_dir(paths, profile),
+                auto_start_headless=False,
+                timeout=timeout,
+            )
+        except TabCommandError:
+            raise
+        except Exception:
+            raise TabCommandError(TAB_ACTION_FAILED) from None
+    if selected_command == CLOSE_SELECTED_TAB or choice != DEFAULT_TAB:
+        raise BackendError("Choose a browser tab first.", "invalid_input")
+    try:
+        return send_controller_command(
+            profile.data_dir,
+            cmd=SELECTED_TAB_COMMANDS[selected_command],
+            args={**args, "tab": 0},
+            runtime_dir=paths.runtime_dir / profile.id,
+            auto_start_headless=True,
+            **_identity_preset_kwargs(profile),
+            timeout=timeout,
+        )
+    except Exception as exc:
+        category = getattr(exc, "category", None) or error_category(str(exc))
+        raise BackendError(str(exc), category) from exc
 
 
 def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
@@ -670,8 +821,7 @@ def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, objec
     return body
 
 
-def _read_page(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _resolve_profile(manager, values)
+def _read_page(paths: DataPaths, profile: Profile, values: dict[str, object]) -> Text:
     url_raw = str(values.get("url") or "").strip()
     url = url_raw if url_raw else None
     if url:
@@ -679,19 +829,7 @@ def _read_page(paths: DataPaths, manager: ProfileManager, values: dict[str, obje
             validate_url(url)
         except ValidationError as exc:
             raise BackendError(str(exc), "invalid_input") from exc
-    try:
-        res = send_controller_command(
-            profile.data_dir,
-            cmd="read_page",
-            args={"url": url, "tab": 0},
-            runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
-            **_identity_preset_kwargs(profile),
-            timeout=40.0,
-        )
-    except Exception as exc:
-        category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+    res = _send_tab_action(paths, profile, values, READ_SELECTED_TAB, {"url": url}, timeout=40.0)
 
     title = res.get("title", "")
     content = res.get("content", "")
@@ -704,8 +842,7 @@ def _read_page(paths: DataPaths, manager: ProfileManager, values: dict[str, obje
     return body
 
 
-def _screenshot(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _resolve_profile(manager, values)
+def _screenshot(paths: DataPaths, profile: Profile, values: dict[str, object]) -> Text:
     url_raw = str(values.get("url") or "").strip()
     url = url_raw if url_raw else None
     if url:
@@ -726,19 +863,17 @@ def _screenshot(paths: DataPaths, manager: ProfileManager, values: dict[str, obj
     else:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         out_path = Path.cwd() / f"{profile.name}-{timestamp}.png"
-    try:
-        res = send_controller_command(
-            profile.data_dir,
-            cmd="screenshot",
-            args={"url": url, "tab": 0, "output": str(out_path.resolve()), "full_page": full_page},
-            runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
-            **_identity_preset_kwargs(profile),
-            timeout=60.0,
-        )
-    except Exception as exc:
-        category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+    resolved_output = out_path.resolve()
+    if resolved_output.is_relative_to(Path(profile.data_dir).resolve()):
+        raise BackendError("Save the screenshot outside the profile's browser-data folder.", "invalid_input")
+    res = _send_tab_action(
+        paths,
+        profile,
+        values,
+        SCREENSHOT_SELECTED_TAB,
+        {"url": url, "output": str(resolved_output), "full_page": full_page},
+        timeout=60.0,
+    )
 
     body = Text()
     body.append("Screenshot saved: ", style="green")

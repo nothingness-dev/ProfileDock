@@ -17,6 +17,7 @@ class FieldKind(str, Enum):
     PATH = "path"
     PROFILE = "profile"
     PROFILE_OR_ALL = "profile_or_all"
+    TAB = "tab"
     ENGINE = "engine"
     BROWSER = "browser"
     FLAGS = "flags"
@@ -83,6 +84,8 @@ ENGINE_INHERIT = "(inherit)"
 
 ALL_PROFILES = "__all__"
 DEFAULT_LAUNCH_TABS = 1
+DEFAULT_TAB = "default"
+TAB_PICKER_ACTIONS = frozenset({"read", "shot", "close-tab"})
 OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore"})
 
 CHROMIUM_FLAGS: tuple[str, ...] = (
@@ -102,6 +105,7 @@ PROFILE_FIELD = FieldSpec(
     placeholder="fuzzy-search profiles…",
     argv="positional",
 )
+TAB_FIELD = FieldSpec("tab", "Tab", FieldKind.TAB, required=True, argv="none")
 
 ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
@@ -331,6 +335,17 @@ ACTIONS: tuple[ActionSpec, ...] = (
         ),
     ),
     ActionSpec(
+        id="close-tab",
+        label="close-tab",
+        description="Close a tab in the selected browser session",
+        group=Group.CONFIG.value,
+        glyph="󰅙",
+        glyph_fallback="x",
+        hotkey="z",
+        fields=(PROFILE_FIELD, TAB_FIELD),
+        destructive=True,
+    ),
+    ActionSpec(
         id="read",
         label="read",
         description="Read page as Terminal Markdown",
@@ -340,6 +355,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         hotkey="m",
         fields=(
             PROFILE_FIELD,
+            TAB_FIELD,
             FieldSpec(
                 "url",
                 "URL",
@@ -359,6 +375,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         hotkey="K",
         fields=(
             PROFILE_FIELD,
+            TAB_FIELD,
             FieldSpec(
                 "url",
                 "URL",

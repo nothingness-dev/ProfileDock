@@ -17,6 +17,7 @@ from ..actions import (
     ALL_PROFILES,
     CHROMIUM_FLAGS,
     OPERATION_PREVIEW_ACTIONS,
+    TAB_PICKER_ACTIONS,
     ActionSpec,
     FieldKind,
     FieldSpec,
@@ -25,6 +26,7 @@ from ..actions import (
 from ..backend import BrowserInfo, ProfileRow
 from ..preview import command_preview
 from .deck import VimOptionList
+from .tabs import TabPicker
 
 CURSOR_GLYPH = ">"
 KNOWN_BROWSER_NAMES = frozenset(DIRECT_BROWSER_ALIASES)
@@ -418,6 +420,22 @@ class FormPanel(VerticalScroll):
         margin-right: 0;
         padding: 0 1;
     }
+    FormPanel.-tab-form FieldRow {
+        layout: vertical;
+    }
+    FormPanel.-tab-form FieldRow .field-label {
+        width: 1fr;
+        padding: 0;
+    }
+    FormPanel.-tab-form .form-buttons {
+        dock: none;
+    }
+    FormPanel.-tab-form .form-buttons Button {
+        width: 1fr;
+        min-width: 0;
+        margin-right: 0;
+        padding: 0 1;
+    }
     FormPanel FieldRow.advanced {
         display: none;
     }
@@ -454,6 +472,11 @@ class FormPanel(VerticalScroll):
         def control(self) -> FormPanel:
             return self.form
 
+    class TabsRequested(Message):
+        def __init__(self, form: FormPanel) -> None:
+            self.form = form
+            super().__init__()
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._spec: ActionSpec | None = None
@@ -475,6 +498,17 @@ class FormPanel(VerticalScroll):
     @property
     def advanced_visible(self) -> bool:
         return self._advanced
+
+    @property
+    def tab_picker(self) -> TabPicker | None:
+        try:
+            return self.query_one(TabPicker)
+        except NoMatches:
+            return None
+
+    @property
+    def tab_profile_id(self) -> str:
+        return self.query_one("#picker-profile", ProfilePicker).value
 
     def toggle_advanced(self) -> bool:
         self._advanced = not self._advanced
@@ -508,6 +542,7 @@ class FormPanel(VerticalScroll):
         self._submitted_once = False
         self._advanced = False
         self._order = []
+        self.set_class(spec.id in TAB_PICKER_ACTIONS, "-tab-form")
         await self.remove_children()
         await self.mount_all(self._build_fields(spec, preselect_profile))
         self.call_after_refresh(self._refresh_preview)
@@ -614,6 +649,9 @@ class FormPanel(VerticalScroll):
             elif field_spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
                 if not str(value or "").strip():
                     errors.append(f"{field_spec.label} is required")
+            elif field_spec.kind is FieldKind.TAB:
+                if value is None:
+                    errors.append("Choose a browser tab")
             elif field_spec.kind is FieldKind.BROWSER:
                 if str(value or "").strip() == CUSTOM_BROWSER:
                     continue
@@ -654,6 +692,9 @@ class FormPanel(VerticalScroll):
                 return choice
             if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
                 return self.query_one(f"#picker-{spec.name}", ProfilePicker).value
+            if spec.kind is FieldKind.TAB:
+                picker = self.query_one(TabPicker)
+                return picker.value if picker.profile_id == self.tab_profile_id else None
             if spec.kind is FieldKind.FLAGS:
                 flags = self.query_one(f"#flags-{spec.name}", FlagsList).value
                 extra = self._custom_text(f"{spec.name}-custom")
@@ -663,6 +704,8 @@ class FormPanel(VerticalScroll):
             if spec.kind is FieldKind.TOGGLE:
                 return self.query_one(f"#toggle-{spec.name}", Checkbox).value
         except NoMatches:
+            if spec.kind is FieldKind.TAB:
+                return None
             return "" if spec.kind is not FieldKind.FLAGS else []
         return ""
 
@@ -703,7 +746,9 @@ class FormPanel(VerticalScroll):
         widgets.append(Static("", id="form-preview", markup=False))
         preview_available = spec.id in OPERATION_PREVIEW_ACTIONS
         submit_label = "Confirm" if spec.destructive else "Run"
-        if not preview_available:
+        if spec.id == "close-tab":
+            submit_label = "Close Tab"
+        elif not preview_available:
             submit_label += f" {spec.label}"
         buttons = [Button("Preview", id="form-dry-run")] if preview_available else []
         widgets.append(
@@ -773,6 +818,10 @@ class FormPanel(VerticalScroll):
                 placeholder="extra --flags separated by spaces", id=f"field-{spec.name}-custom"
             )
             return self._stacked_row(spec, control, custom)
+        if spec.kind is FieldKind.TAB:
+            control = TabPicker(allow_default=self._spec is not None and self._spec.id != "close-tab")
+            self._order.append(control)
+            return control
         if spec.kind is FieldKind.TOGGLE:
             control = Checkbox(spec.label, value=spec.toggled, id=f"toggle-{spec.name}")
             return self._simple_row(spec, control, labeled=False)
@@ -828,6 +877,8 @@ class FormPanel(VerticalScroll):
             self.submit(preview=True)
         elif event.button.id == "form-cancel":
             self.post_message(self.Cancelled(self))
+        elif event.button.id == "refresh-tabs":
+            self.post_message(self.TabsRequested(self))
 
     def on_choice_list_changed(self, event: ChoiceList.Changed) -> None:
         event.stop()
@@ -846,6 +897,13 @@ class FormPanel(VerticalScroll):
         self._refresh_preview()
 
     def on_profile_picker_changed(self, event: ProfilePicker.Changed) -> None:
+        event.stop()
+        picker = self.tab_picker
+        if picker is not None and picker.profile_id != self.tab_profile_id:
+            self.post_message(self.TabsRequested(self))
+        self._refresh_preview()
+
+    def on_tab_picker_changed(self, event: TabPicker.Changed) -> None:
         event.stop()
         self._refresh_preview()
 

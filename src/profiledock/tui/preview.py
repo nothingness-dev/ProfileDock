@@ -9,7 +9,15 @@ from subprocess import list2cmdline
 
 from ..launch_service import LaunchPlanError, resolve_launch_engine, resolve_launch_tabs
 from ..models import Profile
-from .actions import DEFAULT_LAUNCH_TABS, ENGINE_INHERIT, ActionSpec, build_argv
+from .actions import (
+    DEFAULT_LAUNCH_TABS,
+    DEFAULT_TAB,
+    ENGINE_INHERIT,
+    TAB_PICKER_ACTIONS,
+    ActionSpec,
+    FieldKind,
+    build_argv,
+)
 
 _POWERSHELL_BARE = re.compile(r"[a-zA-Z0-9_./:\\-]+")
 _POWERSHELL_SINGLE_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
@@ -62,7 +70,16 @@ def command_preview(
 ) -> str:
     if data_root is None:
         return "Data root unavailable."
-    if any(spec.required and not values.get(spec.name) for spec in action.fields):
+    if action.id in TAB_PICKER_ACTIONS:
+        tab = values.get("tab")
+        if tab is None and (action.id == "close-tab" or "tab" in values):
+            return "Choose a tab to continue."
+        if action.id == "close-tab" or (tab is not None and tab != DEFAULT_TAB):
+            return "TUI only. This action verifies the selected browser tab."
+    if any(
+        spec.required and spec.kind is not FieldKind.TAB and not values.get(spec.name)
+        for spec in action.fields
+    ):
         return "Fill in the required fields to preview the command."
 
     if action.id == "launch":

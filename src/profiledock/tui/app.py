@@ -161,6 +161,7 @@ class ProfileDockApp(App[None]):
         self._profiles_generation = 0
         self._profiles_read_lock = Lock()
         self._cards_generation = 0
+        self._tabs_generation = 0
 
     def compose(self) -> ComposeResult:
         yield HeaderBar(id="app-header")
@@ -407,6 +408,37 @@ class ProfileDockApp(App[None]):
             data_root=self._paths.root if self._paths is not None else None,
         )
         self._set_mode(Mode.FORM)
+        self._request_tab_choices(form)
+
+    def _request_tab_choices(self, form: FormPanel, *, stale: bool = False) -> None:
+        picker = form.tab_picker
+        if picker is None or self._mode != Mode.FORM or self._pending is not None:
+            return
+        profile_id = form.tab_profile_id
+        self._tabs_generation += 1
+        generation = self._tabs_generation
+        picker.begin_refresh(profile_id, stale=stale)
+        paths = self._paths
+        if not profile_id or paths is None:
+            if paths is None:
+                picker.show_listing(backend.TabListing(message="Data root unavailable."))
+            return
+
+        def deliver(listing: backend.TabListing) -> None:
+            if (
+                generation == self._tabs_generation
+                and self._mode == Mode.FORM
+                and form.tab_picker is picker
+                and form.tab_profile_id == profile_id
+                and self._pending is None
+            ):
+                picker.show_listing(listing)
+
+        self._launch_worker(
+            lambda: backend.list_tab_choices(paths, profile_id),
+            deliver,
+            group="tabs",
+        )
 
     def _execute(self, spec: ActionSpec, values: dict[str, object]) -> None:
         self._last_spec = spec
@@ -431,6 +463,13 @@ class ProfileDockApp(App[None]):
 
     def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
         self._busy = False
+        if result.category == "stale_tab" and self._mode == Mode.OUTPUT:
+            form = self.query_one("#form-pane", FormPanel)
+            if form.tab_picker is not None:
+                self._set_mode(Mode.FORM)
+                self._request_tab_choices(form, stale=True)
+                self.refresh_profiles()
+                return
         output = self.query_one("#output-pane", OutputPane)
         output.set_result(preview, result.exit_code, result.body, result.category, result.hint)
         self.refresh_profiles(with_sizes=result.ok)
@@ -539,11 +578,16 @@ class ProfileDockApp(App[None]):
         spec = event.form.spec
         if spec is None or self._mode != Mode.FORM or self._pending is not None:
             return
+        if event.form.tab_picker is not None and event.form.values() != event.values:
+            return
         if event.preview:
             if spec.id in OPERATION_PREVIEW_ACTIONS:
                 self._preview_operation(spec, event.values)
             return
         self._confirm_action(spec, event.values)
+
+    def on_form_panel_tabs_requested(self, event: FormPanel.TabsRequested) -> None:
+        self._request_tab_choices(event.form)
 
     def _confirm_action(
         self, spec: ActionSpec, values: dict[str, object], approved: backend.ActionPreview | None = None
@@ -555,6 +599,12 @@ class ProfileDockApp(App[None]):
             target = next((row.name for row in self._rows if row.profile_id == raw_target), raw_target)
             if approved is not None and spec.id == "delete":
                 target = str(approved.plan.actions[0]["name"])
+            if spec.id == "close-tab":
+                choice = values.get("tab")
+                if not isinstance(choice, backend.TabChoice):
+                    return
+                title = choice.title or "(untitled)"
+                target = f"Profile: {target}\nTab {choice.index}: {title}\n{choice.url}"
             modal = ConfirmModal(spec, target or "all profiles", typed=spec.id == "delete")
             self._pending = (spec, values, approved)
             self.push_screen(modal, self._on_confirmed)
@@ -568,6 +618,13 @@ class ProfileDockApp(App[None]):
         self._pending = None
         if not confirmed:
             return
+        if spec.id == "close-tab":
+            form = self.query_one("#form-pane", FormPanel)
+            if self._mode != Mode.FORM or form.spec is not spec:
+                return
+            if form.values() != values:
+                self._request_tab_choices(form, stale=True)
+                return
         self._run_confirmed_action(spec, values, approved)
 
     def _run_confirmed_action(

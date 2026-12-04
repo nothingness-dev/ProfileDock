@@ -17,30 +17,48 @@ from .state import (
     _valid_state,
     state_path,
 )
+from .tabs import (
+    SELECTABLE_TABS,
+    SELECTED_TAB_COMMANDS,
+    TAB_ACTION_FAILED,
+    TAB_COMMANDS,
+    TAB_LIST_FAILED,
+    TAB_RELAUNCH,
+    TAB_SESSION_UNVERIFIED,
+    StaleTabError,
+    TabCommandError,
+    playwright_tab_scope,
+    selection_args,
+    tab_scope,
+)
 
 _MAX_COMMAND_BYTES = MAX_REQUEST_BYTES
 _MAX_RESPONSE_BYTES = MAX_RESPONSE_BYTES
-_IPC_COMMANDS = FRAME_COMMANDS | frozenset(
-    {
-        "probe",
-        "close",
-        "tabs",
-        "open_tab",
-        "close_tab",
-        "read_page",
-        "read_page_wait",
-        "navigate",
-        "eval",
-        "cookies",
-        "set_cookies",
-        "delete_cookies",
-        "snapshot",
-        "interact",
-        "interact_wait",
-        "interact_dialog",
-        "screenshot",
-        "pdf",
-    }
+_IPC_COMMANDS = (
+    FRAME_COMMANDS
+    | TAB_COMMANDS
+    | frozenset(
+        {
+            "probe",
+            "close",
+            "tabs",
+            "open_tab",
+            "close_tab",
+            "read_page",
+            "read_page_wait",
+            "navigate",
+            "eval",
+            "cookies",
+            "set_cookies",
+            "delete_cookies",
+            "snapshot",
+            "interact",
+            "interact_wait",
+            "interact_dialog",
+            "screenshot",
+            "pdf",
+        }
+    )
 )
 
 
@@ -50,6 +68,8 @@ def _encode_controller_command(cmd: str, args: dict[str, Any] | None, token: str
     if args is not None and not isinstance(args, dict):
         raise ValueError("controller command arguments must be an object")
     validate_dialog_command(cmd, args or {})
+    if cmd in SELECTED_TAB_COMMANDS:
+        selection_args(args or {})
     return (
         encode_request({"cmd": cmd, "token": token, "args": args or {}}, max_bytes=_MAX_COMMAND_BYTES) + b"\n"
     )
@@ -69,6 +89,22 @@ def _controller_available(state: StateDict) -> bool:
             return connection.recv(16) == b"ok\n"
     except (OSError, TypeError, ValueError):
         return False
+
+
+def _checked_tab_reply(cmd: str, result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("status") == "ok":
+        return result
+    category, message = result.get("category"), result.get("message")
+    unverified = category == "tab_session_unverified"
+    if cmd in SELECTED_TAB_COMMANDS and (
+        unverified or category == "stale_tab" or message == "unauthorized command token"
+    ):
+        raise StaleTabError
+    if unverified:
+        raise TabCommandError(TAB_SESSION_UNVERIFIED)
+    if category == "tab_unsupported" or message == f"unknown command '{cmd}'":
+        raise TabCommandError(TAB_RELAUNCH)
+    raise TabCommandError(TAB_LIST_FAILED if cmd == SELECTABLE_TABS else TAB_ACTION_FAILED)
 
 
 def send_controller_command(
@@ -96,7 +132,8 @@ def send_controller_command(
     from profiledock.process_manager import _is_matching_process as _is_matching_process_impl
 
     _encode_controller_command(cmd, args)
-    if cmd in FRAME_COMMANDS or cmd == "interact_dialog":
+    guarded = cmd in TAB_COMMANDS
+    if guarded or cmd in FRAME_COMMANDS or cmd == "interact_dialog":
         auto_start_headless = False
     path = state_path(data_dir, runtime_dir)
     state = _read_state(path)
@@ -104,6 +141,8 @@ def send_controller_command(
 
     if state and state.get("engine") == "direct":
         if not _valid_direct_state(state, profile_id):
+            if cmd in SELECTED_TAB_COMMANDS:
+                raise StaleTabError
             raise ProfileRunningError(f"invalid direct runtime state for '{profile_id}'")
         if cmd == "probe":
             if _is_matching_process_impl(
@@ -118,11 +157,16 @@ def send_controller_command(
             return {"status": "ok"}
         cdp_port = state.get("cdp_port")
         if type(cdp_port) is not int or not 1 <= cdp_port <= 65535:
+            if cmd in SELECTED_TAB_COMMANDS:
+                raise StaleTabError
+            if guarded:
+                raise TabCommandError(TAB_RELAUNCH)
             raise ProfileRunningError(
                 f"profile '{profile_id}' runs on the direct engine without a DevTools endpoint; "
                 "relaunch it to enable automation"
             )
         from ..storage import MetadataLockedError, metadata_lock
+        from .direct import _cdp_port_from_active_port_file
         from .direct_bridge import run_direct_cdp_command
 
         try:
@@ -135,27 +179,72 @@ def send_controller_command(
                         int(state["pid"]), state.get("process_create_time"), require_verification=True
                     )
                 ):
+                    if cmd in SELECTED_TAB_COMMANDS:
+                        raise StaleTabError
+                    if cmd == SELECTABLE_TABS:
+                        raise ProfileRunningError("Browser session is stopped or closing.", stopped=True)
                     raise ProfileRunningError(f"profile '{profile_id}' is not running in the same session")
-                result = run_direct_cdp_command(data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port)
+                options: dict[str, Any] = {}
+                if guarded:
+                    if _cdp_port_from_active_port_file(data_dir) != cdp_port:
+                        if cmd in SELECTED_TAB_COMMANDS:
+                            raise StaleTabError
+                        raise TabCommandError(TAB_SESSION_UNVERIFIED)
+                    options["session_scope"] = tab_scope(
+                        "direct",
+                        str(Path(data_dir).resolve()),
+                        str(path.resolve()),
+                        state["pid"],
+                        state["process_create_time"],
+                        state["started_at"],
+                        cdp_port,
+                    )
+                result = run_direct_cdp_command(
+                    data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port, **options
+                )
         except MetadataLockedError:
             message = "Could not acquire the Direct browser command lock."
             if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
                 raise InteractionError(message + " No action was dispatched.", "pre_action", False) from None
+            if guarded:
+                raise TabCommandError(message + " Wait for the browser to finish and try again.") from None
             raise BrowserLaunchError(message) from None
+        except TabCommandError:
+            raise
+        except ImportError:
+            if guarded:
+                message = "Install the Playwright extra to control Direct browser tabs."
+                raise TabCommandError(message) from None
+            raise
+        except (OSError, ValueError, BrowserLaunchError):
+            if guarded:
+                message = TAB_LIST_FAILED if cmd == SELECTABLE_TABS else TAB_ACTION_FAILED
+                raise TabCommandError(message) from None
+            raise
+        if guarded:
+            return _checked_tab_reply(cmd, result)
         if result.get("status") == "error":
             raise BrowserLaunchError(str(result.get("message", "unknown direct browser error")))
         return result
 
     if state:
-        state = _upgrade_legacy_state(path, state, profile_id)
+        if guarded:
+            state = _upgrade_legacy_state(path, state, profile_id, persist=False)
+        else:
+            state = _upgrade_legacy_state(path, state, profile_id)
 
     if (
         not state
         or not _valid_state(state, profile_id)
+        or (guarded and (state.get("closing") or state.get("status") == "closing"))
         or not state.get("port")
         or not _controller_available_impl(state)
     ):
         if not auto_start_headless:
+            if cmd in SELECTED_TAB_COMMANDS:
+                raise StaleTabError
+            if cmd == SELECTABLE_TABS:
+                raise ProfileRunningError("Browser session is stopped or unavailable.", stopped=True)
             raise ProfileRunningError(f"profile '{profile_id}' is not running with Playwright controller")
         state = start_controller(
             data_dir,
@@ -170,6 +259,8 @@ def send_controller_command(
 
     port = int(state.get("port", 0))
     token = str(state.get("token", ""))
+    if guarded:
+        args = {**(args or {}), "session_scope": playwright_tab_scope(data_dir, token)}
     encoded_payload = _encode_controller_command(cmd, args, token)
 
     sent = False
@@ -192,6 +283,8 @@ def send_controller_command(
                 raise BrowserLaunchError("empty response from profile controller")
             response_line = response_raw.split(b"\n", 1)[0]
             if response_line == b"error":
+                if guarded:
+                    raise TabCommandError(TAB_RELAUNCH)
                 raise BrowserLaunchError(
                     "controller rejected the request; close and relaunch the profile "
                     "to refresh controller limits"
@@ -200,6 +293,8 @@ def send_controller_command(
             if not isinstance(decoded, dict):
                 raise BrowserLaunchError("invalid response from profile controller")
             res_obj: dict[str, Any] = decoded
+            if guarded:
+                return _checked_tab_reply(cmd, res_obj)
             if cmd in {"interact_wait", "interact_dialog", "frame_interact"} and res_obj.get(
                 "status"
             ) not in ("ok", "error"):
@@ -246,9 +341,13 @@ def send_controller_command(
             if cmd == "interact_dialog" or (cmd == "frame_interact" and "dialog_action" in (args or {})):
                 validate_dialog_report(res_obj.get("dialog_report"))
             return res_obj
-    except InteractionError:
+    except (InteractionError, TabCommandError):
         raise
     except (OSError, ValueError, BrowserLaunchError) as exc:
+        if guarded:
+            if cmd in SELECTED_TAB_COMMANDS and not sent:
+                raise StaleTabError from None
+            raise TabCommandError(TAB_LIST_FAILED if cmd == SELECTABLE_TABS else TAB_ACTION_FAILED) from None
         if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
             raise InteractionError(
                 "Interaction communication failed; whether the action took effect is unknown. "

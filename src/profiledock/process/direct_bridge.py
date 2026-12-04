@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
 
@@ -10,18 +11,36 @@ from ..frames import FRAME_COMMANDS, run_frame_command
 from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
 from ..navigation import navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
+from ..request_limits import MAX_RESPONSE_BYTES
 from ..validation import validate_cookie_url_filter, validate_url
 from .errors import BrowserLaunchError
+from .tabs import (
+    SELECTABLE_TABS,
+    SELECTED_TAB_COMMANDS,
+    TAB_COMMANDS,
+    TAB_LIST_FAILED,
+    TAB_RELAUNCH,
+    StaleTabError,
+    TabCommandError,
+    cdp_target_info,
+    selection_args,
+    tab_ref,
+)
 
 
 def _connect(
-    cdp_port: int, *, existing_tab: bool = False, create_page: bool = True
+    cdp_port: int, *, existing_tab: bool = False, create_page: bool = True, guarded: bool = False
 ) -> tuple[Any, Any, Any, Any]:
     from playwright.sync_api import sync_playwright
 
     playwright = sync_playwright().start()
     try:
-        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        endpoint = f"http://127.0.0.1:{cdp_port}"
+        browser = (
+            playwright.chromium.connect_over_cdp(endpoint, no_defaults=True)
+            if guarded
+            else playwright.chromium.connect_over_cdp(endpoint)
+        )
         if existing_tab and not browser.contexts:
             raise BrowserLaunchError("profile has no open tabs; open one with 'profiledock open-tab'")
         context = browser.contexts[0] if browser.contexts else browser.new_context()
@@ -31,6 +50,8 @@ def _connect(
         return playwright, browser, context, page
     except Exception as exc:
         playwright.stop()
+        if guarded:
+            raise StaleTabError from None
         raise BrowserLaunchError(f"failed to connect to the direct browser: {exc}") from exc
 
 
@@ -40,8 +61,11 @@ def _with_connection(
     *,
     existing_tab: bool = False,
     create_page: bool = True,
+    guarded: bool = False,
 ) -> dict[str, Any]:
-    if not create_page:
+    if guarded:
+        connection = _connect(cdp_port, existing_tab=True, guarded=True)
+    elif not create_page:
         connection = _connect(cdp_port, existing_tab=existing_tab, create_page=False)
     else:
         connection = _connect(cdp_port, existing_tab=True) if existing_tab else _connect(cdp_port)
@@ -100,6 +124,49 @@ def _navigate(page: Any, url: Any, timeout: int) -> None:
     page.goto(url, wait_until="domcontentloaded", timeout=timeout)
 
 
+def _direct_targets(port: int, timeout: float) -> list[dict[str, Any]]:
+    # Attaching Playwright can dismiss browser dialogs. Discovery only reads the target list.
+    connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", "/json/list")
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("Browser target list unavailable.")
+            payload = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(payload) > MAX_RESPONSE_BYTES:
+            raise ValueError("Browser target list too large.")
+        targets = json.loads(payload)
+        if not isinstance(targets, list) or not all(isinstance(item, dict) for item in targets):
+            raise ValueError("Invalid browser target list.")
+        return [item for item in targets if item.get("type") == "page"]
+    except Exception:
+        raise TabCommandError(TAB_LIST_FAILED) from None
+    finally:
+        connection.close()
+
+
+def _direct_selection(port: int, timeout: float, scope: str, index: int, ref: str) -> str:
+    try:
+        targets = _direct_targets(port, timeout)
+        if index < len(targets):
+            target_id = targets[index].get("id")
+            if isinstance(target_id, str) and tab_ref(scope, target_id) == ref:
+                return target_id
+    except (TabCommandError, ValueError):
+        pass
+    raise StaleTabError
+
+
+def _direct_page(context: Any, target_id: str) -> Any:
+    for page in context.pages:
+        try:
+            if (cdp_target_info(context, page) or {}).get("targetId") == target_id and not page.is_closed():
+                return page
+        except Exception:
+            continue
+    raise StaleTabError
+
+
 def run_direct_cdp_command(
     data_dir: str,
     cmd: str,
@@ -107,14 +174,47 @@ def run_direct_cdp_command(
     timeout: float = 30.0,
     cdp_port: int | None = None,
     runtime_dir: Path | None = None,
+    *,
+    session_scope: str | None = None,
 ) -> dict[str, Any]:
     del runtime_dir
     if type(cdp_port) is not int or not 1 <= cdp_port <= 65535:
         raise BrowserLaunchError("direct engine session has no valid DevTools endpoint; relaunch the profile")
     command_args = args or {}
     validate_dialog_command(cmd, command_args)
+    target_id = None
+    index = 0
+    ref = ""
+    guarded = cmd in TAB_COMMANDS
+    if guarded:
+        if session_scope is None:
+            raise TabCommandError(TAB_RELAUNCH)
+        if cmd == SELECTABLE_TABS:
+            return {
+                "status": "ok",
+                "tabs": [
+                    {
+                        "index": idx,
+                        "url": str(target.get("url") or ""),
+                        "title": str(target.get("title") or ""),
+                        "tab_ref": tab_ref(session_scope, target.get("id")),
+                    }
+                    for idx, target in enumerate(_direct_targets(cdp_port, timeout))
+                ],
+            }
+        index, ref = selection_args(command_args)
+        target_id = _direct_selection(cdp_port, timeout, session_scope, index, ref)
+        cmd = SELECTED_TAB_COMMANDS[cmd]
 
     def handler(context: Any, _: Any) -> dict[str, Any]:
+        selected_page = None
+        if target_id is not None:
+            assert cdp_port is not None and session_scope is not None
+            selected_page = _direct_page(context, target_id)
+            _direct_selection(cdp_port, timeout, session_scope, index, ref)
+            if selected_page.is_closed():
+                raise StaleTabError
+
         if cmd in FRAME_COMMANDS:
             page = _page_for_index(context, command_args.get("tab", 0))
             return run_frame_command(page, cmd, command_args)
@@ -146,13 +246,21 @@ def run_direct_cdp_command(
                 raise
 
         if cmd == "close_tab":
-            page = _page_for_index(context, command_args.get("index"))
+            page = (
+                selected_page
+                if selected_page is not None
+                else _page_for_index(context, command_args.get("index"))
+            )
             page.close()
             return {"status": "ok", "remaining_tabs": len(context.pages)}
 
         if cmd in {"read_page", "read_page_wait", "navigate"}:
             validate_navigation_options(command_args, require_url=cmd == "navigate")
-            page = _page_for_index(context, command_args.get("tab", 0))
+            page = (
+                selected_page
+                if selected_page is not None
+                else _page_for_index(context, command_args.get("tab", 0))
+            )
             navigate_and_wait(page, command_args, require_url=cmd == "navigate")
             if cmd == "navigate":
                 return {"status": "ok", "url": page.url, "title": _page_title(page)}
@@ -269,7 +377,11 @@ def run_direct_cdp_command(
             return execute_snapshot_command(page, cmd, command_args)
 
         if cmd in {"screenshot", "pdf"}:
-            page = _page_for_index(context, command_args.get("tab", 0))
+            page = (
+                selected_page
+                if selected_page is not None
+                else _page_for_index(context, command_args.get("tab", 0))
+            )
             output = command_args.get("output", "")
             if not isinstance(output, str) or not output.strip():
                 raise BrowserLaunchError("output path must be a non-empty string")
@@ -290,6 +402,8 @@ def run_direct_cdp_command(
 
         raise BrowserLaunchError(f"unsupported direct-bridge command: {cmd}")
 
+    if guarded:
+        return _with_connection(cdp_port, handler, guarded=True)
     if cmd == "open_tab":
         return _with_connection(cdp_port, handler, create_page=False)
     if cmd in FRAME_COMMANDS | {"tabs", "navigate", "read_page_wait", "interact_wait", "interact_dialog"}:

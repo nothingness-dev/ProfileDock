@@ -26,6 +26,9 @@ class ConfirmModal(ModalScreen[bool]):
         background: $surface;
         padding: 1 2;
     }
+    #confirm-box.tab-confirm {
+        padding: 0 1;
+    }
     #confirm-title {
         color: $error;
         text-style: bold;
@@ -86,16 +89,27 @@ class ConfirmModal(ModalScreen[bool]):
         self._remaining = countdown
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="confirm-box"):
-            yield Label(f"Warning: profiledock {self._spec.label}", id="confirm-title")
-            if self._typed:
+        is_tab = self._spec.id == "close-tab"
+        with Vertical(id="confirm-box", classes="tab-confirm" if is_tab else None):
+            title = "Close Tab?" if is_tab else f"Warning: profiledock {self._spec.label}"
+            yield Label(title, id="confirm-title")
+            message: str | Text
+            if is_tab:
+                message = Text()
+                for index, line in enumerate(self._target.splitlines()):
+                    if index:
+                        message.append("\n")
+                    limited = Text(line)
+                    limited.truncate(55, overflow="ellipsis")
+                    message.append(limited)
+            elif self._typed:
                 message = (
                     f"Delete profile '{self._target}' and all of its browser data permanently?\n"
                     f"This cannot be undone. Type the profile name to confirm:"
                 )
             else:
                 message = f"Run 'profiledock {self._spec.label}' on '{self._target}'?"
-            yield Static(Text(message), id="confirm-message")
+            yield Static(Text(message) if isinstance(message, str) else message, id="confirm-message")
             if self._typed:
                 yield Input(placeholder=self._target, id="confirm-input")
                 yield Label("[Enter] confirm  ·  [Esc] cancel", id="confirm-hint")

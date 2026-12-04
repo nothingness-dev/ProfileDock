@@ -149,8 +149,22 @@ operation after any required confirmation. If the plan changes, review the
 new result before continuing. The TUI writes unencrypted backups. Use the CLI
 to create or restore passphrase-protected archives.
 
-Keys: `j`/`k` or `↑`/`↓` navigate, `Enter` runs, `Tab`/`Shift+Tab` switch panes and form fields, `Esc` steps back, `/` filters commands, `t` toggles the dark and light themes, and single letters run commands instantly (`l` list, `s` status, `i` show, `d` doctor, `g` logs, `c` create, `o` launch, `w` close, `r` rename, `e` set-engine, `a` tabs, `p` open-tab, `m` read, `K` shot, `f` cookies, `b` backup, `u` restore, `x` delete, `q` quit). `Enter` runs the highlighted command or submits the focused form.
+In Read (`m`), Screenshot (`K`), or Close Tab (`z`), select a profile and use
+`Tab` to reach its browser tabs. The picker shows each tab's index, title, and
+URL. Use `↑`/`↓` and `Enter` to select a tab. **Refresh Tabs** reads the running
+session and clears the previous selection. Launch a stopped profile to list its
+tabs. If a tab moves, closes, or belongs
+to an earlier session, the form refreshes the list and asks you to choose
+again. Close Tab shows the profile and tab in the confirmation.
 
-In the command deck and profile rail, a single click highlights an item and a double click activates it once. Enter activates the highlighted item, including immediately after a single click. Profile pickers and radio lists select with one click. Form fields scroll within the pane, while Submit and Cancel stay docked at the bottom.
+Read and Screenshot offer **Default tab (0)** for the CLI's first-tab
+behavior, including headless startup when needed. Selecting a specific tab
+uses the TUI's session and target checks, so the command preview shows a
+TUI-only notice. If a running controller predates tab selection support,
+close and relaunch the profile. Direct tab actions use the Playwright extra.
+
+Keys: `j`/`k` or `↑`/`↓` navigate, `Enter` runs, `Tab`/`Shift+Tab` switch panes and form fields, `Esc` steps back, `/` filters commands, `t` toggles the dark and light themes, and single letters run commands instantly (`l` list, `s` status, `i` show, `d` doctor, `g` logs, `c` create, `o` launch, `w` close, `r` rename, `e` set-engine, `a` tabs, `p` open-tab, `z` close-tab, `m` read, `K` shot, `f` cookies, `b` backup, `u` restore, `x` delete, `q` quit). `Enter` runs the highlighted command or submits the focused form.
+
+In the command deck and profile rail, a single click highlights an item and a double click activates it once. Enter activates the highlighted item, including immediately after a single click. Profile pickers and radio lists select with one click. Use `Tab` to move through fields and buttons in the scrollable form.
 
 Without the extra (or in scripts/pipes), bare `profiledock` prints the usage summary as before. `--non-interactive` disables the shell entirely.

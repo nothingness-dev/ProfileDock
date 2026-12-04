@@ -7,11 +7,21 @@ import pytest
 
 from profiledock.commands.mcp import MCPToolDispatcher
 from profiledock.data_root import resolve_data_root
+from profiledock.process.tabs import (
+    CLOSE_SELECTED_TAB,
+    READ_SELECTED_TAB,
+    SCREENSHOT_SELECTED_TAB,
+    SELECTABLE_TABS,
+    StaleTabError,
+    TabCommandError,
+)
 from profiledock.process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
     close_controller,
     get_status,
+    send_controller_command,
+    start_controller,
     state_path,
 )
 from profiledock.profile_manager import ProfileManager
@@ -168,3 +178,62 @@ def test_navigation_timeout_and_errors_leave_session_usable(navigation_env):
     assert "Local navigation" in env.dispatcher.call_tool("profile_read_state", args)["content"]
     assert len(env.dispatcher.call_tool("profile_tabs", args)["tabs"]) == 2
     assert path.read_bytes() == original
+
+
+@pytest.mark.browser
+def test_guarded_tab_actions_keep_the_same_target_across_requests(navigation_env, tmp_path):
+    env = navigation_env
+    if env.engine == "playwright":
+        start_controller(env.profile.data_dir, 2, headless=True, runtime_dir=env.runtime)
+
+    def send(command, **args):
+        return send_controller_command(env.profile.data_dir, command, args, runtime_dir=env.runtime)
+
+    def select(tab):
+        return {"tab": tab["index"], "tab_ref": tab["tab_ref"]}
+
+    for index, marker in enumerate(("First unique content", "Second unique content")):
+        send("navigate", tab=index, url=f"{env.url}/ready")
+        send("eval", tab=index, script=f"document.body.innerText = {marker!r}")
+
+    state = state_path(env.profile.data_dir, env.runtime)
+    original = state.read_bytes()
+    first, second = send(SELECTABLE_TABS)["tabs"]
+    foreign_dir = tmp_path / "other-root" / "profiles" / env.profile.id / "browser-data"
+    with pytest.raises(TabCommandError, match="Could not verify this profile's browser session"):
+        send_controller_command(str(foreign_dir), SELECTABLE_TABS, runtime_dir=env.runtime)
+    with pytest.raises(StaleTabError):
+        send_controller_command(str(foreign_dir), CLOSE_SELECTED_TAB, select(second), runtime_dir=env.runtime)
+    assert first["url"] == second["url"] == f"{env.url}/ready"
+    assert first["title"] == second["title"] == "Navigation test"
+    assert first["tab_ref"] != second["tab_ref"]
+    contents = [send(READ_SELECTED_TAB, **select(tab))["content"].strip() for tab in (first, second)]
+    assert set(contents) == {"First unique content", "Second unique content"}
+    assert send(READ_SELECTED_TAB, **select(second))["content"].strip() == contents[1]
+    assert state.read_bytes() == original
+
+    output = tmp_path / "selected tab.png"
+    send(
+        SCREENSHOT_SELECTED_TAB,
+        **select(second),
+        output=str(output),
+        url=f"{env.url}/loaded",
+        full_page=True,
+    )
+    assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    current = send(SELECTABLE_TABS)["tabs"]
+    assert {tab["tab_ref"]: tab["url"] for tab in current} == {
+        first["tab_ref"]: f"{env.url}/ready",
+        second["tab_ref"]: f"{env.url}/loaded",
+    }
+
+    before, picked = current
+    assert send(CLOSE_SELECTED_TAB, **select(before))["remaining_tabs"] == 1
+    (only_tab,) = send(SELECTABLE_TABS)["tabs"]
+    assert only_tab["tab_ref"] == picked["tab_ref"]
+    previous_capture = output.read_bytes()
+    with pytest.raises(StaleTabError):
+        send(SCREENSHOT_SELECTED_TAB, **select(picked), output=str(output), url=f"{env.url}/redirect")
+    assert output.read_bytes() == previous_capture
+    assert send(SELECTABLE_TABS)["tabs"] == [only_tab]
+    assert send(CLOSE_SELECTED_TAB, **select(only_tab))["remaining_tabs"] == 0

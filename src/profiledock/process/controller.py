@@ -22,6 +22,19 @@ from .state import (
     _utc_now,
     _write_error,
 )
+from .tabs import (
+    SELECTABLE_TABS,
+    SELECTED_TAB_COMMANDS,
+    TAB_ACTION_FAILED,
+    TAB_COMMANDS,
+    TAB_RELAUNCH,
+    TAB_SESSION_UNVERIFIED,
+    TabCommandError,
+    cdp_target_info,
+    playwright_tab_scope,
+    selectable_tabs,
+    verify_selected_tab,
+)
 
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Page, Playwright
@@ -60,16 +73,9 @@ def _context_alive(context: "BrowserContext") -> bool:
 
 def _page_title(context: "BrowserContext", page: "Page") -> str:
     try:
-        session = context.new_cdp_session(page)
-        try:
-            info = session.send("Target.getTargetInfo").get("targetInfo")
-            if isinstance(info, dict):
-                return str(info.get("title", "") or "")
-        finally:
-            try:
-                session.detach()
-            except Exception:
-                pass
+        info = cdp_target_info(context, page)
+        if info is not None:
+            return str(info.get("title", "") or "")
     except Exception:
         pass
     try:
@@ -165,6 +171,31 @@ def _execute_ipc_command(
     if not isinstance(args, dict):
         return ({"status": "error", "message": "command arguments must be an object"}, False)
 
+    selected_page = None
+    guarded = cmd in TAB_COMMANDS
+    if guarded:
+        if data_dir is None:
+            return ({"status": "error", "message": TAB_RELAUNCH, "category": "tab_unsupported"}, False)
+        try:
+            scope = playwright_tab_scope(data_dir, token)
+            if args.get("session_scope") != scope:
+                return (
+                    {
+                        "status": "error",
+                        "message": TAB_SESSION_UNVERIFIED,
+                        "category": "tab_session_unverified",
+                    },
+                    False,
+                )
+            if cmd == SELECTABLE_TABS:
+                return ({"status": "ok", "tabs": selectable_tabs(context, scope)}, False)
+            selected_page = verify_selected_tab(context, scope, args)
+        except TabCommandError as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
+        except ValueError:
+            return ({"status": "error", "message": "A valid tab selection is required."}, False)
+        cmd = SELECTED_TAB_COMMANDS[cmd]
+
     if cmd == "probe":
         return ({"status": "ok"}, False)
 
@@ -218,14 +249,17 @@ def _execute_ipc_command(
         if stale:
             return ({"status": "error", "message": stale}, False)
         index = args.get("index")
-        if type(index) is not int or not (0 <= index < len(context.pages)):
-            return ({"status": "error", "message": f"tab index out of range: {index}"}, False)
+        if selected_page is None:
+            if type(index) is not int or not (0 <= index < len(context.pages)):
+                return ({"status": "error", "message": f"tab index out of range: {index}"}, False)
+            selected_page = context.pages[index]
         try:
-            context.pages[index].close()
+            selected_page.close()
             _bump_tabs_generation()
             return ({"status": "ok", "remaining_tabs": len(context.pages)}, False)
         except Exception as exc:
-            return ({"status": "error", "message": str(exc)}, False)
+            message = TAB_ACTION_FAILED if guarded else str(exc)
+            return ({"status": "error", "message": message}, False)
 
     if cmd in {"read_page", "read_page_wait", "navigate"}:
         stale = _generation_stale(args)
@@ -236,14 +270,12 @@ def _execute_ipc_command(
             validate_navigation_options(args, require_url=cmd == "navigate")
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
-        if not context.pages:
-            return (
-                {"status": "error", "message": _NO_OPEN_TABS_MESSAGE},
-                False,
-            )
-        if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
-            return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
-        page = context.pages[tab_index]
+        if selected_page is None:
+            if not context.pages:
+                return ({"status": "error", "message": _NO_OPEN_TABS_MESSAGE}, False)
+            if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
+                return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
+        page = selected_page if selected_page is not None else context.pages[tab_index]
         try:
             navigate_and_wait(page, args, require_url=cmd == "navigate")
             if cmd == "navigate":
@@ -263,7 +295,8 @@ def _execute_ipc_command(
                 False,
             )
         except Exception as exc:
-            return ({"status": "error", "message": str(exc)}, False)
+            message = TAB_ACTION_FAILED if selected_page is not None else str(exc)
+            return ({"status": "error", "message": message}, False)
 
     if cmd == "eval":
         stale = _generation_stale(args)
@@ -490,14 +523,12 @@ def _execute_ipc_command(
                 validate_url(url)
             except Exception as exc:
                 return ({"status": "error", "message": str(exc)}, False)
-        if not context.pages:
-            return (
-                {"status": "error", "message": _NO_OPEN_TABS_MESSAGE},
-                False,
-            )
-        if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
-            return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
-        page = context.pages[tab_index]
+        if selected_page is None:
+            if not context.pages:
+                return ({"status": "error", "message": _NO_OPEN_TABS_MESSAGE}, False)
+            if type(tab_index) is not int or not (0 <= tab_index < len(context.pages)):
+                return ({"status": "error", "message": f"tab index out of range: {tab_index}"}, False)
+        page = selected_page if selected_page is not None else context.pages[tab_index]
         try:
             if url:
                 page.goto(url, wait_until="domcontentloaded", timeout=20000)
@@ -521,7 +552,8 @@ def _execute_ipc_command(
                 False,
             )
         except Exception as exc:
-            return ({"status": "error", "message": str(exc)}, False)
+            message = TAB_ACTION_FAILED if selected_page is not None else str(exc)
+            return ({"status": "error", "message": message}, False)
 
     if cmd == "pdf":
         stale = _generation_stale(args)
