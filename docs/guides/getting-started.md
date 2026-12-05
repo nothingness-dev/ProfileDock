@@ -123,7 +123,7 @@ Profiles must be stopped for a consistent backup. See [Data management](data-man
 
 ## Optional: interactive mode
 
-Running `profiledock` with no command opens a full-screen, keyboard-driven control center instead of a plain menu. Requires the optional Textual extra:
+Running `profiledock` with no command opens the interactive control center. Install the interactive extra for Textual 6.0 or later.
 
 ```bash
 pip install "profiledock[interactive]"
@@ -132,7 +132,7 @@ pip install "profiledock[interactive]"
 The interface has two panes plus global bars:
 
 - **Command Deck (left)** — every command grouped by section (Profile Lifecycle, Configuration, Backup & Data) with keybind, glyph, and description columns. Press `/` to fuzzy-filter in place.
-- **Inspector (right)** — a live profile rail with running/PID badges, telemetry cards for the highlighted profile (engine, data dir, disk usage, launch preset), and an amber preview of the highlighted command.
+- **Inspector (right)** — a live profile rail with running/PID badges, details for the highlighted profile (tags, engine, data directory, disk usage, launch preset), and a preview of the highlighted command.
 - **Header** — title and live telemetry (running count, storage, engine). **Footer** — breadcrumb plus contextual key chips.
 
 Commands with parameters open interactive forms instead of text prompts: a fuzzy profile picker with status badges (clicking or pressing `Enter` on a row commits the selection), radio pickers for engines and auto-detected browsers (with versions), and a checkbox configurator for Chromium launch flags. The launch form keeps things simple — pick a profile, optionally set a tab count, done. Engine, browser, flags, and start URLs are tucked behind `Ctrl+O` (Advanced). Pressing `Enter` on a profile in the rail launches it. Destructive actions (`delete`, `restore`) require an explicit confirmation modal with Confirm and Cancel buttons; deleting a profile demands re-typing its name. Running commands show elapsed time in the output pane.
@@ -144,6 +144,20 @@ Entering proxy credentials in the launch form hides the command preview.
 
 Open **Presets** with `v` to edit the tab count, browser, window size, and
 startup URLs for future launches. [Edit launch presets](configuration.md#edit-presets-in-the-tui).
+
+Press `F3` to filter the profile rail by name, ID, or tag. Press `Enter` in
+the filter to focus the matching profiles and `Esc` to clear the filter. Profile
+pickers also search tags. **All profiles** in the Backup form still includes
+every profile in the active data root.
+
+Open **Edit Tags** with `h`. Choose a profile and enter one tag per line. Commas
+and apostrophes are part of the tag. **Save** replaces the tag list. Saving an
+empty list asks you to confirm clearing all tags. **Reload** reads the current
+tags, and **Cancel** or `Esc` discards your draft. If another session changes
+the tags while you edit, your draft stays in the editor. Copy any changes you
+want to keep, then reload before saving again. The TUI shows a notice for this
+guarded save. The CLI uses `profiledock tags PROFILE TAG...` to replace tags and
+`profiledock tags PROFILE --clear` to clear them.
 
 Choose **Preview** in the Delete, Backup, or Restore form to review targets,
 planned changes, and blockers before running the operation. **Back** returns to

@@ -38,6 +38,10 @@ class MetadataLockedError(StorageError):
     pass
 
 
+class ProfileTagsConflictError(StorageError):
+    pass
+
+
 def _metadata_root(path: Path) -> Path:
     absolute = path.expanduser().absolute()
     return absolute.parent.parent if absolute.parent.name == "metadata" else absolute.parent
@@ -434,10 +438,15 @@ def set_tags_atomic(
     path: str | Path = "profiles.json",
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
+    *,
+    expected_tags: tuple[str, ...] | None = None,
 ) -> MetadataDocument:
-    return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, tags=tags), path, profile_root, backup_path
-    )
+    def update(profile: Profile) -> Profile:
+        if expected_tags is not None and tuple(profile.tags) != expected_tags:
+            raise ProfileTagsConflictError("Profile tags changed since they were loaded.")
+        return replace(profile, tags=tags)
+
+    return _mutate_profile_atomic(profile_id, update, path, profile_root, backup_path)
 
 
 def set_launch_config_atomic(

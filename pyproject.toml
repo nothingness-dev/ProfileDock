@@ -19,7 +19,7 @@ version = {attr = "profiledock.version.__version__"}
 
 [project.optional-dependencies]
 playwright = ["playwright>=1.64"]
-interactive = ["textual>=1.0"]
+interactive = ["textual>=6.0"]
 encryption = ["cryptography>=44"]
 # Optional acceleration for resource metrics: the samplers fall back to
 # platform-native /proc, tool-help, and ps queries when psutil is absent.
@@ -29,7 +29,7 @@ test = [
     "pytest-asyncio>=1.0",
     "pytest-timeout>=2.3",
     "playwright>=1.64",
-    "textual>=1.0",
+    "textual>=6.0",
 ]
 dev = [
     "pytest>=8.4",
@@ -37,7 +37,7 @@ dev = [
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
     "playwright>=1.64",
-    "textual>=1.0",
+    "textual>=6.0",
     "ruff>=0.16",
     "mypy>=1.19",
 ]

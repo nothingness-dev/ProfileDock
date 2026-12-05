@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 
+from ..models import Profile
+
 _TRUTHY = {"1", "true", "yes", "on"}
 
 
@@ -273,6 +275,16 @@ ACTIONS: tuple[ActionSpec, ...] = (
         glyph="󰒓",
         glyph_fallback="*",
         hotkey="v",
+        fields=(PROFILE_FIELD,),
+    ),
+    ActionSpec(
+        id="edit-tags",
+        label="Edit Tags",
+        description="Edit tags on the selected profile",
+        group=Group.CONFIG.value,
+        glyph="󰓹",
+        glyph_fallback="#",
+        hotkey="h",
         fields=(PROFILE_FIELD,),
     ),
     ActionSpec(
@@ -548,6 +560,12 @@ def fuzzy_score(query: str, text: str) -> int | None:
             score += 12
         cursor = found + 1
     return score
+
+
+def profile_matches(profile: Profile, query: str) -> bool:
+    return fuzzy_score(query, f"{profile.name} {profile.id}") is not None or any(
+        fuzzy_score(query, tag) is not None for tag in profile.tags
+    )
 
 
 def _argv_mode(spec: FieldSpec) -> str:

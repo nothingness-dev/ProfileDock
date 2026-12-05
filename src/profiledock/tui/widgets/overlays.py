@@ -82,6 +82,8 @@ class ConfirmModal(ModalScreen[bool]):
         countdown: int = 10,
         *,
         prompt: str = "",
+        prompt_title: str = "Discard unsaved changes?",
+        prompt_action: str = "Discard",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -90,12 +92,14 @@ class ConfirmModal(ModalScreen[bool]):
         self._typed = typed
         self._remaining = countdown
         self._prompt = prompt
+        self._prompt_title = prompt_title
+        self._prompt_action = prompt_action
 
     def compose(self) -> ComposeResult:
         is_tab = self._spec.id == "close-tab"
         with Vertical(id="confirm-box", classes="tab-confirm" if is_tab or self._prompt else None):
             title = (
-                "Discard unsaved changes?"
+                self._prompt_title
                 if self._prompt
                 else "Close Tab?"
                 if is_tab
@@ -129,7 +133,9 @@ class ConfirmModal(ModalScreen[bool]):
                 yield Label("[Y] confirm  ·  [N/Esc] cancel", id="confirm-hint")
             with Horizontal(id="confirm-buttons"):
                 yield Button("Cancel", variant="default", id="confirm-cancel")
-                yield Button("Discard" if self._prompt else "Confirm", variant="error", id="confirm-ok")
+                yield Button(
+                    self._prompt_action if self._prompt else "Confirm", variant="error", id="confirm-ok"
+                )
 
     def on_mount(self) -> None:
         if self._typed:

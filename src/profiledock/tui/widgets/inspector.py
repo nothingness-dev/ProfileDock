@@ -3,10 +3,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
+from textual.content import Content
 from textual.message import Message
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option, OptionDoesNotExist
@@ -97,14 +99,17 @@ class ProfileRail(VimOptionList):
         available = (self.size.width or 80) - 2 - 1 - 1 - 1 - 2 - 18
         return max(6, min(longest, available))
 
-    def set_rows(self, rows: list[ProfileRow], keep_id: str | None = None) -> None:
+    def set_rows(
+        self, rows: list[ProfileRow], keep_id: str | None = None, *, filtering: bool = False
+    ) -> None:
         self._rows = {row.profile_id: row for row in rows}
         width = self._name_width(rows)
         options: list[Option] = []
         for row in rows:
             options.append(Option(_row_prompt(row, width, False), id=row.profile_id))
         if not rows:
-            options.append(Option("  [$text-muted]no profiles yet — press C to create[/]", disabled=True))
+            message = "No profiles match." if filtering else "no profiles yet — press C to create"
+            options.append(Option(f"  [$text-muted]{message}[/]", disabled=True))
         self.clear_options()
         self.add_options(options)
         self._highlighted_id = None
@@ -114,7 +119,8 @@ class ProfileRail(VimOptionList):
 
     def on_resize(self) -> None:
         if self._rows:
-            self.set_rows(list(self._rows.values()), keep_id=self._highlighted_id)
+            current = self.current_row
+            self.set_rows(self.rows, keep_id=current.profile_id if current is not None else None)
 
     def _refresh_prompt(self, option_id: str, highlighted: bool) -> None:
         row = self._rows.get(option_id)
@@ -149,31 +155,34 @@ class ProfileRail(VimOptionList):
                 self.post_message(self.Selected(self, row))
 
 
-def _row_prompt(row: ProfileRow, name_width: int, highlighted: bool) -> str:
-    name = row.name
+def _row_prompt(row: ProfileRow, name_width: int, highlighted: bool) -> Content:
+    name = " ".join(row.name.splitlines())
     if len(name) > name_width:
         name = name[: max(1, name_width - 1)] + "…"
-    name = name.ljust(name_width)
-    cursor = f"[$accent]{CURSOR_GLYPH}[/]" if highlighted else " "
-    label = f"[$text]{name}[/]"
-    return f"{cursor} {label}  {_status_badge(row.status, row.pid)}"
+    return Content.assemble(
+        (f"{CURSOR_GLYPH if highlighted else ' '} ", "$accent"),
+        (name.ljust(name_width), "$text"),
+        "  ",
+        Content.from_markup(_status_badge(row.status, row.pid)),
+    )
 
 
 class TelemetryCards(Static):
     DEFAULT_CSS = """
     TelemetryCards {
         background: transparent;
-        padding: 1 2;
+        padding: 0 2;
     }
     """
 
-    def show_entries(self, title: str, entries: list[tuple[str, Text]]) -> None:
-        table = Table(show_header=False, box=None, padding=(0, 3, 0, 0), title=title, title_justify="left")
+    def show_entries(self, title: str, tags: list[str], entries: list[tuple[str, Text]]) -> None:
+        table = Table(show_header=False, box=None, padding=(0, 3, 0, 0))
         table.add_column("key", style="bold dim", no_wrap=True)
         table.add_column("value")
         for label, value in entries:
             table.add_row(f"{label}:", value)
-        self.update(table)
+        tag_line = Text.assemble(("Tags: ", "bold dim"), " ".join(tags) or "none")
+        self.update(Group(Text(title, no_wrap=True, overflow="ellipsis"), tag_line, table))
 
     def show_message(self, message: str) -> None:
         self.update(Text(message, style="italic dim"))

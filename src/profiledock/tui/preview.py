@@ -19,6 +19,7 @@ from .actions import (
     build_argv,
 )
 from .presets import PRESET_SAVE_NOTICE
+from .tags import TAG_SAVE_NOTICE
 
 _POWERSHELL_BARE = re.compile(r"[a-zA-Z0-9_./:\\-]+")
 _POWERSHELL_SINGLE_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
@@ -73,6 +74,8 @@ def command_preview(
         return "Data root unavailable."
     if action.id == "launch-preset":
         return PRESET_SAVE_NOTICE
+    if action.id == "edit-tags":
+        return TAG_SAVE_NOTICE
     if action.id in TAB_PICKER_ACTIONS:
         tab = values.get("tab")
         if tab is None and (action.id == "close-tab" or "tab" in values):

@@ -29,7 +29,7 @@ from .storage import (
     set_tags_atomic,
     update_launch_config_atomic,
 )
-from .validation import validate_browser, validate_engine, validate_launch_config
+from .validation import validate_browser, validate_engine, validate_launch_config, validate_tags
 
 
 class ProfileNotFoundError(Exception):
@@ -187,19 +187,28 @@ class ProfileManager:
         return self._updated_profile(doc, profile.id)
 
     def set_tags(self, identifier: str, tags: list[str]) -> Profile:
-        from .validation import validate_tags
-
         cleaned = validate_tags(tags)
         profile = self.resolve(identifier)
         doc = set_tags_atomic(profile.id, cleaned, self.profiles_file, self.profiles_dir, self.backup_file)
         return self._updated_profile(doc, profile.id)
 
+    def set_tags_if_current(
+        self, profile_id: str, tags: list[str], expected_tags: tuple[str, ...]
+    ) -> Profile:
+        doc = set_tags_atomic(
+            profile_id,
+            validate_tags(tags),
+            self.profiles_file,
+            self.profiles_dir,
+            self.backup_file,
+            expected_tags=expected_tags,
+        )
+        return self._updated_profile(doc, profile_id)
+
     def get_tags(self, identifier: str) -> list[str]:
         return self.resolve(identifier).tags
 
     def list_by_tag(self, tag: str) -> list[Profile]:
-        from .validation import validate_tags
-
         normalized = validate_tags([tag])[0]
         return [p for p in self.list_profiles() if normalized in p.tags]
 

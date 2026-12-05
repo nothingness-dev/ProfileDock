@@ -6,6 +6,7 @@ from typing import Any
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widget import Widget
@@ -20,7 +21,7 @@ from ..actions import (
     ActionSpec,
     FieldKind,
     FieldSpec,
-    fuzzy_score,
+    profile_matches,
 )
 from ..backend import BrowserInfo, ProfileRow
 from ..preview import command_preview
@@ -52,17 +53,18 @@ def _flag_prompt(label: str, checked: bool) -> str:
     return f"{box} {body}"
 
 
-def _profile_prompt(row: ProfileRow, width: int, selected: bool) -> str:
+def _profile_prompt(row: ProfileRow, width: int, selected: bool) -> Content:
     status = row.status.upper()
     if status == "STOPPED":
         status = "IDLE"
     pid = f" PID {row.pid}" if row.status == "running" and row.pid else ""
     color = _STATUS_COLORS.get(row.status, "$text-muted")
-    cursor = "[$accent]>[/]" if selected else " "
-    name = row.name.ljust(width)
-    label = f"[$text]{name}[/]"
-    badge = f"[bold {color}]\\[{status}{pid}][/]"
-    return f"{cursor} {label}  {badge}"
+    name = " ".join(row.name.splitlines()).ljust(width)
+    return Content.assemble(
+        ("> " if selected else "  ", "$accent"),
+        (name, "$text"),
+        (f"  [{status}{pid}]", f"bold {color}"),
+    )
 
 
 class FormInput(Input):
@@ -263,18 +265,14 @@ class ProfilePicker(Vertical):
         self._repaint()
 
     def compose(self) -> ComposeResult:
-        yield Input(placeholder="fuzzy-search profiles…")
+        yield Input(placeholder="Name, ID, or tag")
         yield VimOptionList()
 
     def on_mount(self) -> None:
         self._repaint()
 
     def _visible_rows(self) -> list[ProfileRow]:
-        if not self._query:
-            return self._rows
-        return [
-            row for row in self._rows if fuzzy_score(self._query, f"{row.name} {row.profile_id}") is not None
-        ]
+        return [row for row in self._rows if profile_matches(row.profile, self._query)]
 
     def _repaint(self) -> None:
         listing = self.query_one("ProfilePicker VimOptionList", VimOptionList)
@@ -284,21 +282,26 @@ class ProfilePicker(Vertical):
             options.append(
                 Option(_radio_prompt("All profiles", self._value == ALL_PROFILES), id=ALL_PROFILES)
             )
-        for row in self._visible_rows():
+        visible = self._visible_rows()
+        for row in visible:
             selected = row.profile_id == self._value
             options.append(Option(_profile_prompt(row, width, selected), id=row.profile_id))
+        if not visible and self._query:
+            options.append(Option("[$text-muted]No profiles match.[/]", disabled=True))
         listing.set_options(options)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
-        self._query = event.value.strip()
+        self._query = event.input.value.strip()
         self._repaint()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
 
         event.stop()
         value = str(event.option.id or "")
-        if value:
+        if (self._allow_all and value == ALL_PROFILES) or any(
+            row.profile_id == value for row in self._visible_rows()
+        ):
             self._value = value
             self._query = ""
             self.query_one("ProfilePicker Input", Input).value = ""
@@ -311,7 +314,7 @@ class ProfilePicker(Vertical):
         rows = self._visible_rows()
         if rows:
             target = rows[0].profile_id
-        elif self._allow_all:
+        elif self._allow_all and not self._query:
             target = ALL_PROFILES
         else:
             return
@@ -795,7 +798,7 @@ class FormPanel(VerticalScroll):
             return self._stacked_row(spec, choice, custom, focus_custom_on=True)
         if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
             preselect = preselect_profile if self._rows else ""
-            if spec.kind is FieldKind.PROFILE_OR_ALL and not preselect:
+            if spec.kind is FieldKind.PROFILE_OR_ALL and not self._rows:
                 preselect = ALL_PROFILES
             control = ProfilePicker(
                 self._rows,

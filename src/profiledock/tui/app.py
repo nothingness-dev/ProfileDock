@@ -15,7 +15,14 @@ from textual.widgets import Button, Input, Label
 from ..data_root import DataPaths
 from ..operation_plans import OperationPlan
 from . import backend, theme
-from .actions import ACTIONS, ACTIONS_BY_ID, GROUP_TITLES, OPERATION_PREVIEW_ACTIONS, ActionSpec
+from .actions import (
+    ACTIONS,
+    ACTIONS_BY_ID,
+    GROUP_TITLES,
+    OPERATION_PREVIEW_ACTIONS,
+    ActionSpec,
+    profile_matches,
+)
 from .preview import command_preview
 from .widgets import (
     CommandDeck,
@@ -30,15 +37,17 @@ from .widgets import (
     breadcrumb,
 )
 from .widgets.presets import LaunchPresetEditor
+from .widgets.tags import TagEditor
 
 MIN_WIDTH = 70
 MIN_HEIGHT = 18
 
 BROWSE_CHIPS = [
-    ("↑↓", "Navigate"),
+    ("↑↓", "Move"),
     ("Enter", "Run"),
     ("Tab", "Pane"),
-    ("/", "Filter"),
+    ("F3", "Profiles"),
+    ("/", "Commands"),
     ("T", "Theme"),
     ("Q", "Quit"),
 ]
@@ -51,6 +60,7 @@ class Mode:
     FORM = "form"
     PREVIEW = "preview"
     PRESET = "preset"
+    TAGS = "tags"
     OUTPUT = "output"
 
 
@@ -102,6 +112,14 @@ class ProfileDockApp(App[None]):
         margin-left: 1;
     }
     #inspect-pane { height: 1fr; }
+    #profile-filter {
+        display: none;
+        height: 1;
+        border: none;
+        background: $panel;
+        padding: 0 1;
+    }
+    #profile-filter:focus { border: none; background: $panel; }
     #rail {
         height: 45%;
         border-bottom: solid $pd-border;
@@ -112,7 +130,7 @@ class ProfileDockApp(App[None]):
         border-top: solid $pd-border;
     }
 
-    #form-pane, #preset-view, #output-view { display: none; height: 1fr; }
+    #form-pane, #preset-view, #tag-view, #output-view { display: none; height: 1fr; }
     #output-pane { height: 1fr; }
     #operation-preview-buttons {
         display: none;
@@ -142,6 +160,7 @@ class ProfileDockApp(App[None]):
         Binding("tab", "switch_pane", "Switch Pane", show=False),
         Binding("shift+tab", "switch_pane_back", "Switch Pane", show=False),
         Binding("/", "filter", "Filter", show=False),
+        Binding("f3", "filter_profiles", "Filter Profiles", show=False),
         Binding("ctrl+o", "toggle_advanced", "Advanced", show=False),
         *[Binding(spec.hotkey, f"exec('{spec.id}')", spec.label, show=False) for spec in ACTIONS],
     ]
@@ -173,11 +192,13 @@ class ProfileDockApp(App[None]):
                 yield CommandDeck(id="deck")
             with Vertical(id="inspector-panel", classes="panel"):
                 with Vertical(id="inspect-pane"):
+                    yield Input(placeholder="Name, ID, or tag", id="profile-filter")
                     yield ProfileRail(id="rail")
                     yield TelemetryCards(id="cards")
                     yield CommandPreview(id="preview")
                 yield FormPanel(id="form-pane")
                 yield LaunchPresetEditor(id="preset-view")
+                yield TagEditor(id="tag-view")
                 with Vertical(id="output-view"):
                     yield OutputPane(id="output-pane")
                     with Horizontal(id="operation-preview-buttons"):
@@ -251,7 +272,6 @@ class ProfileDockApp(App[None]):
     def refresh_profiles(self, with_sizes: bool = False) -> None:
         if self._paths is None:
             return
-        keep = self._selected_profile_id
         paths = self._paths
         self._profiles_generation += 1
         generation = self._profiles_generation
@@ -263,8 +283,13 @@ class ProfileDockApp(App[None]):
                 return backend.list_profile_rows(paths, with_sizes=with_sizes)
 
         def deliver(rows: list[backend.ProfileRow] | None) -> None:
-            if rows is not None and generation == self._profiles_generation and self._mode != Mode.PREVIEW:
-                self._apply_rows(rows, keep)
+            if (
+                rows is not None
+                and generation == self._profiles_generation
+                and paths is self._paths
+                and self._mode != Mode.PREVIEW
+            ):
+                self._apply_rows(rows)
 
         self._launch_worker(
             read,
@@ -278,19 +303,25 @@ class ProfileDockApp(App[None]):
     def _apply_browsers(self, browsers: list[backend.BrowserInfo]) -> None:
         self._browsers = browsers
 
-    def _apply_rows(self, rows: list[backend.ProfileRow], keep: str | None) -> None:
+    def _apply_rows(self, rows: list[backend.ProfileRow]) -> None:
         self._rows = rows
-        rail = self.query_one("#rail", ProfileRail)
-        rail.set_rows(rows, keep_id=keep or self._selected_profile_id)
-
-        current = rail.current_row
-        if current is not None and current.profile_id != self._selected_profile_id:
-            self._selected_profile_id = current.profile_id
         self._update_header()
-        self._show_cards()
+        self._refresh_rail(refresh_cards=True)
+
+    def _refresh_rail(self, *, refresh_cards: bool = False) -> None:
+        rail = self.query_one("#rail", ProfileRail)
+        current = rail.current_row
+        query = self.query_one("#profile-filter", Input).value.strip()
+        rail.set_rows(
+            [row for row in self._rows if profile_matches(row.profile, query)],
+            keep_id=current.profile_id if current is not None else None,
+            filtering=bool(query),
+        )
+        if refresh_cards or current is None or rail.current_row != current:
+            self._show_cards()
 
     def _periodic_refresh(self) -> None:
-        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET):
+        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
             return
         any_running = any(row.status in ("running", "starting", "closing") for row in self._rows)
         if any_running != self._fast_poll:
@@ -312,7 +343,11 @@ class ProfileDockApp(App[None]):
         cards = self.query_one("#cards", TelemetryCards)
         row = rail.current_row
         if row is None:
-            if not self._rows:
+            self._selected_profile_id = None
+            self._cards_generation += 1
+            if self.query_one("#profile-filter", Input).value.strip():
+                cards.update("")
+            else:
                 cards.show_message("no profiles yet — press C to create one")
             return
         self._selected_profile_id = row.profile_id
@@ -329,7 +364,7 @@ class ProfileDockApp(App[None]):
 
         def deliver(entries: list[tuple[str, Text]]) -> None:
             if generation == self._cards_generation:
-                cards.show_entries(title, entries)
+                cards.show_entries(title, row.profile.tags, entries)
 
         self._launch_worker(
             lambda: backend.profile_card(paths, row),
@@ -345,6 +380,7 @@ class ProfileDockApp(App[None]):
         inspect_pane.styles.display = "block" if mode == Mode.BROWSE else "none"
         form_pane.styles.display = "block" if mode == Mode.FORM else "none"
         self.query_one("#preset-view", Vertical).display = mode == Mode.PRESET
+        self.query_one("#tag-view", TagEditor).display = mode == Mode.TAGS
         self.query_one("#output-view", Vertical).display = mode in (Mode.OUTPUT, Mode.PREVIEW)
         self.query_one("#operation-preview-buttons", Horizontal).display = mode == Mode.PREVIEW
 
@@ -365,13 +401,15 @@ class ProfileDockApp(App[None]):
             deck.focus()
         elif mode == Mode.FORM:
             form_pane.focus_first()
-        elif mode != Mode.PRESET:
+        elif mode not in (Mode.PRESET, Mode.TAGS):
             output_pane.focus()
         self._update_footer()
 
     def _footer_args(self) -> tuple[list[str], list[tuple[str, str]]]:
         if self._mode == Mode.PRESET:
             return breadcrumb("Configuration", "Launch presets"), [("Tab", "Next Field"), ("Esc", "Cancel")]
+        if self._mode == Mode.TAGS:
+            return breadcrumb("Configuration", "Edit Tags"), [("Tab", "Next Field"), ("Esc", "Cancel")]
         if self._mode == Mode.FORM:
             form = self.query_one("#form-pane", FormPanel)
             spec = form.spec
@@ -396,27 +434,28 @@ class ProfileDockApp(App[None]):
         self.query_one("#app-footer", FooterBar).set_context(crumbs, chips)
 
     async def begin_action(self, spec: ActionSpec, preselect: str | None = None) -> None:
-        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET):
+        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
             return
         self._last_spec = spec
         if spec.instant:
             self._execute(spec, {})
             return
-        preselect_id = preselect or self._selected_profile_id
-        if not preselect_id and self._rows:
-            preselect_id = self._rows[0].profile_id
+        selected = self.query_one("#rail", ProfileRail).current_row
+        preselect_id = preselect or (selected.profile_id if selected is not None else "")
+        if spec.id == "edit-tags":
+            self._set_mode(Mode.TAGS)
+            self.query_one("#tag-view", TagEditor).open(self._paths, self._rows, preselect_id)
+            return
         if spec.id == "launch-preset":
             self._set_mode(Mode.PRESET)
-            self.query_one("#preset-view", LaunchPresetEditor).open(
-                self._paths, self._rows, preselect_id or ""
-            )
+            self.query_one("#preset-view", LaunchPresetEditor).open(self._paths, self._rows, preselect_id)
             return
         form = self.query_one("#form-pane", FormPanel)
         await form.set_context(
             spec,
             self._rows,
             self._browsers,
-            preselect_profile=preselect_id or "",
+            preselect_profile=preselect_id,
             data_root=self._paths.root if self._paths is not None else None,
         )
         self._set_mode(Mode.FORM)
@@ -576,14 +615,18 @@ class ProfileDockApp(App[None]):
     def on_profile_rail_highlighted(self, event: ProfileRail.Highlighted) -> None:
         if self._mode != Mode.BROWSE:
             return
-        if event.row is not None:
-            self._selected_profile_id = event.row.profile_id
-            self._render_cards(event.row)
-        else:
-            self.query_one("#cards", TelemetryCards).show_message("no profiles yet — press C to create one")
+        row = event.rail.current_row
+        if (row.profile_id if row is not None else None) != self._selected_profile_id:
+            self._show_cards()
 
     async def on_profile_rail_selected(self, event: ProfileRail.Selected) -> None:
-        if event.row is not None:
+        current = event.rail.current_row
+        if (
+            self._mode == Mode.BROWSE
+            and event.row is not None
+            and current is not None
+            and current.profile_id == event.row.profile_id
+        ):
             await self.begin_action(ACTIONS_BY_ID["launch"], preselect=event.row.profile_id)
 
     def on_form_panel_submitted(self, event: FormPanel.Submitted) -> None:
@@ -659,7 +702,19 @@ class ProfileDockApp(App[None]):
         if self._mode == Mode.PRESET:
             self.refresh_profiles()
 
+    def on_tag_editor_cancelled(self, event: TagEditor.Cancelled) -> None:
+        if self._mode == Mode.TAGS:
+            self._set_mode(Mode.BROWSE)
+            self.refresh_profiles()
+
+    def on_tag_editor_saved(self, event: TagEditor.Saved) -> None:
+        if self._mode == Mode.TAGS:
+            self.refresh_profiles()
+
     def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "profile-filter":
+            self._refresh_rail()
+            return
         if event.input.id == "deck-filter":
             deck = self.query_one("#deck", CommandDeck)
             deck.set_filter(event.value)
@@ -669,6 +724,9 @@ class ProfileDockApp(App[None]):
             self.query_one("#app-footer", FooterBar).set_context(crumbs, chips, status=status)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "profile-filter":
+            self.query_one("#rail", ProfileRail).focus()
+            return
         if event.input.id == "deck-filter":
             deck = self.query_one("#deck", CommandDeck)
             spec = deck.current_spec
@@ -677,7 +735,7 @@ class ProfileDockApp(App[None]):
                 await self.begin_action(spec)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action in ("exec", "filter"):
+        if action in ("exec", "filter", "filter_profiles"):
             return self._mode == Mode.BROWSE and not self._busy
         if action in ("switch_pane", "switch_pane_back"):
             return self._mode == Mode.BROWSE
@@ -689,7 +747,7 @@ class ProfileDockApp(App[None]):
                 Mode.BROWSE,
                 Mode.OUTPUT,
             )
-        return action != "force_quit" or self._mode != Mode.PRESET
+        return action != "force_quit" or self._mode not in (Mode.PRESET, Mode.TAGS)
 
     def action_quit_app(self) -> None:
         self.exit()
@@ -731,6 +789,11 @@ class ProfileDockApp(App[None]):
         filt.display = True
         filt.focus()
 
+    def action_filter_profiles(self) -> None:
+        filt = self.query_one("#profile-filter", Input)
+        filt.display = True
+        filt.focus()
+
     def _close_filter(self) -> None:
         filt = self.query_one("#deck-filter", Input)
         filt.value = ""
@@ -742,14 +805,21 @@ class ProfileDockApp(App[None]):
 
     def action_step_back(self) -> None:
         filt = self.query_one("#deck-filter", Input)
-        if filt.display and (filt.has_focus or filt.value):
+        profile_filter = self.query_one("#profile-filter", Input)
+        if filt.display and (filt.has_focus or (filt.value and not profile_filter.has_focus)):
             self._close_filter()
             return
-        if self._mode == Mode.FORM:
+        if self._mode == Mode.BROWSE and profile_filter.display:
+            profile_filter.value = ""
+            profile_filter.display = False
+            self.query_one("#rail", ProfileRail).focus()
+        elif self._mode == Mode.FORM:
             self._cancel_form()
         elif self._mode == Mode.PRESET:
             editor = self.query_one("#preset-view", LaunchPresetEditor)
             editor.cancel()
+        elif self._mode == Mode.TAGS:
+            self.query_one("#tag-view", TagEditor).cancel()
         elif self._mode == Mode.PREVIEW and self._pending is None:
             self._back_from_preview()
         elif self._mode == Mode.OUTPUT:
