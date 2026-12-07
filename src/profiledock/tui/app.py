@@ -14,7 +14,7 @@ from textual.widgets import Button, Input, Label
 
 from ..data_root import DataPaths
 from ..operation_plans import OperationPlan
-from . import backend, theme
+from . import backend, tag_launch, theme
 from .actions import (
     ACTIONS,
     ACTIONS_BY_ID,
@@ -36,6 +36,7 @@ from .widgets import (
     TelemetryCards,
     breadcrumb,
 )
+from .widgets.forms import TagPicker
 from .widgets.presets import LaunchPresetEditor
 from .widgets.tags import TagEditor
 
@@ -460,6 +461,21 @@ class ProfileDockApp(App[None]):
         )
         self._set_mode(Mode.FORM)
         self._request_tab_choices(form)
+        if spec.id == "launch-tag":
+            self._request_tag_choices(form)
+
+    def _request_tag_choices(self, form: FormPanel) -> None:
+        picker = form.query_one(TagPicker)
+        paths = self._paths
+        if paths is None:
+            picker.show_tags((), "Data root unavailable.")
+            return
+
+        def deliver(listing: tuple[tuple[str, ...], str]) -> None:
+            if self._mode == Mode.FORM and picker.is_attached and self._paths is paths:
+                picker.show_tags(*listing)
+
+        self._launch_worker(lambda: tag_launch.list_tags(paths), deliver, group="launch-tags")
 
     def _request_tab_choices(self, form: FormPanel, *, stale: bool = False) -> None:
         picker = form.tab_picker
@@ -491,7 +507,9 @@ class ProfileDockApp(App[None]):
             group="tabs",
         )
 
-    def _execute(self, spec: ActionSpec, values: dict[str, object]) -> None:
+    def _execute(
+        self, spec: ActionSpec, values: dict[str, object], batch: tag_launch.TagLaunchPlan | None = None
+    ) -> None:
         self._last_spec = spec
         self._set_mode(Mode.OUTPUT)
         output = self.query_one("#output-pane", OutputPane)
@@ -506,11 +524,16 @@ class ProfileDockApp(App[None]):
             if spec.instant
             else self.query_one("#form-pane", FormPanel).preview_command(values)
         )
-        self._launch_worker(
-            lambda: backend.run_action(paths, spec.id, values),
-            lambda result: self._apply_result(result, preview),
-            group="action",
-        )
+
+        def progress(index: int, total: int) -> None:
+            self.call_from_thread(output.set_busy, f"Checking launch {index} of {total}")
+
+        def run() -> backend.ActionResult:
+            if batch is not None:
+                return backend.run_tag_launch(paths, batch, progress)
+            return backend.run_action(paths, spec.id, values)
+
+        self._launch_worker(run, lambda result: self._apply_result(result, preview), group="action")
 
     def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
         self._busy = False
@@ -543,7 +566,7 @@ class ProfileDockApp(App[None]):
         self._operation_review = review
         self._set_mode(Mode.PREVIEW)
         proceed = self.query_one("#operation-preview-continue", Button)
-        proceed.label = "Run Backup" if spec.id == "backup" else "Continue"
+        proceed.label = {"backup": "Run Backup", "launch-tag": "Launch Batch"}.get(spec.id, "Continue")
         proceed.disabled = True
         output = self.query_one("#output-pane", OutputPane)
         output.set_busy("Checking before execution" if approved is not None else "Preparing preview")
@@ -574,11 +597,11 @@ class ProfileDockApp(App[None]):
             return
         if approved is not None and result == approved and not result.plan.blockers:
             self._operation_review = None
-            self._execute(review.spec, review.values)
+            self._execute(review.spec, review.values, batch=result.tag_batch)
             return
         review.result = result
         self.query_one("#output-pane", OutputPane).show_body(
-            backend.render_operation_plan(result.plan, revised=approved is not None)
+            backend.render_action_preview(result, revised=approved is not None)
         )
         self.query_one("#operation-preview-continue", Button).disabled = bool(result.plan.blockers)
 
@@ -635,7 +658,7 @@ class ProfileDockApp(App[None]):
             return
         if event.form.tab_picker is not None and event.form.values() != event.values:
             return
-        if event.preview:
+        if event.preview or spec.id == "launch-tag":
             if spec.id in OPERATION_PREVIEW_ACTIONS:
                 self._preview_operation(spec, event.values)
             return

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +59,7 @@ from ..profile_reader import load_profiles_read_only
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import StorageError
 from ..validation import ValidationError, validate_url
+from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
 
 _HINTS = {
@@ -140,6 +142,7 @@ class ActionResult:
 class ActionPreview:
     plan: OperationPlan
     archive_revision: tuple[int, int, int, int, int] | None = None
+    tag_batch: tag_launch.TagLaunchPlan | None = None
 
 
 def _archive_revision(path: Path) -> tuple[int, int, int, int, int] | None:
@@ -151,6 +154,8 @@ def _archive_revision(path: Path) -> tuple[int, int, int, int, int] | None:
 
 
 def preview_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> ActionPreview:
+    if action_id == "launch-tag":
+        return _preview_tag_launch(paths, values)
     try:
         if action_id == "delete":
             return ActionPreview(plan_delete(paths, str(values.get("profile") or "")))
@@ -186,9 +191,70 @@ def preview_action(paths: DataPaths, action_id: str, values: dict[str, object]) 
     return ActionPreview(OperationPlan(action_id, blockers=[message]))
 
 
+def _preview_tag_launch(paths: DataPaths, values: dict[str, object]) -> ActionPreview:
+    plan = OperationPlan("launch-tag")
+    try:
+        batch = tag_launch.plan_tag_launch(paths, str(values.get("tag") or ""), str(values.get("tabs") or ""))
+    except tag_launch.TagLaunchInputError as exc:
+        plan.blockers.append(str(exc))
+        return ActionPreview(plan)
+    except Exception:
+        plan.blockers.append("Could not read the profiles. Check the active data root and try again.")
+        return ActionPreview(plan)
+    if not batch.targets:
+        plan.blockers.append("No profiles currently have this tag.")
+    elif not any(target.eligible for target in batch.targets):
+        plan.blockers.append("No profiles in this group are ready to launch.")
+    return ActionPreview(plan, tag_batch=batch)
+
+
+def render_action_preview(preview: ActionPreview, *, revised: bool = False) -> Text:
+    batch = preview.tag_batch
+    if batch is None:
+        return render_operation_plan(preview.plan, revised=revised)
+    ready = sum(target.eligible for target in batch.targets)
+    body = Text("Launch by Tag preview\n", style="bold")
+    body.append(f"Tag {batch.tag}\n", style="not bold")
+    if revised:
+        body.append("The launch preview changed. Review it again before launching.\n", style="yellow")
+    body.append(f"{ready} of {len(batch.targets)} profiles will be attempted.\n", style="not bold")
+    for blocker in preview.plan.blockers:
+        body.append(f"{blocker}\n", style="red")
+    for target in batch.targets:
+        browser = target.browser or ("Chromium" if target.engine == "playwright" else "Auto-detect")
+        tabs = str(target.tabs) if target.tabs is not None else "unset"
+        body.append(f"\n{target.name} ({target.profile_id})\n", style="bold")
+        body.append(f"  {target.status} · {target.engine} · {browser} · Tabs {tabs}\n", style="not bold")
+        if target.blocker:
+            body.append(f"  Skip · {target.blocker}\n", style="yellow")
+    body.append(f"\n{tag_launch.TAG_LAUNCH_NOTICE}", style="dim")
+    return body
+
+
+def run_tag_launch(
+    paths: DataPaths, batch: tag_launch.TagLaunchPlan, progress: Callable[[int, int], None]
+) -> ActionResult:
+    outcomes = tag_launch.run_tag_launch(paths, batch, progress)
+    started = sum(outcome.status == "started" for outcome in outcomes)
+    skipped = sum(outcome.status == "skipped" for outcome in outcomes)
+    failed = sum(outcome.status == "failed" for outcome in outcomes)
+    body = Text(f"{started} started, {skipped} skipped, {failed} failed.\n", style="bold")
+    colors = {"started": "green", "skipped": "yellow", "failed": "red"}
+    for outcome in outcomes:
+        target = outcome.target
+        body.append(f"\n{outcome.status.capitalize()} ", style=colors[outcome.status])
+        body.append(f"{target.name} ({target.profile_id})", style="not bold")
+        if outcome.message:
+            body.append(f" · {outcome.message}", style="not bold")
+    if failed or not started:
+        return ActionResult(EXIT_USER_ERROR, body, "batch_launch")
+    return ActionResult(EXIT_SUCCESS, body)
+
+
 def render_operation_plan(plan: OperationPlan, *, revised: bool = False) -> Text:
     body = Text()
-    body.append(f"{plan.command.title()} preview\n", style="bold")
+    title = "Launch by Tag" if plan.command == "launch-tag" else plan.command.title()
+    body.append(f"{title} preview\n", style="bold")
     body.append("Blocked\n" if plan.blockers else "Ready\n", style="red" if plan.blockers else "green")
     if revised:
         body.append("The plan changed. Review the current effects before continuing.\n", style="yellow")

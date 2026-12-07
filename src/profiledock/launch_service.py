@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .engine import resolve_engine_strict
 from .validation import (
@@ -15,6 +16,10 @@ from .validation import (
     validate_url,
     validate_user_agent,
 )
+
+if TYPE_CHECKING:
+    from .models import Profile
+    from .profile_manager import ProfileManager
 
 
 class LaunchPlanError(ValueError):
@@ -83,9 +88,11 @@ def build_launch_plan(
     active_engine = resolve_launch_engine(engine, profile)
 
     if tabs is None:
-        raise LaunchPlanError("tab count is required; use --tabs or set default-tabs in the launch preset")
+        raise LaunchPlanError(
+            "tab count is required; use --tabs or set default-tabs in the launch preset", setting="tabs"
+        )
     if tabs < 1:
-        raise LaunchPlanError("tab count must be at least 1")
+        raise LaunchPlanError("tab count must be at least 1", setting="tabs")
 
     target_urls = list(urls) if urls else list(cfg.start_urls if cfg and cfg.start_urls else [])
     target_urls = [item.strip() for item in target_urls]
@@ -189,3 +196,41 @@ def controller_launch_options(plan: LaunchPlan) -> dict[str, Any]:
     if plan.timezone is not None:
         options["timezone"] = plan.timezone
     return options
+
+
+def launch_batch_profile(
+    manager: ProfileManager,
+    profile: Profile,
+    plan: LaunchPlan,
+    *,
+    runtime_dir: Callable[[Profile], Path],
+    start_direct: Callable[..., Any],
+    start_playwright: Callable[..., Any],
+    headless: bool = False,
+    wait_timeout: float = 30.0,
+) -> bool:
+    from .profile_manager import AmbiguousProfileError, ProfileNotFoundError
+    from .storage import StorageError
+
+    if headless and plan.engine != "playwright":
+        raise ValueError("--headless requires the Playwright engine")
+    if plan.proxy and plan.engine == "direct" and "@" in plan.proxy:
+        raise ValueError("direct engine does not support proxy credentials; use the playwright engine")
+    if plan.engine == "direct":
+        start_direct(
+            profile.data_dir, plan.tabs, runtime_dir=runtime_dir(profile), **direct_launch_options(plan)
+        )
+    else:
+        start_playwright(
+            profile.data_dir,
+            plan.tabs,
+            headless=headless,
+            startup_timeout=wait_timeout,
+            runtime_dir=runtime_dir(profile),
+            **controller_launch_options(plan),
+        )
+    try:
+        manager.mark_launched(profile.id, exact=True)
+    except (ProfileNotFoundError, AmbiguousProfileError, StorageError, OSError, ValueError):
+        return False
+    return True

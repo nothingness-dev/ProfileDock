@@ -20,6 +20,7 @@ class FieldKind(str, Enum):
     PROFILE = "profile"
     PROFILE_OR_ALL = "profile_or_all"
     TAB = "tab"
+    TAG = "tag"
     ENGINE = "engine"
     BROWSER = "browser"
     FLAGS = "flags"
@@ -88,7 +89,7 @@ ALL_PROFILES = "__all__"
 DEFAULT_LAUNCH_TABS = 1
 DEFAULT_TAB = "default"
 TAB_PICKER_ACTIONS = frozenset({"read", "shot", "close-tab"})
-OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore"})
+OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore", "launch-tag"})
 
 CHROMIUM_FLAGS: tuple[str, ...] = (
     "--incognito",
@@ -245,6 +246,19 @@ ACTIONS: tuple[ActionSpec, ...] = (
         hotkey="x",
         destructive=True,
         fields=(PROFILE_FIELD,),
+    ),
+    ActionSpec(
+        id="launch-tag",
+        label="Launch by Tag",
+        description="Review and launch a group of profiles",
+        group=Group.LIFECYCLE.value,
+        glyph="󰓹",
+        glyph_fallback=">",
+        hotkey="y",
+        fields=(
+            FieldSpec("tag", "Tag", FieldKind.TAG, required=True, argv="none"),
+            FieldSpec("tabs", "Tabs", FieldKind.NUMBER, placeholder="Use saved tabs", argv="none"),
+        ),
     ),
     ActionSpec(
         id="set-engine",

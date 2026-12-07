@@ -8,7 +8,7 @@ from textual.message import Message
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option, OptionDoesNotExist
 
-from ..actions import ACTIONS_BY_ID, GROUP_TITLES, ActionSpec, fuzzy_score, grouped_actions
+from ..actions import GROUP_TITLES, ActionSpec, fuzzy_score, grouped_actions
 
 CURSOR_GLYPH = ">"
 
@@ -80,24 +80,19 @@ def _all_actions() -> list[ActionSpec]:
 def _filtered(actions: list[ActionSpec], query: str) -> list[ActionSpec]:
     if not query:
         return actions
-    scored: list[tuple[int, int, str]] = []
+    scored: list[tuple[tuple[int, int, str], ActionSpec]] = []
     for action in actions:
         label_score = fuzzy_score(query, action.label)
         if label_score is not None:
-            key = (0, -(100000 + label_score), action.label)
+            key = (0, -(100000 + label_score), action.label.casefold())
         else:
             haystack = f"{action.label} {action.description} {action.id} {action.hotkey}"
             anywhere = fuzzy_score(query, haystack)
             if anywhere is None:
                 continue
-            key = (1, -anywhere, action.label)
-        scored.append(key)
-    results: list[ActionSpec] = []
-    for key in sorted(scored):
-        resolved = ACTIONS_BY_ID.get(key[2])
-        if resolved is not None:
-            results.append(resolved)
-    return results
+            key = (1, -anywhere, action.label.casefold())
+        scored.append((key, action))
+    return [action for _, action in sorted(scored, key=lambda match: match[0])]
 
 
 class CommandDeck(VimOptionList):
@@ -109,6 +104,8 @@ class CommandDeck(VimOptionList):
         border: none;
         padding: 0 1;
         overflow-x: hidden;
+        text-wrap: nowrap;
+        text-overflow: clip;
     }
     CommandDeck:focus {
         border: none;
@@ -150,7 +147,7 @@ class CommandDeck(VimOptionList):
     def _desc_width(self) -> int:
         width = self.size.width or 80
         prefix = 1 + 1 + 3 + 1 + _name_width() + 2
-        return max(8, width - 2 - prefix)
+        return max(1, width - 2 - prefix)
 
     @property
     def current_spec(self) -> ActionSpec | None:

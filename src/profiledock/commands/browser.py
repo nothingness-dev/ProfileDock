@@ -14,7 +14,13 @@ from ..cli_support import (
     resolve_engine,
     selected_paths,
 )
-from ..launch_service import LaunchPlan, build_launch_plan, controller_launch_options, direct_launch_options
+from ..launch_service import (
+    LaunchPlan,
+    build_launch_plan,
+    controller_launch_options,
+    direct_launch_options,
+    launch_batch_profile,
+)
 from ..logger import generate_correlation_id, write_log_entry
 from ..process_manager import (
     BrowserLaunchError,
@@ -629,30 +635,17 @@ def _launch_batch(
             outcomes.append({"profile": profile_id, "status": "failed", "error": redact_proxy(str(exc))})
             continue
         profile = opts.profile
-        plan = opts.plan
         try:
-            if headless and opts.engine != "playwright":
-                raise ValueError("--headless requires the Playwright engine")
-            if plan.proxy and opts.engine == "direct" and "@" in plan.proxy:
-                raise ValueError(
-                    "direct engine does not support proxy credentials; use the playwright engine"
-                )
-            if opts.engine == "direct":
-                start_direct_chrome(
-                    profile.data_dir,
-                    opts.tabs,
-                    runtime_dir=runtime_path(profile),
-                    **direct_launch_options(plan),
-                )
-            else:
-                start_controller(
-                    profile.data_dir,
-                    opts.tabs,
-                    headless=headless,
-                    startup_timeout=wait_timeout,
-                    runtime_dir=runtime_path(profile),
-                    **controller_launch_options(plan),
-                )
+            launch_batch_profile(
+                _get_manager(),
+                profile,
+                opts.plan,
+                runtime_dir=runtime_path,
+                start_direct=start_direct_chrome,
+                start_playwright=start_controller,
+                headless=headless,
+                wait_timeout=wait_timeout,
+            )
         except (
             ProfileNotFoundError,
             AmbiguousProfileError,
@@ -681,10 +674,6 @@ def _launch_batch(
                 }
             )
             continue
-        try:
-            _get_manager().mark_launched(profile.id)
-        except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValueError):
-            pass
         outcomes.append({"profile": profile.id, "name": profile.name, "status": "started"})
     started = sum(1 for item in outcomes if item["status"] == "started")
     failed = len(outcomes) - started

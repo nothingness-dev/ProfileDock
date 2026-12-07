@@ -21,6 +21,7 @@ from ..actions import (
     ActionSpec,
     FieldKind,
     FieldSpec,
+    fuzzy_score,
     profile_matches,
 )
 from ..backend import BrowserInfo, ProfileRow
@@ -321,6 +322,82 @@ class ProfilePicker(Vertical):
         self._value = target
         self._repaint()
         self.post_message(self.Changed(self, target))
+
+
+class TagPicker(Vertical):
+    DEFAULT_CSS = """
+    TagPicker { height: auto; }
+    TagPicker Input { height: 1; border: none; background: $panel; padding: 0 1; }
+    TagPicker Input:focus { border: none; }
+    TagPicker OptionList {
+        height: auto;
+        max-height: 5;
+        border: none;
+        background: transparent;
+        overflow-x: hidden;
+    }
+    TagPicker OptionList > .option-list--option-highlighted { background: $pd-selection; }
+    """
+
+    class Changed(Message):
+        pass
+
+    def __init__(self) -> None:
+        super().__init__(id="picker-tag")
+        self._tags: tuple[str, ...] = ()
+        self._value = ""
+        self._message = "Loading saved tags…"
+
+    @property
+    def value(self) -> str:
+        return self._value
+
+    def compose(self) -> ComposeResult:
+        yield Label("Tag")
+        yield Input(placeholder="Search saved tags", id="tag-search")
+        yield VimOptionList(id="tag-options")
+
+    def on_mount(self) -> None:
+        self._repaint()
+
+    def show_tags(self, tags: tuple[str, ...], message: str) -> None:
+        self._tags = tags
+        self._message = message or "No saved tags. Add tags with Edit Tags."
+        self._repaint()
+
+    def _visible_tags(self) -> list[str]:
+        query = self.query_one("#tag-search", Input).value.strip()
+        return [tag for tag in self._tags if fuzzy_score(query, tag) is not None]
+
+    def _repaint(self) -> None:
+        listing = self.query_one("#tag-options", VimOptionList)
+        visible = self._visible_tags()
+        options = [
+            Option(Content.assemble(("(•) " if tag == self._value else "( ) ", "$accent"), tag), id=tag)
+            for tag in visible
+        ]
+        if not options:
+            options.append(Option(Text("No tags match." if self._tags else self._message), disabled=True))
+        listing.set_options(options)
+        if visible:
+            listing.highlighted = visible.index(self._value) if self._value in visible else 0
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        event.stop()
+        self._repaint()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.query_one("#tag-options", VimOptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        tag = str(event.option.id or "")
+        if tag in self._visible_tags():
+            self._value = tag
+            self.query_one("#tag-search", Input).value = ""
+            self._repaint()
+            self.post_message(self.Changed())
 
 
 class FieldRow(Horizontal):
@@ -654,7 +731,7 @@ class FormPanel(VerticalScroll):
                     and not Path(text).expanduser().exists()
                 ):
                     errors.append(f"archive not found: {text}")
-            elif field_spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
+            elif field_spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL, FieldKind.TAG):
                 if not str(value or "").strip():
                     errors.append(f"{field_spec.label} is required")
             elif field_spec.kind is FieldKind.TAB:
@@ -690,6 +767,8 @@ class FormPanel(VerticalScroll):
                 return choice
             if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
                 return self.query_one(f"#picker-{spec.name}", ProfilePicker).value
+            if spec.kind is FieldKind.TAG:
+                return self.query_one(TagPicker).value
             if spec.kind is FieldKind.TAB:
                 picker = self.query_one(TabPicker)
                 return picker.value if picker.profile_id == self.tab_profile_id else None
@@ -730,7 +809,8 @@ class FormPanel(VerticalScroll):
                 self._clear_errors()
 
     def _build_fields(self, spec: ActionSpec, preselect_profile: str) -> list[Widget]:
-        widgets: list[Widget] = [Label(f"profiledock {spec.label}", id="form-title")]
+        title = spec.label if spec.id == "launch-tag" else f"profiledock {spec.label}"
+        widgets: list[Widget] = [Label(title, id="form-title")]
         widgets.append(Label(spec.description, id="form-subtitle"))
         if spec.destructive:
             widgets.append(Label("destructive action - confirmation required", id="form-destructive"))
@@ -748,14 +828,19 @@ class FormPanel(VerticalScroll):
             submit_label = "Close Tab"
         elif not preview_available:
             submit_label += f" {spec.label}"
-        buttons = [Button("Preview", id="form-dry-run")] if preview_available else []
+        buttons: list[Button] = []
+        if spec.id != "launch-tag":
+            buttons.append(
+                Button(submit_label, variant="error" if spec.destructive else "primary", id="form-submit")
+            )
+        if preview_available:
+            buttons.append(
+                Button(
+                    "Preview", id="form-dry-run", variant="primary" if spec.id == "launch-tag" else "default"
+                )
+            )
         widgets.append(
             Horizontal(
-                Button(
-                    submit_label,
-                    variant="primary" if not spec.destructive else "error",
-                    id="form-submit",
-                ),
                 *buttons,
                 Button("Cancel", variant="default", id="form-cancel"),
                 classes="form-buttons with-preview" if preview_available else "form-buttons",
@@ -815,6 +900,10 @@ class FormPanel(VerticalScroll):
             return self._stacked_row(spec, control, custom)
         if spec.kind is FieldKind.TAB:
             control = TabPicker(allow_default=self._spec is not None and self._spec.id != "close-tab")
+            self._order.append(control)
+            return control
+        if spec.kind is FieldKind.TAG:
+            control = TagPicker()
             self._order.append(control)
             return control
         if spec.kind is FieldKind.TOGGLE:
@@ -898,6 +987,10 @@ class FormPanel(VerticalScroll):
         self._refresh_preview()
 
     def on_tab_picker_changed(self, event: TabPicker.Changed) -> None:
+        event.stop()
+        self._refresh_preview()
+
+    def on_tag_picker_changed(self, event: TagPicker.Changed) -> None:
         event.stop()
         self._refresh_preview()
 

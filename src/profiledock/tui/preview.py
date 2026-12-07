@@ -19,6 +19,7 @@ from .actions import (
     build_argv,
 )
 from .presets import PRESET_SAVE_NOTICE
+from .tag_launch import TAG_LAUNCH_NOTICE
 from .tags import TAG_SAVE_NOTICE
 
 _POWERSHELL_BARE = re.compile(r"[a-zA-Z0-9_./:\\-]+")
@@ -76,6 +77,8 @@ def command_preview(
         return PRESET_SAVE_NOTICE
     if action.id == "edit-tags":
         return TAG_SAVE_NOTICE
+    if action.id == "launch-tag":
+        return TAG_LAUNCH_NOTICE
     if action.id in TAB_PICKER_ACTIONS:
         tab = values.get("tab")
         if tab is None and (action.id == "close-tab" or "tab" in values):

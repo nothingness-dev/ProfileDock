@@ -159,6 +159,19 @@ want to keep, then reload before saving again. The TUI shows a notice for this
 guarded save. The CLI uses `profiledock tags PROFILE TAG...` to replace tags and
 `profiledock tags PROFILE --clear` to clear them.
 
+Open **Launch by Tag** with `y`. Type to filter saved tags, then press `Enter`
+to focus the list. Use the arrow keys to highlight a tag and press `Enter` to
+select it. A **Tabs** value applies to the whole batch. Leave it empty to use
+each profile's saved tab count. Profiles missing a tab count appear in the
+preview with instructions to set one.
+
+Choose **Preview** to see every matching profile, its launch settings, and
+which profiles can start. **Back** preserves the form. **Launch Batch**
+rechecks the group and requests a fresh review if membership, launch settings,
+or launch eligibility changed. Once a batch begins, an approved profile that changes
+before its turn is skipped. The result shows which profiles started, were
+skipped, or failed.
+
 Choose **Preview** in the Delete, Backup, or Restore form to review targets,
 planned changes, and blockers before running the operation. **Back** returns to
 the form with your selections intact. Continuing from the preview rechecks the

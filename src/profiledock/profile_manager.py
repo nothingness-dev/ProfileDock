@@ -277,6 +277,10 @@ class ProfileManager:
     def reset_launch_config(self, identifier: str) -> Profile:
         return self.set_launch_config(identifier, None)
 
-    def mark_launched(self, identifier: str) -> None:
-        profile = self.resolve(identifier)
-        mark_launched_atomic(profile.id, utc_now(), self.profiles_file, self.profiles_dir, self.backup_file)
+    def mark_launched(self, identifier: str, *, exact: bool = False) -> None:
+        profile_id = identifier if exact else self.resolve(identifier).id
+        doc = mark_launched_atomic(
+            profile_id, utc_now(), self.profiles_file, self.profiles_dir, self.backup_file
+        )
+        if exact:
+            self._updated_profile(doc, profile_id)

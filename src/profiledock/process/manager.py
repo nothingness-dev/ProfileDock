@@ -68,7 +68,7 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
         state_version = state.get("protocol_version", 0)
         if type(state_version) is int and state_version > RUNNING_STATE_PROTOCOL_VERSION:
             return "error"
-        state = _upgrade_legacy_state(path, state, Path(data_dir).parent.name)
+        state = _upgrade_legacy_state(path, state, Path(data_dir).parent.name, persist=clean_stale)
         if state.get("engine") == "direct":
             if not _valid_direct_state(state, Path(data_dir).parent.name):
                 return "error"
