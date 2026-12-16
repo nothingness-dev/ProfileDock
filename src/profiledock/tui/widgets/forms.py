@@ -25,6 +25,7 @@ from ..actions import (
     profile_matches,
 )
 from ..backend import BrowserInfo, ProfileRow
+from ..cookies import CookieScope
 from ..preview import command_preview
 from .deck import VimOptionList
 from .tabs import TabPicker
@@ -475,6 +476,8 @@ class FormPanel(VerticalScroll):
         height: auto;
         color: $error;
         margin-top: 1;
+    }
+    #form-validation.compact {
         max-height: 3;
         overflow: hidden;
         text-wrap: nowrap;
@@ -484,6 +487,8 @@ class FormPanel(VerticalScroll):
         height: auto;
         color: $text-muted;
         margin-top: 1;
+    }
+    #form-preview.compact {
         max-height: 1;
         overflow: hidden;
         text-wrap: nowrap;
@@ -541,6 +546,7 @@ class FormPanel(VerticalScroll):
         def __init__(self, form: FormPanel, values: dict[str, object], *, preview: bool = False) -> None:
             self.form = form
             self.values = values
+            self.spec = form.spec
             self.preview = preview
             super().__init__()
 
@@ -690,6 +696,8 @@ class FormPanel(VerticalScroll):
         errors = self.validate(check_archive_exists=not preview)
         if errors:
             self._show_errors(errors)
+            if self._spec and self._spec.id == "cookies":
+                self.query_one("#form-validation").scroll_visible()
             return
         self._clear_errors()
         if self._spec is not None:
@@ -737,7 +745,16 @@ class FormPanel(VerticalScroll):
             elif field_spec.kind is FieldKind.TAB:
                 if value is None:
                     errors.append("Choose a browser tab")
+        if spec.id == "cookies":
+            try:
+                CookieScope.parse(self.values())
+            except ValueError as exc:
+                errors.append(str(exc))
         return errors
+
+    @property
+    def data_root(self) -> Path | None:
+        return self._data_root
 
     def values(self) -> dict[str, object]:
         spec = self._spec
@@ -755,7 +772,8 @@ class FormPanel(VerticalScroll):
     def _field_value(self, spec: FieldSpec) -> object:
         try:
             if spec.kind in (FieldKind.TEXT, FieldKind.NUMBER, FieldKind.PATH):
-                return self.query_one(f"#field-{spec.name}", Input).value.strip()
+                raw = self.query_one(f"#field-{spec.name}", Input).value
+                return raw if spec.name == "domain" else raw.strip()
             if spec.kind is FieldKind.ENGINE:
                 return self.query_one(f"#choice-{spec.name}", ChoiceList).value
             if spec.kind is FieldKind.BROWSER:
@@ -820,8 +838,9 @@ class FormPanel(VerticalScroll):
                 widgets.append(Label("- advanced options -", classes="adv-header advanced"))
                 advanced_header_done = True
             widgets.append(self._build_field(field_spec, preselect_profile))
-        widgets.append(Label("", id="form-validation"))
-        widgets.append(Static("", id="form-preview", markup=False))
+        layout = "" if spec.id == "cookies" else "compact"
+        widgets.append(Label("", id="form-validation", classes=layout))
+        widgets.append(Static("", id="form-preview", markup=False, classes=layout))
         preview_available = spec.id in OPERATION_PREVIEW_ACTIONS
         submit_label = "Confirm" if spec.destructive else "Run"
         if spec.id == "close-tab":

@@ -4,7 +4,7 @@ from typing import Any, ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
@@ -28,6 +28,16 @@ class ConfirmModal(ModalScreen[bool]):
     }
     #confirm-box.tab-confirm {
         padding: 0 1;
+    }
+    #confirm-box.cookie-confirm {
+        max-height: 100%;
+    }
+    #cookie-scope {
+        height: auto;
+        max-height: 4;
+    }
+    #cookie-scope #confirm-message {
+        margin-bottom: 0;
     }
     #confirm-title {
         color: $error;
@@ -97,7 +107,10 @@ class ConfirmModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         is_tab = self._spec.id == "close-tab"
-        with Vertical(id="confirm-box", classes="tab-confirm" if is_tab or self._prompt else None):
+        classes = "tab-confirm" if is_tab or self._prompt else ""
+        if self._spec.id == "cookies":
+            classes += " cookie-confirm"
+        with Vertical(id="confirm-box", classes=classes):
             title = (
                 self._prompt_title
                 if self._prompt
@@ -124,7 +137,11 @@ class ConfirmModal(ModalScreen[bool]):
                 )
             else:
                 message = f"Run 'profiledock {self._spec.label}' on '{self._target}'?"
-            yield Static(Text(message) if isinstance(message, str) else message, id="confirm-message")
+            content = Static(Text(message) if isinstance(message, str) else message, id="confirm-message")
+            if self._spec.id == "cookies":
+                yield VerticalScroll(content, id="cookie-scope")
+            else:
+                yield content
             if self._typed:
                 yield Input(placeholder=self._target, id="confirm-input")
                 yield Label("[Enter] confirm  ·  [Esc] cancel", id="confirm-hint")
@@ -164,6 +181,8 @@ class ConfirmModal(ModalScreen[bool]):
             typed_value = self.query_one("#confirm-input", Input).value.strip()
             if typed_value != self._target:
                 mismatch = f"'{typed_value or '(empty)'}' does not match '{self._target}' — type it exactly"
+                if self._spec.id == "cookies":
+                    mismatch = "Type DELETE ALL exactly to confirm."
                 self.query_one("#confirm-hint", Label).update(Text(mismatch, style="bold red"))
                 return
         self.dismiss(True)

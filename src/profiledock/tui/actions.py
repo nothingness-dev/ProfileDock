@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from ..models import Profile
+from .cookies import CookieScope
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -432,7 +433,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
         id="cookies",
         label="cookies",
-        description="Export cookies from browser RAM (or --load to import)",
+        description="List, export, import or delete cookies. Deletion requires confirmation.",
         group=Group.DATA.value,
         glyph="󰆓",
         glyph_fallback="k",
@@ -446,7 +447,9 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 placeholder="cookies.json (stdout if empty)",
                 argv="flag",
             ),
-            FieldSpec("domain", "Domain filter", FieldKind.TEXT, placeholder="example.com", argv="flag"),
+            FieldSpec(
+                "domain", "Domain filter", FieldKind.TEXT, placeholder="one.test, two.test", argv="repeat"
+            ),
             FieldSpec(
                 "session_only",
                 "Session only",
@@ -466,8 +469,15 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 "clear",
                 "Delete matches",
                 FieldKind.TOGGLE,
-                hint="delete instead of exporting",
-                argv="boolean",
+                hint="requires domains",
+                argv="none",
+            ),
+            FieldSpec(
+                "clear_all",
+                "Delete all",
+                FieldKind.TOGGLE,
+                hint="all cookies for this profile",
+                argv="none",
             ),
             FieldSpec(
                 "redact_values",
@@ -601,7 +611,11 @@ def _cli_flag(spec: FieldSpec) -> str:
 
 
 def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
-
+    if action.id == "cookies":
+        scope = CookieScope.parse(values)
+        if scope.clear:
+            raise ValueError("TUI only. Cookie deletion requires confirmation for the selected profile.")
+        values = {**values, "domain": list(scope.domains)}
     argv: list[str] = [action.id]
     tail: list[str] = []
     for spec in action.fields:

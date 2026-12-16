@@ -172,6 +172,21 @@ or launch eligibility changed. Once a batch begins, an approved profile that cha
 before its turn is skipped. The result shows which profiles started, were
 skipped, or failed.
 
+Open **Cookies** with `f`. Leave both deletion options off to list cookies
+without confirmation. Choose **Redact values** to hide cookie values. Enter
+an output path to export or an import path to load a file. For listing or
+export, `one.test, two.test` matches both domains and their subdomains.
+The PowerShell preview uses the active data root, full profile ID and
+`--domain one.test --domain two.test`. Leave the filter empty for all domains.
+URLs, whitespace-only filters and empty items such as `one.test,` are invalid.
+
+To delete cookies, remove import and export options and choose one mode.
+**Delete matches** requires domains. Review the profile and domains before
+confirming. **Delete all** requires an empty domain field and typing
+`DELETE ALL`. Press `Esc` to cancel. Review again if the target or filters
+change. Both modes show a TUI-only notice because CLI `cookies --clear`
+does not perform these confirmation checks.
+
 Choose **Preview** in the Delete, Backup, or Restore form to review targets,
 planned changes, and blockers before running the operation. **Back** returns to
 the form with your selections intact. Continuing from the preview rechecks the

@@ -107,7 +107,10 @@ def command_preview(
             values = {**values, "tabs": DEFAULT_LAUNCH_TABS}
 
     root = str(data_root)
-    action_args = build_argv(action, values)
+    try:
+        action_args = build_argv(action, values)
+    except ValueError as exc:
+        return str(exc)
     if os.name != "nt":
         return shlex.join(["profiledock", "--data-root", root, *action_args])
 

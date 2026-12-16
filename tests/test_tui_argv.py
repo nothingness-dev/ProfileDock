@@ -290,6 +290,8 @@ def test_argv_never_contains_sentinels():
                 values[field_spec.name] = []
             else:
                 values[field_spec.name] = field_spec.default or "x"
+        if action.id == "cookies":
+            values["load"] = ""
         argv = build_argv(action, values)
         assert ALL_PROFILES not in argv, f"{action.id}: sentinel leaked into argv"
         assert "__" not in " ".join(t for t in argv if t.startswith("-")), f"{action.id}: sentinel in flags"

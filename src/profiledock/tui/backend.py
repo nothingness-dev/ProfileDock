@@ -61,6 +61,7 @@ from ..storage import StorageError
 from ..validation import ValidationError, validate_url
 from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
+from .cookies import CookieDeletion, CookieScope
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -938,69 +939,7 @@ def _screenshot(paths: DataPaths, profile: Profile, values: dict[str, object]) -
     return body
 
 
-def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    from ..commands.automation import (
-        _apply_cookie_filters,
-        _cookie_domain_summary,
-        _cookies_to_netscape,
-        _parse_cookie_file,
-        _write_private_text,
-    )
-
-    profile = _resolve_profile(manager, values)
-    output_raw = str(values.get("output") or "").strip()
-    load_raw = str(values.get("load") or "").strip()
-    if bool(values.get("clear")):
-        if load_raw or output_raw:
-            raise BackendError("--clear cannot be combined with --load or --output", "invalid_input")
-        if (
-            values.get("session_only")
-            or values.get("redact_values")
-            or str(values.get("format") or "json").lower() != "json"
-        ):
-            raise BackendError("--clear cannot be combined with export options", "invalid_input")
-        return _cookies_clear(paths, manager, profile, values)
-    format_name = str(values.get("format") or "json").strip().lower()
-    if format_name not in {"json", "netscape"}:
-        raise BackendError(
-            f"unsupported format '{format_name}' (expected 'json' or 'netscape')", "invalid_input"
-        )
-    use_netscape = format_name == "netscape"
-
-    if load_raw:
-        if output_raw:
-            raise BackendError("--load and --output are mutually exclusive", "invalid_input")
-        if values.get("domain") or values.get("session_only") or values.get("redact_values"):
-            raise BackendError("--load cannot be combined with export filters", "invalid_input")
-        source = Path(load_raw).expanduser()
-        if not source.is_file():
-            raise BackendError(
-                f"cannot read cookie file: '{source}' does not exist or is not a file", "invalid_input"
-            )
-        try:
-            set_cookies = _parse_cookie_file(source.read_text(encoding="utf-8"), source)
-        except (ValueError, OSError) as exc:
-            raise BackendError(f"invalid cookie file '{source}': {exc}", "invalid_input") from exc
-        try:
-            res = send_controller_command(
-                profile.data_dir,
-                cmd="set_cookies",
-                args={"set_cookies": set_cookies},
-                runtime_dir=paths.runtime_dir / profile.id,
-                auto_start_headless=True,
-                **_identity_preset_kwargs(profile),
-            )
-        except Exception as exc:
-            category = getattr(exc, "category", None) or error_category(str(exc))
-            raise BackendError(str(exc), category) from exc
-        added = int(res.get("added", len(set_cookies)))
-        total = int(res.get("total_cookies", added))
-        return (
-            Text("Imported ", style="green")
-            .append(f"{added}", style="bold")
-            .append(f" cookie(s) into '{profile.name}' (jar now holds {total}).")
-        )
-
+def _read_cookies(paths: DataPaths, profile: Profile) -> list[dict[str, Any]]:
     try:
         res = send_controller_command(
             profile.data_dir,
@@ -1010,15 +949,77 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
             auto_start_headless=True,
             **_identity_preset_kwargs(profile),
         )
-    except Exception as exc:
-        category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+        cookies = res["cookies"]
+        if not isinstance(cookies, list) or not all(isinstance(item, dict) for item in cookies):
+            raise ValueError
+        return cookies
+    except Exception:
+        raise BackendError(
+            "Could not read cookies. Check the browser session.", "browser_launch_failed"
+        ) from None
 
-    domain_raw = str(values.get("domain") or "").strip()
-    domains = [d.strip() for d in domain_raw.split(",") if d.strip()] if domain_raw else None
+
+def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
+    from ..commands.automation import (
+        _apply_cookie_filters,
+        _cookie_domain_summary,
+        _cookies_to_netscape,
+        _parse_cookie_file,
+        _write_private_text,
+    )
+
+    try:
+        scope = CookieScope.parse(values)
+    except ValueError as exc:
+        raise BackendError(str(exc), "invalid_input") from exc
+    try:
+        profile = manager.get(str(values.get("profile") or ""))
+    except ProfileNotFoundError:
+        raise BackendError("Selected profile no longer exists.", "not_found") from None
+    if scope.clear:
+        approval = values.get("_approval")
+        if approval != CookieDeletion.for_profile(paths.root, profile, scope):
+            raise BackendError("Review and confirm cookie deletion again.", "invalid_input")
+        return _cookies_clear(paths, manager, profile, scope)
+    output_raw = str(values.get("output") or "").strip()
+    load_raw = str(values.get("load") or "").strip()
+    format_name = str(values.get("format") or "json").strip().lower()
+    use_netscape = format_name == "netscape"
+
+    if load_raw:
+        source = Path(load_raw).expanduser()
+        if not source.is_file():
+            raise BackendError(
+                f"cannot read cookie file: '{source}' does not exist or is not a file", "invalid_input"
+            )
+        try:
+            set_cookies = _parse_cookie_file(source.read_text(encoding="utf-8"), source)
+        except (ValueError, OSError):
+            raise BackendError("Could not read cookie file. Check its format.", "invalid_input") from None
+        try:
+            res = send_controller_command(
+                profile.data_dir,
+                cmd="set_cookies",
+                args={"set_cookies": set_cookies},
+                runtime_dir=paths.runtime_dir / profile.id,
+                auto_start_headless=True,
+                **_identity_preset_kwargs(profile),
+            )
+            added = int(res.get("added", len(set_cookies)))
+            total = int(res.get("total_cookies", added))
+        except Exception:
+            raise BackendError(
+                "Cookie import failed. Check the browser session.", "browser_launch_failed"
+            ) from None
+        return (
+            Text("Imported ", style="green")
+            .append(f"{added}", style="bold")
+            .append(f" cookie(s) into '{profile.name}' (jar now holds {total}).")
+        )
+
     cookies_list = _apply_cookie_filters(
-        res.get("cookies", []),
-        domains=domains,
+        _read_cookies(paths, profile),
+        domains=list(scope.domains),
         session_only=bool(values.get("session_only")),
     )
     if bool(values.get("redact_values")):
@@ -1047,59 +1048,42 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
     return body
 
 
-def _cookies_clear(
-    paths: DataPaths, manager: ProfileManager, profile: Any, values: dict[str, object]
-) -> Text:
+def _cookies_clear(paths: DataPaths, manager: ProfileManager, profile: Profile, scope: CookieScope) -> Text:
     from ..commands.automation import _apply_cookie_filters
 
-    domain_raw = str(values.get("domain") or "").strip()
-    domains = [d.strip() for d in domain_raw.split(",") if d.strip()] if domain_raw else None
-    try:
-        res = send_controller_command(
-            profile.data_dir,
-            cmd="cookies",
-            args={},
-            runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
-            **_identity_preset_kwargs(profile),
-        )
-    except Exception as exc:
-        category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
-    entries: list[dict[str, Any]] = []
-    matches = _apply_cookie_filters(res.get("cookies", []), domains=domains, session_only=False)
+    matches = _apply_cookie_filters(
+        _read_cookies(paths, profile), domains=list(scope.domains), session_only=False
+    )
     if any(cookie.get("partitionKey") for cookie in matches):
         raise BackendError("partitioned cookie deletion is not supported", "invalid_input")
-    for cookie in matches:
-        name = cookie.get("name")
-        if not isinstance(name, str) or not name:
-            continue
-        entry: dict[str, Any] = {"name": name}
-        if cookie.get("domain"):
-            entry["domain"] = cookie["domain"]
-        elif cookie.get("url"):
-            entry["url"] = cookie["url"]
-        else:
-            continue
-        if cookie.get("path"):
-            entry["path"] = cookie["path"]
-        entries.append(entry)
+    keys = ("name", "domain", "path")
+    if any(not isinstance(c.get(k), str) or not c[k] for c in matches for k in keys):
+        raise BackendError("Incomplete cookie identity. No cookies deleted.", "invalid_input")
+    entries = [{key: c[key] for key in keys} for c in matches]
     if not entries:
         return Text("No matching cookies to delete.", style="dim")
+    try:
+        current = manager.get(profile.id)
+    except ProfileNotFoundError:
+        raise BackendError("Selected profile no longer exists.", "not_found") from None
+    if current != profile:
+        raise BackendError("Profile changed. Review cookie deletion again.", "invalid_input")
     try:
         deleted = send_controller_command(
             profile.data_dir,
             cmd="delete_cookies",
             args={"delete_cookies": entries},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
+            auto_start_headless=False,
             **_identity_preset_kwargs(profile),
         )
-    except Exception as exc:
-        category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
-    removed = int(deleted.get("deleted", 0))
-    total = int(deleted.get("total_cookies", 0))
+        removed = int(deleted["deleted"])
+        total = int(deleted["total_cookies"])
+    except Exception:
+        raise BackendError(
+            "Cookie deletion could not be verified. Check the browser before retrying.",
+            "cookie_delete_failed",
+        ) from None
     return (
         Text("Deleted ", style="green")
         .append(f"{removed}", style="bold")

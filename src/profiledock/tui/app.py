@@ -23,6 +23,7 @@ from .actions import (
     ActionSpec,
     profile_matches,
 )
+from .cookies import CookieDeletion, CookieScope
 from .preview import command_preview
 from .widgets import (
     CommandDeck,
@@ -533,7 +534,14 @@ class ProfileDockApp(App[None]):
                 return backend.run_tag_launch(paths, batch, progress)
             return backend.run_action(paths, spec.id, values)
 
-        self._launch_worker(run, lambda result: self._apply_result(result, preview), group="action")
+        def deliver(result: backend.ActionResult) -> None:
+            if spec.id == "cookies" and (self._mode != Mode.OUTPUT or self._paths is not paths):
+                self._busy = False
+                output.show_body(Text())
+                return
+            self._apply_result(result, preview)
+
+        self._launch_worker(run, deliver, group="action")
 
     def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
         self._busy = False
@@ -654,8 +662,25 @@ class ProfileDockApp(App[None]):
 
     def on_form_panel_submitted(self, event: FormPanel.Submitted) -> None:
         spec = event.form.spec
-        if spec is None or self._mode != Mode.FORM or self._pending is not None:
+        if spec is None or event.spec is not spec or self._mode != Mode.FORM or self._pending is not None:
             return
+        if spec.id == "cookies":
+            if event.form.values() != event.values or self._paths is None:
+                return
+            if event.form.data_root != self._paths.root:
+                self.notify("Data root changed. Reopen Cookies.", severity="error")
+                return
+            scope = CookieScope.parse(event.values)
+            if scope.clear:
+                profile = next(
+                    (row.profile for row in self._rows if row.profile_id == event.values["profile"]), None
+                )
+                if profile is None:
+                    self.notify("Profile unavailable. Reopen Cookies.", severity="error")
+                    return
+                deletion = CookieDeletion.for_profile(self._paths.root, profile, scope)
+                self._confirm_cookies(spec, event.values, deletion)
+                return
         if event.form.tab_picker is not None and event.form.values() != event.values:
             return
         if event.preview or spec.id == "launch-tag":
@@ -666,6 +691,25 @@ class ProfileDockApp(App[None]):
 
     def on_form_panel_tabs_requested(self, event: FormPanel.TabsRequested) -> None:
         self._request_tab_choices(event.form)
+
+    def _confirm_cookies(self, spec: ActionSpec, values: dict[str, object], deletion: CookieDeletion) -> None:
+        all_cookies = deletion.scope.clear_all
+        prompt = f"Profile: {deletion.name} ({deletion.profile_id})\n"
+        prompt += (
+            "All cookies will be removed. Type DELETE ALL to confirm."
+            if all_cookies
+            else "Domains and subdomains: " + ", ".join(deletion.scope.domains)
+        )
+        modal = ConfirmModal(
+            spec,
+            "DELETE ALL",
+            typed=all_cookies,
+            prompt=prompt,
+            prompt_title="Delete ALL cookies?" if all_cookies else "Delete matching cookies?",
+            prompt_action="Delete",
+        )
+        self._pending = (spec, {**values, "_approval": deletion}, None)
+        self.push_screen(modal, self._on_confirmed)
 
     def _confirm_action(
         self, spec: ActionSpec, values: dict[str, object], approved: backend.ActionPreview | None = None
@@ -696,6 +740,19 @@ class ProfileDockApp(App[None]):
         self._pending = None
         if not confirmed:
             return
+        if spec.id == "cookies":
+            form = self.query_one("#form-pane", FormPanel)
+            deletion = values["_approval"]
+            if (
+                self._mode != Mode.FORM
+                or form.spec is not spec
+                or not isinstance(deletion, CookieDeletion)
+                or self._paths is None
+                or self._paths.root != deletion.root
+                or {**form.values(), "_approval": deletion} != values
+            ):
+                self.notify("Cookie request changed. Review and submit again.", severity="warning")
+                return
         if spec.id == "close-tab":
             form = self.query_one("#form-pane", FormPanel)
             if self._mode != Mode.FORM or form.spec is not spec:
