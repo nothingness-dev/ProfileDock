@@ -307,6 +307,8 @@ class ProfileDockApp(App[None]):
 
     def _apply_rows(self, rows: list[backend.ProfileRow]) -> None:
         self._rows = rows
+        if self._mode == Mode.FORM:
+            self.query_one("#form-pane", FormPanel).check_profiles(rows)
         self._update_header()
         self._refresh_rail(refresh_cards=True)
 
@@ -365,7 +367,7 @@ class ProfileDockApp(App[None]):
         title = f"Profile: {row.name}"
 
         def deliver(entries: list[tuple[str, Text]]) -> None:
-            if generation == self._cards_generation:
+            if generation == self._cards_generation and paths is self._paths:
                 cards.show_entries(title, row.profile.tags, entries)
 
         self._launch_worker(
@@ -436,7 +438,7 @@ class ProfileDockApp(App[None]):
         self.query_one("#app-footer", FooterBar).set_context(crumbs, chips)
 
     async def begin_action(self, spec: ActionSpec, preselect: str | None = None) -> None:
-        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
+        if self._busy or self._pending is not None or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
             return
         self._last_spec = spec
         if spec.instant:
@@ -487,14 +489,21 @@ class ProfileDockApp(App[None]):
         generation = self._tabs_generation
         picker.begin_refresh(profile_id, stale=stale)
         paths = self._paths
-        if not profile_id or paths is None:
-            if paths is None:
-                picker.show_listing(backend.TabListing(message="Data root unavailable."))
+        selected = form.values().get("_selection")
+        if (
+            not profile_id
+            or paths is None
+            or form.data_root != paths.root
+            or not isinstance(selected, backend.ProfileSelection)
+        ):
+            if profile_id or paths is None:
+                picker.show_listing(backend.TabListing(message="Profile unavailable. Reopen this form."))
             return
 
         def deliver(listing: backend.TabListing) -> None:
             if (
                 generation == self._tabs_generation
+                and self._paths is paths
                 and self._mode == Mode.FORM
                 and form.tab_picker is picker
                 and form.tab_profile_id == profile_id
@@ -503,7 +512,7 @@ class ProfileDockApp(App[None]):
                 picker.show_listing(listing)
 
         self._launch_worker(
-            lambda: backend.list_tab_choices(paths, profile_id),
+            lambda: backend.list_tab_choices(paths, profile_id, selected.identity),
             deliver,
             group="tabs",
         )
@@ -535,11 +544,14 @@ class ProfileDockApp(App[None]):
             return backend.run_action(paths, spec.id, values)
 
         def deliver(result: backend.ActionResult) -> None:
-            if spec.id == "cookies" and (self._mode != Mode.OUTPUT or self._paths is not paths):
+            if self._mode != Mode.OUTPUT or self._paths is not paths:
                 self._busy = False
                 output.show_body(Text())
                 return
-            self._apply_result(result, preview)
+            if spec.id == "delete" or result.category in ("not_found", "conflict"):
+                self._apply_result(result, "")
+            else:
+                self._apply_result(result, preview)
 
         self._launch_worker(run, deliver, group="action")
 
@@ -600,12 +612,16 @@ class ProfileDockApp(App[None]):
         if self._operation_review is not review or self._mode != Mode.PREVIEW:
             return
         form = self.query_one("#form-pane", FormPanel)
+        if self._paths is None or self._paths.root != form.data_root:
+            self._back_from_preview()
+            self.notify("Data root changed. Reopen the form.", severity="error")
+            return
         if form.spec is not review.spec or form.values() != review.values:
             self._back_from_preview()
             return
         if approved is not None and result == approved and not result.plan.blockers:
             self._operation_review = None
-            self._execute(review.spec, review.values, batch=result.tag_batch)
+            self._execute(review.spec, {**review.values, "_plan": result.plan}, batch=result.tag_batch)
             return
         review.result = result
         self.query_one("#output-pane", OutputPane).show_body(
@@ -656,20 +672,26 @@ class ProfileDockApp(App[None]):
             self._mode == Mode.BROWSE
             and event.row is not None
             and current is not None
-            and current.profile_id == event.row.profile_id
+            and current.profile.identity == event.row.profile.identity
         ):
             await self.begin_action(ACTIONS_BY_ID["launch"], preselect=event.row.profile_id)
 
     def on_form_panel_submitted(self, event: FormPanel.Submitted) -> None:
         spec = event.form.spec
-        if spec is None or event.spec is not spec or self._mode != Mode.FORM or self._pending is not None:
+        if (
+            spec is None
+            or event.context is not event.form.context
+            or event.spec is not spec
+            or self._mode != Mode.FORM
+            or self._pending is not None
+        ):
+            return
+        if event.form.values() != event.values or self._busy:
+            return
+        if self._paths is None or event.form.data_root != self._paths.root:
+            self.notify("Data root changed. Reopen the form.", severity="error")
             return
         if spec.id == "cookies":
-            if event.form.values() != event.values or self._paths is None:
-                return
-            if event.form.data_root != self._paths.root:
-                self.notify("Data root changed. Reopen Cookies.", severity="error")
-                return
             scope = CookieScope.parse(event.values)
             if scope.clear:
                 profile = next(
@@ -681,8 +703,6 @@ class ProfileDockApp(App[None]):
                 deletion = CookieDeletion.for_profile(self._paths.root, profile, scope)
                 self._confirm_cookies(spec, event.values, deletion)
                 return
-        if event.form.tab_picker is not None and event.form.values() != event.values:
-            return
         if event.preview or spec.id == "launch-tag":
             if spec.id in OPERATION_PREVIEW_ACTIONS:
                 self._preview_operation(spec, event.values)
@@ -718,7 +738,8 @@ class ProfileDockApp(App[None]):
             raw_target = str(
                 values.get("profile") or values.get("archive") or values.get("target") or ""
             ).strip()
-            target = next((row.name for row in self._rows if row.profile_id == raw_target), raw_target)
+            selection = values.get("_selection")
+            target = selection.name if isinstance(selection, backend.ProfileSelection) else raw_target
             if approved is not None and spec.id == "delete":
                 target = str(approved.plan.actions[0]["name"])
             if spec.id == "close-tab":
@@ -726,8 +747,21 @@ class ProfileDockApp(App[None]):
                 if not isinstance(choice, backend.TabChoice):
                     return
                 title = choice.title or "(untitled)"
-                target = f"Profile: {target}\nTab {choice.index}: {title}\n{choice.url}"
-            modal = ConfirmModal(spec, target or "all profiles", typed=spec.id == "delete")
+                target = f"Profile: {raw_target} ({target})\nTab {choice.index}: {title}\n{choice.url}"
+            if spec.id == "delete":
+                modal = ConfirmModal(
+                    spec,
+                    target,
+                    typed=True,
+                    prompt_title=f"Delete profile {raw_target}?",
+                    prompt=(
+                        f"Delete '{target}' and all browser data permanently?\n"
+                        "Type the profile name to confirm."
+                    ),
+                    prompt_action="Delete",
+                )
+            else:
+                modal = ConfirmModal(spec, target or "all profiles")
             self._pending = (spec, values, approved)
             self.push_screen(modal, self._on_confirmed)
             return
@@ -740,26 +774,19 @@ class ProfileDockApp(App[None]):
         self._pending = None
         if not confirmed:
             return
-        if spec.id == "cookies":
-            form = self.query_one("#form-pane", FormPanel)
-            deletion = values["_approval"]
-            if (
-                self._mode != Mode.FORM
-                or form.spec is not spec
-                or not isinstance(deletion, CookieDeletion)
-                or self._paths is None
-                or self._paths.root != deletion.root
-                or {**form.values(), "_approval": deletion} != values
-            ):
-                self.notify("Cookie request changed. Review and submit again.", severity="warning")
-                return
-        if spec.id == "close-tab":
-            form = self.query_one("#form-pane", FormPanel)
-            if self._mode != Mode.FORM or form.spec is not spec:
-                return
-            if form.values() != values:
+        form = self.query_one("#form-pane", FormPanel)
+        expected = {key: value for key, value in values.items() if key != "_approval"}
+        if (
+            self._mode != (Mode.PREVIEW if approved is not None else Mode.FORM)
+            or form.spec is not spec
+            or self._paths is None
+            or self._paths.root != form.data_root
+            or form.values() != expected
+        ):
+            if spec.id == "close-tab":
                 self._request_tab_choices(form, stale=True)
-                return
+            self.notify("Request changed. Review and submit again.", severity="warning")
+            return
         self._run_confirmed_action(spec, values, approved)
 
     def _run_confirmed_action(

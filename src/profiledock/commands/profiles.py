@@ -13,6 +13,7 @@ from ..cli_support import (
     selected_paths,
 )
 from ..logger import generate_correlation_id, write_log_entry
+from ..process_manager import ProfileRunningError
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..storage import StorageError
 from ..validation import ValidationError
@@ -144,8 +145,10 @@ def rename_command(
     if not clean_name:
         fail("profile name cannot be empty")
     try:
-        old_name = _get_manager().resolve(profile_id).name
-        profile = _get_manager().rename(profile_id, clean_name)
+        manager = _get_manager()
+        selected = manager.resolve(profile_id)
+        old_name = selected.name
+        profile = manager.rename(selected, clean_name)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
     typer.echo(f"Renamed profile to '{profile.name}' ({profile.id})")
@@ -181,13 +184,15 @@ def delete_command(
     corr_id = generate_correlation_id()
     paths = selected_paths()
     try:
-        profile = _get_manager().resolve(profile_id)
+        manager = _get_manager()
+        profile = manager.resolve(profile_id)
         if is_running(profile.data_dir, runtime_path(profile)):
             fail("profile is running; close it first")
         if not yes and not confirm(f"Delete profile '{profile.name}' and all browser data?"):
             raise typer.Abort()
-        _get_manager().delete(profile.id)
+        manager.delete(profile)
     except (
+        ProfileRunningError,
         ProfileNotFoundError,
         AmbiguousProfileError,
         StorageError,

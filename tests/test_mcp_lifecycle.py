@@ -105,7 +105,7 @@ def test_mcp_auto_start_honors_full_launch_preset(lifecycle_env, tool, arguments
         locale="en-GB",
         timezone="Europe/London",
     )
-    env.mark.assert_called_once_with(env.profile.id)
+    env.mark.assert_called_once_with(env.profile.id, exact=True, expected=env.profile.identity)
     assert env.manager.resolve(env.profile.id).last_launched_at is not None
     assert env.send.call_args.kwargs["cmd"] == command
     assert env.send.call_args.kwargs["auto_start_headless"] is False
@@ -339,7 +339,7 @@ def test_mcp_explicit_direct_launch_still_honors_preset(lifecycle_env):
         ],
     )
     env.start.assert_not_called()
-    env.mark.assert_called_once_with(env.profile.id)
+    env.mark.assert_called_once_with(env.profile.id, exact=True, expected=env.profile.identity)
 
 
 def test_mcp_session_loss_during_command_does_not_trigger_replacement_launch(lifecycle_env):
@@ -359,7 +359,7 @@ def test_mcp_command_failure_keeps_successful_launch_recorded(lifecycle_env):
     with pytest.raises(BrowserLaunchError, match="navigation failed"):
         env.dispatcher.call_tool("profile_eval", {"profile_id": env.profile.id, "script": "1+1"})
     env.start.assert_called_once()
-    env.mark.assert_called_once_with(env.profile.id)
+    env.mark.assert_called_once_with(env.profile.id, exact=True, expected=env.profile.identity)
 
 
 def test_mcp_pdf_headed_session_error_does_not_restart_or_leak_capture_file(lifecycle_env):

@@ -63,10 +63,15 @@ def _resolve_launch_options(
     user_agent: str | None = None,
     locale: str | None = None,
     timezone: str | None = None,
+    *,
+    selected: "Profile | None" = None,
 ) -> _LaunchOptions:
     from ..launch_service import resolve_launch_tabs
 
-    profile = _get_manager().resolve(profile_id)
+    manager = _get_manager()
+    profile = manager.resolve(profile_id) if selected is None else manager.get(profile_id)
+    if selected is not None and selected.identity != profile.identity:
+        raise ProfileNotFoundError("Selected profile changed. Review the batch again.")
     target_tabs = tabs
     if target_tabs is None:
         target_tabs = resolve_launch_tabs(profile, None)
@@ -112,8 +117,10 @@ def set_engine_command(
     if clean_engine not in ("direct", "playwright"):
         fail("engine must be 'direct' or 'playwright'")
     try:
-        old_engine = _get_manager().resolve(profile_id).engine
-        profile = _get_manager().set_engine(profile_id, clean_engine)
+        manager = _get_manager()
+        selected = manager.resolve(profile_id)
+        old_engine = selected.engine
+        profile = manager.set_engine(selected, clean_engine)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
     typer.echo(f"Set engine to '{clean_engine}' for profile '{profile.name}' ({profile.id})")
@@ -172,7 +179,7 @@ def proxy_test_command(
         try:
             profile = manager.resolve(profile_id)
             if effective_proxy is None:
-                effective_proxy = manager.get_launch_config(profile.id).proxy
+                effective_proxy = profile.launch_config.proxy if profile.launch_config else None
         except (
             ProfileNotFoundError,
             AmbiguousProfileError,
@@ -213,8 +220,8 @@ def proxy_test_command(
         if not updates:
             fail("no timezone/locale suggestion available to write")
         try:
-            manager.update_launch_config(profile_to_write.id, **updates)
-        except (StorageError, ValidationError, ValueError) as exc:
+            manager.update_launch_config(profile_to_write, **updates)
+        except (ProfileNotFoundError, StorageError, ValidationError, ValueError) as exc:
             fail_exception(exc)
         written = ", ".join(f"{k}={v}" for k, v in updates.items())
         typer.echo(f"updated preset for '{profile_to_write.name}': {written}")
@@ -438,7 +445,7 @@ def launch_command(
 
     if wait_timeout <= 0:
         fail("wait timeout must be greater than 0")
-    batch_profiles: list[str] | None = None
+    batch_profiles: list[Profile] | None = None
     if tag is not None or all_profiles:
         if profile_id is not None:
             fail("cannot specify both a profile identifier and --tag/--all")
@@ -465,7 +472,7 @@ def launch_command(
             else:
                 typer.echo(f"No profiles found for {scope}.")
             return
-        batch_profiles = [profile.id for profile in profiles]
+        batch_profiles = profiles
     if profile_id is None and batch_profiles is None:
         fail("must specify a profile identifier or use --tag/--all")
     if json_output and batch_profiles is None:
@@ -590,7 +597,7 @@ def launch_command(
         fail_exception(exc)
 
     try:
-        _get_manager().mark_launched(profile.id)
+        _get_manager().mark_launched(profile.id, exact=True, expected=profile.identity)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValueError) as exc:
         typer.echo(f"Warning: browser launched but launch timestamp was not saved: {exc}", err=True)
     if active_engine == "playwright":
@@ -601,7 +608,7 @@ def launch_command(
 
 
 def _launch_batch(
-    profile_ids: list[str],
+    profiles: list["Profile"],
     *,
     tabs: int | None,
     engine: str | None,
@@ -620,10 +627,11 @@ def _launch_batch(
     from ..cli import runtime_path, start_controller, start_direct_chrome
 
     outcomes: list[dict[str, Any]] = []
-    for profile_id in profile_ids:
+    for selected in profiles:
+        profile_id = selected.id
         try:
             opts = _resolve_launch_options(
-                profile_id, tabs, engine, browser, url, proxy, user_agent, locale, timezone
+                profile_id, tabs, engine, browser, url, proxy, user_agent, locale, timezone, selected=selected
             )
         except (
             ProfileNotFoundError,

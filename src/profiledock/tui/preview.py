@@ -73,6 +73,8 @@ def command_preview(
 ) -> str:
     if data_root is None:
         return "Data root unavailable."
+    if action.id == "delete" and values.get("_selection"):
+        return "TUI only. Delete checks the selected profile and requires its name."
     if action.id == "launch-preset":
         return PRESET_SAVE_NOTICE
     if action.id == "edit-tags":

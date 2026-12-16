@@ -17,6 +17,7 @@ from .models import (
     LaunchConfig,
     MetadataDocument,
     Profile,
+    ProfileIdentity,
     migrate_metadata_value,
 )
 from .validation import ValidationError, validate_metadata_document
@@ -35,6 +36,10 @@ class MetadataUnreadableError(StorageError):
 
 
 class MetadataLockedError(StorageError):
+    pass
+
+
+class ProfileChangedError(StorageError):
     pass
 
 
@@ -374,8 +379,15 @@ def remove_profile_atomic(
     path: str | Path = "profiles.json",
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
+    *,
+    before_remove: Callable[[Profile], None] | None = None,
 ) -> MetadataDocument:
     def _remove(doc: MetadataDocument) -> MetadataDocument:
+        if before_remove is not None:
+            current = next((p for p in doc.profiles if p.id == profile_id), None)
+            if current is None:
+                raise ProfileChangedError("Selected profile no longer exists.")
+            before_remove(current)
         new_profiles = [p for p in doc.profiles if p.id != profile_id]
         return MetadataDocument(schema_version=doc.schema_version, profiles=new_profiles)
 
@@ -388,8 +400,14 @@ def _mutate_profile_atomic(
     path: str | Path,
     profile_root: str | Path,
     backup_path: str | Path | None = None,
+    *,
+    expected: ProfileIdentity | None = None,
 ) -> MetadataDocument:
     def _apply(doc: MetadataDocument) -> MetadataDocument:
+        if expected is not None and not any(
+            p.id == profile_id and p.identity == expected for p in doc.profiles
+        ):
+            raise ProfileChangedError("Selected profile changed or was removed. Select it again.")
         new_profiles = [mutate(p) if p.id == profile_id else p for p in doc.profiles]
         return MetadataDocument(schema_version=doc.schema_version, profiles=new_profiles)
 
@@ -402,9 +420,11 @@ def rename_profile_atomic(
     path: str | Path = "profiles.json",
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
+    *,
+    expected: ProfileIdentity | None = None,
 ) -> MetadataDocument:
     return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, name=new_name), path, profile_root, backup_path
+        profile_id, lambda p: replace(p, name=new_name), path, profile_root, backup_path, expected=expected
     )
 
 
@@ -414,9 +434,16 @@ def mark_launched_atomic(
     path: str | Path = "profiles.json",
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
+    *,
+    expected: ProfileIdentity | None = None,
 ) -> MetadataDocument:
     return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, last_launched_at=launched_at), path, profile_root, backup_path
+        profile_id,
+        lambda p: replace(p, last_launched_at=launched_at),
+        path,
+        profile_root,
+        backup_path,
+        expected=expected,
     )
 
 
@@ -426,9 +453,11 @@ def set_engine_atomic(
     path: str | Path = "profiles.json",
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
+    *,
+    expected: ProfileIdentity | None = None,
 ) -> MetadataDocument:
     return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, engine=engine), path, profile_root, backup_path
+        profile_id, lambda p: replace(p, engine=engine), path, profile_root, backup_path, expected=expected
     )
 
 
@@ -439,6 +468,7 @@ def set_tags_atomic(
     profile_root: str | Path = "profiles",
     backup_path: str | Path | None = None,
     *,
+    expected: ProfileIdentity | None = None,
     expected_tags: tuple[str, ...] | None = None,
 ) -> MetadataDocument:
     def update(profile: Profile) -> Profile:
@@ -446,7 +476,7 @@ def set_tags_atomic(
             raise ProfileTagsConflictError("Profile tags changed since they were loaded.")
         return replace(profile, tags=tags)
 
-    return _mutate_profile_atomic(profile_id, update, path, profile_root, backup_path)
+    return _mutate_profile_atomic(profile_id, update, path, profile_root, backup_path, expected=expected)
 
 
 def set_launch_config_atomic(

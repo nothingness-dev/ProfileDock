@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from profiledock.cli import app
+from profiledock.models import Profile
 from profiledock.process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
@@ -291,16 +292,9 @@ def test_is_matching_process_rejects_garbage_identity():
 
 def test_playwright_launch_defaults_to_visible_and_passes_timeouts(tmp_path):
     (tmp_path / "browser-data").mkdir()
-    profile = type(
-        "Profile",
-        (),
-        {
-            "id": "abc123",
-            "name": "Test",
-            "data_dir": str(tmp_path / "browser-data"),
-            "engine": "playwright",
-        },
-    )()
+    profile = Profile(
+        "abc123", "Test", "2026-01-01T00:00:00+00:00", str(tmp_path / "browser-data"), engine="playwright"
+    )
     with (
         patch("profiledock.cli.manager") as mock_manager,
         patch("profiledock.cli.start_controller") as mock_start,

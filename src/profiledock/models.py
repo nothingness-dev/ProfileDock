@@ -191,6 +191,13 @@ class LaunchConfig:
         )
 
 
+@dataclass(frozen=True)
+class ProfileIdentity:
+    profile_id: str
+    created_at: str
+    data_dir: str
+
+
 @dataclass
 class Profile:
     id: str
@@ -201,6 +208,10 @@ class Profile:
     engine: str | None = None
     launch_config: LaunchConfig | None = None
     tags: list[str] = field(default_factory=list)
+
+    @property
+    def identity(self) -> ProfileIdentity:
+        return ProfileIdentity(self.id, self.created_at, self.data_dir)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

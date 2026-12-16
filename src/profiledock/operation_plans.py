@@ -14,7 +14,7 @@ from .data_root import (
     ensure_within_root,
     validate_path_component,
 )
-from .models import Profile
+from .models import Profile, ProfileIdentity
 from .process_manager import is_active_for_mutation
 from .profile_manager import resolve_profile
 from .profile_reader import load_profiles_read_only
@@ -27,6 +27,7 @@ class OperationPlan:
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     archive_digest: str = field(default="", repr=False)
+    targets: dict[str, tuple[ProfileIdentity, str] | None] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -64,13 +65,13 @@ def _active(plan: OperationPlan, paths: DataPaths, profile: Profile) -> None:
         plan.blockers.append(f"profile '{profile.name}' ({profile.id}) has active or ambiguous runtime state")
 
 
-def plan_delete(paths: DataPaths, identifier: str) -> OperationPlan:
-    profile = resolve_profile(load_profiles_read_only(paths), identifier)
+def plan_delete(paths: DataPaths, identifier: str, *, exact: bool = False) -> OperationPlan:
+    profile = resolve_profile(load_profiles_read_only(paths), identifier, exact=exact)
     root, runtime = _managed_profile(paths, profile)
     for directory in (root, runtime):
         if directory.exists():
             ensure_tree_safe(directory, paths.root)
-    plan = OperationPlan("delete")
+    plan = OperationPlan("delete", targets={profile.id: (profile.identity, profile.name)})
     _active(plan, paths, profile)
     plan.actions.append(
         {
@@ -92,6 +93,8 @@ def plan_backup(
     force: bool = False,
     exclude_cache: bool = False,
     passphrase: str | None = None,
+    *,
+    exact: bool = False,
 ) -> OperationPlan:
     from .backup import _collect_profile_files, validate_backup_output
     from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES
@@ -101,7 +104,7 @@ def plan_backup(
     profiles = load_profiles_read_only(paths)
     if not all_profiles:
         assert identifier is not None
-        profiles = [resolve_profile(profiles, identifier)]
+        profiles = [resolve_profile(profiles, identifier, exact=exact)]
     if not profiles:
         raise ValueError("no profiles found to backup")
     destination = validate_backup_output(paths, output, force)
@@ -116,6 +119,7 @@ def plan_backup(
     )
     total = 0
     for profile in profiles:
+        plan.targets[profile.id] = (profile.identity, profile.name)
         _active(plan, paths, profile)
         files = _collect_profile_files(Path(profile.data_dir), exclude_cache)
         sizes = [(Path(profile.data_dir) / relative).stat().st_size for relative in files]
@@ -171,6 +175,7 @@ def plan_restore(
         if root.exists():
             ensure_tree_safe(root, paths.root)
         existing = by_id.get(pid)
+        plan.targets[pid] = (existing.identity, existing.name) if existing else None
         operation = "replace" if existing is not None or root.exists() else "restore"
         if existing is None and root.exists() and not force:
             plan.blockers.append(f"destination directory for '{pid}' exists without metadata; use --force")

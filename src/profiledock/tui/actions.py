@@ -333,6 +333,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 "profile",
                 "Profile",
                 FieldKind.PROFILE_OR_ALL,
+                required=True,
                 placeholder="all profiles",
                 argv="positional",
             ),

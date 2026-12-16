@@ -2,10 +2,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..data_root import DataPaths
-from ..models import Profile
+from ..models import Profile, ProfileIdentity
 from ..profile_manager import ProfileManager, ProfileNotFoundError
 from ..profile_reader import load_profiles_read_only
-from ..storage import MetadataLockedError, ProfileTagsConflictError, StorageError
+from ..storage import MetadataLockedError, ProfileChangedError, ProfileTagsConflictError, StorageError
 from ..validation import ValidationError
 
 TAG_SAVE_NOTICE = "TUI only. Save checks for concurrent tag changes."
@@ -15,8 +15,12 @@ _MISSING = "Profile was removed. Reload or choose another profile."
 @dataclass(frozen=True)
 class TagSnapshot:
     root: Path
-    profile_id: str
+    identity: ProfileIdentity
     tags: tuple[str, ...]
+
+    @property
+    def profile_id(self) -> str:
+        return self.identity.profile_id
 
 
 @dataclass(frozen=True)
@@ -42,7 +46,7 @@ def load_tags(paths: DataPaths, profile_id: str) -> TagResult:
     profile = next((profile for profile in profiles if profile.id == profile_id), None)
     if profile is None:
         return TagResult(message=_MISSING, category="not_found", profiles=choices)
-    return TagResult(TagSnapshot(paths.root, profile.id, tuple(profile.tags)), profiles=choices)
+    return TagResult(TagSnapshot(paths.root, profile.identity, tuple(profile.tags)), profiles=choices)
 
 
 def save_tags(paths: DataPaths, baseline: TagSnapshot, draft: str) -> TagResult:
@@ -51,7 +55,9 @@ def save_tags(paths: DataPaths, baseline: TagSnapshot, draft: str) -> TagResult:
 
     lines = [line for line in draft.split("\n") if line.strip()]
     try:
-        profile = ProfileManager(paths).set_tags_if_current(baseline.profile_id, lines, baseline.tags)
+        profile = ProfileManager(paths).set_tags_if_current(
+            baseline.profile_id, lines, baseline.tags, expected=baseline.identity
+        )
     except ValidationError:
         return TagResult(
             message="Enter one tag per line with no spaces inside a tag.", category="invalid_input"
@@ -60,7 +66,7 @@ def save_tags(paths: DataPaths, baseline: TagSnapshot, draft: str) -> TagResult:
         return TagResult(
             message="Tags changed in another session. Reload before saving.", category="conflict"
         )
-    except ProfileNotFoundError:
+    except (ProfileNotFoundError, ProfileChangedError):
         return TagResult(message=_MISSING, category="not_found")
     except MetadataLockedError:
         return TagResult(
@@ -71,4 +77,4 @@ def save_tags(paths: DataPaths, baseline: TagSnapshot, draft: str) -> TagResult:
             message="Could not save tags. Check the data root and try again.", category="storage_error"
         )
 
-    return TagResult(TagSnapshot(paths.root, profile.id, tuple(profile.tags)), "Tags saved.")
+    return TagResult(TagSnapshot(paths.root, profile.identity, tuple(profile.tags)), "Tags saved.")

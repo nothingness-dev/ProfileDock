@@ -101,19 +101,19 @@ def config_set_command(
         if clean_setting == "default-tabs":
             if not clean_val.isdigit() or int(clean_val) < 1:
                 fail("default-tabs must be a positive integer >= 1")
-            profile_manager.update_launch_config(profile.id, default_tabs=int(clean_val))
+            profile_manager.update_launch_config(profile, default_tabs=int(clean_val))
             typer.echo(f"Set default-tabs to {clean_val} for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('default_tabs')} -> {clean_val}")
         elif clean_setting == "engine":
             val_eng = clean_val.lower()
             if val_eng not in ("direct", "playwright"):
                 fail("engine must be 'direct' or 'playwright'")
-            profile_manager.update_launch_config(profile.id, engine=val_eng)
+            profile_manager.update_launch_config(profile, engine=val_eng)
             typer.echo(f"Set engine to '{val_eng}' for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('engine')} -> {val_eng}")
         elif clean_setting == "browser":
             stored_browser = normalize_browser_choice(clean_val)
-            profile_manager.update_launch_config(profile.id, browser=stored_browser)
+            profile_manager.update_launch_config(profile, browser=stored_browser)
             typer.echo(f"Set browser to '{stored_browser}' for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('browser')} -> {stored_browser}")
         elif clean_setting == "window-size":
@@ -123,7 +123,7 @@ def config_set_command(
             w, h = int(parts[0]), int(parts[1])
             if w < 100 or h < 100:
                 fail("width and height must be at least 100")
-            profile_manager.update_launch_config(profile.id, window_width=w, window_height=h)
+            profile_manager.update_launch_config(profile, window_width=w, window_height=h)
             typer.echo(f"Set window-size to {w}x{h} for profile '{profile.name}' ({profile.id})")
             old_size = (
                 f"{old_cfg.window_width}x{old_cfg.window_height}"
@@ -137,7 +137,7 @@ def config_set_command(
             else:
                 validate_proxy(clean_val)
                 target = clean_val
-            profile_manager.update_launch_config(profile.id, proxy=target)
+            profile_manager.update_launch_config(profile, proxy=target)
             shown = redact_proxy(target) or "(cleared)"
             typer.echo(f"Set proxy to '{shown}' for profile '{profile.name}' ({profile.id})")
             typer.echo(
@@ -146,17 +146,17 @@ def config_set_command(
             )
         elif clean_setting == "user-agent":
             validate_user_agent(clean_val)
-            profile_manager.update_launch_config(profile.id, user_agent=clean_val)
+            profile_manager.update_launch_config(profile, user_agent=clean_val)
             typer.echo(f"Set user-agent for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('user_agent')} -> {clean_val}")
         elif clean_setting == "locale":
             validate_locale(clean_val)
-            profile_manager.update_launch_config(profile.id, locale=clean_val)
+            profile_manager.update_launch_config(profile, locale=clean_val)
             typer.echo(f"Set locale to '{clean_val}' for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('locale')} -> {clean_val}")
         elif clean_setting == "timezone":
             validate_time_zone(clean_val)
-            profile_manager.update_launch_config(profile.id, timezone=clean_val)
+            profile_manager.update_launch_config(profile, timezone=clean_val)
             typer.echo(f"Set timezone to '{clean_val}' for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('timezone')} -> {clean_val}")
         else:

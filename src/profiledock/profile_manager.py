@@ -16,9 +16,10 @@ from .data_root import (
 )
 from .engine import resolve_engine_strict
 from .fsops import rmtree_with_retry
-from .models import LaunchConfig, MetadataDocument, Profile, utc_now
+from .models import LaunchConfig, MetadataDocument, Profile, ProfileIdentity, utc_now
 from .process_manager import ProfileRunningError, is_active_for_mutation
 from .storage import (
+    ProfileChangedError,
     StorageError,
     add_profile_atomic,
     mark_launched_atomic,
@@ -40,12 +41,14 @@ class AmbiguousProfileError(Exception):
     category = "ambiguous_profile"
 
 
-def resolve_profile(profiles: list[Profile], identifier: str) -> Profile:
+def resolve_profile(profiles: list[Profile], identifier: str, *, exact: bool = False) -> Profile:
     if not isinstance(identifier, str) or not identifier:
         raise ProfileNotFoundError("profile not found: empty identifier")
     for profile in profiles:
         if profile.id == identifier:
             return profile
+    if exact:
+        raise ProfileNotFoundError("Selected profile no longer exists. Select another profile.")
     prefix_matches = [p for p in profiles if p.id.startswith(identifier)]
     if len(prefix_matches) == 1:
         return prefix_matches[0]
@@ -126,8 +129,11 @@ class ProfileManager:
             raise
         return profile
 
-    def delete(self, identifier: str) -> Profile:
-        profile = self.resolve(identifier)
+    def _target(self, identifier: str | Profile) -> Profile:
+        return identifier if isinstance(identifier, Profile) else self.resolve(identifier)
+
+    def delete(self, identifier: str | Profile) -> Profile:
+        profile = self._target(identifier)
         validate_path_component(profile.id, "profile id")
         expected_root = ensure_within_root(self.profiles_dir / profile.id, self.root)
         expected_data = expected_root / "browser-data"
@@ -140,28 +146,37 @@ class ProfileManager:
             raise DataRootError("runtime directory is a link or reparse point", category="security_violation")
         if runtime_path.exists():
             ensure_tree_safe(runtime_path, self.root)
-        if is_active_for_mutation(profile.data_dir, runtime_path):
+        if is_active_for_mutation(profile.data_dir, runtime_path, read_only=True):
             raise ProfileRunningError("profile is already running; close it before deletion")
-        quarantine = None
         if profile_root.exists():
             ensure_tree_safe(profile_root, self.root)
-            quarantine = ensure_within_root(
-                self.profiles_dir / f".deleting-{profile.id}-{uuid.uuid4().hex}",
-                self.root,
-            )
-            profile_root.replace(quarantine)
+        moved: list[tuple[Path, Path]] = []
+
+        def quarantine(current: Profile) -> None:
+            if current.identity != profile.identity or current.name != profile.name:
+                raise ProfileChangedError("Profile changed. Review deletion again.")
+            if is_active_for_mutation(current.data_dir, runtime_path, read_only=True):
+                raise ProfileRunningError("profile is already running; close it before deletion")
+            for source in (profile_root, runtime_path):
+                if source.exists():
+                    destination = ensure_within_root(
+                        source.with_name(f".deleting-{profile.id}-{uuid.uuid4().hex}"), self.root
+                    )
+                    source.replace(destination)
+                    moved.append((source, destination))
+
         try:
-            remove_profile_atomic(profile.id, self.profiles_file, self.profiles_dir, self.backup_file)
+            remove_profile_atomic(
+                profile.id, self.profiles_file, self.profiles_dir, self.backup_file, before_remove=quarantine
+            )
         except Exception:
-            if quarantine is not None:
-                quarantine.replace(profile_root)
+            for source, destination in reversed(moved):
+                if not source.exists():
+                    destination.replace(source)
             raise
-        if quarantine is not None:
-            ensure_tree_safe(quarantine, self.root)
-            rmtree_with_retry(quarantine)
-        if runtime_path.exists():
-            ensure_tree_safe(runtime_path, self.root)
-            rmtree_with_retry(runtime_path)
+        for _, destination in moved:
+            ensure_tree_safe(destination, self.root)
+            rmtree_with_retry(destination)
         return profile
 
     def _updated_profile(self, doc: MetadataDocument, profile_id: str) -> Profile:
@@ -170,30 +185,54 @@ class ProfileManager:
                 return profile
         raise ProfileNotFoundError(f"profile not found: {profile_id}")
 
-    def rename(self, identifier: str, new_name: str) -> Profile:
+    def rename(self, identifier: str | Profile, new_name: str) -> Profile:
         new_name = new_name.strip()
         if not new_name:
             raise ValueError("profile name cannot be empty")
-        profile = self.resolve(identifier)
+        profile = self._target(identifier)
         doc = rename_profile_atomic(
-            profile.id, new_name, self.profiles_file, self.profiles_dir, self.backup_file
+            profile.id,
+            new_name,
+            self.profiles_file,
+            self.profiles_dir,
+            self.backup_file,
+            expected=profile.identity,
         )
         return self._updated_profile(doc, profile.id)
 
-    def set_engine(self, identifier: str, engine: str | None) -> Profile:
+    def set_engine(self, identifier: str | Profile, engine: str | None) -> Profile:
         validate_engine(engine)
-        profile = self.resolve(identifier)
-        doc = set_engine_atomic(profile.id, engine, self.profiles_file, self.profiles_dir, self.backup_file)
+        profile = self._target(identifier)
+        doc = set_engine_atomic(
+            profile.id,
+            engine,
+            self.profiles_file,
+            self.profiles_dir,
+            self.backup_file,
+            expected=profile.identity,
+        )
         return self._updated_profile(doc, profile.id)
 
     def set_tags(self, identifier: str, tags: list[str]) -> Profile:
         cleaned = validate_tags(tags)
         profile = self.resolve(identifier)
-        doc = set_tags_atomic(profile.id, cleaned, self.profiles_file, self.profiles_dir, self.backup_file)
+        doc = set_tags_atomic(
+            profile.id,
+            cleaned,
+            self.profiles_file,
+            self.profiles_dir,
+            self.backup_file,
+            expected=profile.identity,
+        )
         return self._updated_profile(doc, profile.id)
 
     def set_tags_if_current(
-        self, profile_id: str, tags: list[str], expected_tags: tuple[str, ...]
+        self,
+        profile_id: str,
+        tags: list[str],
+        expected_tags: tuple[str, ...],
+        *,
+        expected: ProfileIdentity | None = None,
     ) -> Profile:
         doc = set_tags_atomic(
             profile_id,
@@ -202,6 +241,7 @@ class ProfileManager:
             self.profiles_dir,
             self.backup_file,
             expected_tags=expected_tags,
+            expected=expected,
         )
         return self._updated_profile(doc, profile_id)
 
@@ -213,9 +253,15 @@ class ProfileManager:
         return [p for p in self.list_profiles() if normalized in p.tags]
 
     def edit_launch_config(
-        self, profile_id: str, update: Callable[[Profile], LaunchConfig | None]
+        self,
+        profile_id: str,
+        update: Callable[[Profile], LaunchConfig | None],
+        *,
+        expected: ProfileIdentity | None = None,
     ) -> Profile:
         def validate_update(current: Profile) -> LaunchConfig | None:
+            if expected is not None and current.identity != expected:
+                raise ProfileChangedError("Profile changed. Reload the preset.")
             config = update(current)
             if config is not None and config is not current.launch_config:
                 validate_launch_config(config, current.engine, require_browser_executable=True)
@@ -228,14 +274,14 @@ class ProfileManager:
 
     def set_launch_config(self, identifier: str, config: LaunchConfig | None) -> Profile:
         profile = self.resolve(identifier)
-        return self.edit_launch_config(profile.id, lambda _: config)
+        return self.edit_launch_config(profile.id, lambda _: config, expected=profile.identity)
 
     def get_launch_config(self, identifier: str) -> LaunchConfig:
         profile = self.resolve(identifier)
         return profile.launch_config or LaunchConfig()
 
-    def update_launch_config(self, identifier: str, **kwargs: Any) -> Profile:
-        profile = self.resolve(identifier)
+    def update_launch_config(self, identifier: str | Profile, **kwargs: Any) -> Profile:
+        profile = self._target(identifier)
 
         def update(current: Profile) -> LaunchConfig:
             cfg_dict = (current.launch_config or LaunchConfig()).to_dict()
@@ -249,7 +295,7 @@ class ProfileManager:
                 validate_browser(config.browser, engine, require_executable=True)
             return config
 
-        return self.edit_launch_config(profile.id, update)
+        return self.edit_launch_config(profile.id, update, expected=profile.identity)
 
     def add_start_url(self, identifier: str, url: str) -> Profile:
         profile = self.resolve(identifier)
@@ -261,7 +307,7 @@ class ProfileManager:
                 return config
             return replace(config, start_urls=[*config.start_urls, clean_url])
 
-        return self.edit_launch_config(profile.id, add_url)
+        return self.edit_launch_config(profile.id, add_url, expected=profile.identity)
 
     def remove_start_url(self, identifier: str, url: str) -> Profile:
         profile = self.resolve(identifier)
@@ -272,15 +318,21 @@ class ProfileManager:
             urls = [url for url in config.start_urls if url != clean_url]
             return replace(config, start_urls=urls)
 
-        return self.edit_launch_config(profile.id, remove_url)
+        return self.edit_launch_config(profile.id, remove_url, expected=profile.identity)
 
     def reset_launch_config(self, identifier: str) -> Profile:
         return self.set_launch_config(identifier, None)
 
-    def mark_launched(self, identifier: str, *, exact: bool = False) -> None:
-        profile_id = identifier if exact else self.resolve(identifier).id
+    def mark_launched(
+        self, identifier: str, *, exact: bool = False, expected: ProfileIdentity | None = None
+    ) -> None:
+        profile_id = identifier
+        if not exact:
+            selected = self.resolve(identifier)
+            profile_id = selected.id
+            expected = selected.identity
         doc = mark_launched_atomic(
-            profile_id, utc_now(), self.profiles_file, self.profiles_dir, self.backup_file
+            profile_id, utc_now(), self.profiles_file, self.profiles_dir, self.backup_file, expected=expected
         )
         if exact:
             self._updated_profile(doc, profile_id)

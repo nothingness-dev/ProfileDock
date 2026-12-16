@@ -195,6 +195,12 @@ class LaunchPresetEditor(Vertical):
                 and request == self._request
                 and not worker.is_cancelled
             ):
+                if self._paths != getattr(self.app, "_paths", None):
+                    self._loading = self._saving = False
+                    self._needs_reload = True
+                    self._status("Data root changed. Reopen the editor.", error=True)
+                    self._update_controls()
+                    return
                 deliver(result)
 
         if not worker.is_cancelled and app.is_running:
@@ -202,8 +208,8 @@ class LaunchPresetEditor(Vertical):
 
     def _load(self, profile_id: str) -> None:
         paths = self._paths
-        if paths is None:
-            self._status("Data root unavailable.", error=True)
+        if paths is None or paths != getattr(self.app, "_paths", None):
+            self._status("Data root unavailable. Reopen the editor.", error=True)
             self._update_controls()
             return
         self._profile_id = profile_id
@@ -248,6 +254,9 @@ class LaunchPresetEditor(Vertical):
 
     def _save(self) -> None:
         baseline, paths = self._baseline, self._paths
+        if paths != getattr(self.app, "_paths", None):
+            self._status("Data root changed. Reopen the editor.", error=True)
+            return
         if (
             self._editor_cancelled
             or self._loading
@@ -256,7 +265,7 @@ class LaunchPresetEditor(Vertical):
             or self._needs_reload
             or baseline is None
             or paths is None
-            or self.query_one("#preset-profile", ProfilePicker).value != baseline.profile_id
+            or self.query_one("#preset-profile", ProfilePicker).visible_value != baseline.profile_id
         ):
             return
         draft = self._values()

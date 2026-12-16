@@ -544,6 +544,8 @@ def create_backup_archive(
     exclude_cache: bool = False,
     passphrase: str | None = None,
     use_env_passphrase: bool = False,
+    *,
+    verify_selection: bool = False,
 ) -> BackupReport:
     out_path = validate_backup_output(data_paths, output_file, force)
 
@@ -633,7 +635,18 @@ def create_backup_archive(
 
         if validate_backup_output(data_paths, out_path, force) != out_path:
             raise BackupError("backup output path changed during archive creation")
-        _publish_backup_archive(temp_archive, out_path, force)
+        if verify_selection:
+            from .storage import load_metadata, metadata_lock
+
+            with metadata_lock(data_paths.profiles_file):
+                current = {p.id: p.identity for p in load_metadata(data_paths.profiles_file).profiles}
+                if any(current.get(p.id) != p.identity for p in profiles):
+                    raise BackupError(
+                        "Profile changed during backup. Review the selection again.", "conflict"
+                    )
+                _publish_backup_archive(temp_archive, out_path, force)
+        else:
+            _publish_backup_archive(temp_archive, out_path, force)
 
     except Exception:
         try:

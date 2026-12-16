@@ -48,7 +48,7 @@ def _start_profile(profile: Any, *, headless: bool, tabs: int | None = None) -> 
         )
     result = {"profile_id": profile.id, "status": "started", "tabs": plan.tabs, "engine": plan.engine}
     try:
-        _get_manager().mark_launched(profile.id)
+        _get_manager().mark_launched(profile.id, exact=True, expected=profile.identity)
     except Exception:
         result["warning"] = "browser launched but launch timestamp was not saved"
     return result

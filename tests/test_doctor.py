@@ -814,7 +814,7 @@ def test_repair_preserves_interrupted_deletion_before_metadata_commit(tmp_path):
     profile = manager.create("Work")
     session = Path(profile.data_dir) / "session.txt"
     session.write_text("original", encoding="utf-8")
-    with patch("profiledock.profile_manager.remove_profile_atomic", side_effect=KeyboardInterrupt):
+    with patch("profiledock.storage._atomic_write", side_effect=KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
             manager.delete(profile.id)
     original = next(layout.profiles_dir.glob(f".deleting-{profile.id}-*")) / "browser-data" / "session.txt"

@@ -111,6 +111,12 @@ class TagEditor(Vertical):
 
         def finish() -> None:
             if self.is_attached and request == self._request and not worker.is_cancelled:
+                if self._paths != getattr(self.app, "_paths", None):
+                    self._loading = self._saving = False
+                    self._needs_reload = True
+                    self._status("Data root changed. Reopen the editor.", error=True)
+                    self._update_controls()
+                    return
                 deliver(result)
 
         if not worker.is_cancelled and app.is_running:
@@ -118,8 +124,8 @@ class TagEditor(Vertical):
 
     def _load(self, profile_id: str) -> None:
         paths = self._paths
-        if paths is None:
-            self._status("Data root unavailable.", error=True)
+        if paths is None or paths != getattr(self.app, "_paths", None):
+            self._status("Data root unavailable. Reopen the editor.", error=True)
             self._update_controls()
             return
         self._profile_id = profile_id
@@ -175,6 +181,9 @@ class TagEditor(Vertical):
 
     def _save(self) -> None:
         baseline, paths = self._baseline, self._paths
+        if paths != getattr(self.app, "_paths", None):
+            self._status("Data root changed. Reopen the editor.", error=True)
+            return
         if (
             baseline is None
             or paths is None
@@ -182,13 +191,17 @@ class TagEditor(Vertical):
             or self._saving
             or self._confirming
             or self._needs_reload
-            or self._picker.value != baseline.profile_id
+            or self._picker.visible_value != baseline.profile_id
         ):
             return
         draft = self._values.text
 
         def submit() -> None:
-            if self._picker.value != baseline.profile_id or self._values.text != draft:
+            if (
+                paths != getattr(self.app, "_paths", None)
+                or self._picker.visible_value != baseline.profile_id
+                or self._values.text != draft
+            ):
                 return
             self._request += 1
             self._saving = True

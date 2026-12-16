@@ -207,11 +207,7 @@ def test_launch_running_error_shown_concisely(tmp_path):
 def test_launch_succeeds_when_timestamp_update_fails(tmp_path):
     data_dir = tmp_path / "profiles" / "abc123" / "browser-data"
     data_dir.mkdir(parents=True)
-    profile = type(
-        "Profile",
-        (),
-        {"id": "abc123", "name": "Test", "data_dir": str(data_dir), "engine": "playwright"},
-    )()
+    profile = Profile("abc123", "Test", "2026-01-01T00:00:00+00:00", str(data_dir), engine="playwright")
     with patch("profiledock.cli.manager") as mock_manager, patch("profiledock.cli.start_controller"):
         mock_manager.return_value.resolve.return_value = profile
         mock_manager.return_value.runtime_path.return_value = tmp_path / "runtime" / "abc123"
@@ -755,11 +751,7 @@ def test_set_engine_invalid_fails():
 def test_launch_with_direct_engine(tmp_path):
     data_dir = tmp_path / "profiles" / "abc123" / "browser-data"
     data_dir.mkdir(parents=True)
-    profile = type(
-        "Profile",
-        (),
-        {"id": "abc123", "name": "DirectTest", "data_dir": str(data_dir), "engine": "direct"},
-    )()
+    profile = Profile("abc123", "DirectTest", "2026-01-01T00:00:00+00:00", str(data_dir), engine="direct")
     with (
         patch("profiledock.cli.manager") as mock_manager,
         patch("profiledock.cli.start_direct_chrome") as mock_direct,
@@ -775,11 +767,7 @@ def test_launch_with_direct_engine(tmp_path):
 def test_launch_with_playwright_override(tmp_path):
     data_dir = tmp_path / "profiles" / "abc123" / "browser-data"
     data_dir.mkdir(parents=True)
-    profile = type(
-        "Profile",
-        (),
-        {"id": "abc123", "name": "OverrideTest", "data_dir": str(data_dir), "engine": "direct"},
-    )()
+    profile = Profile("abc123", "OverrideTest", "2026-01-01T00:00:00+00:00", str(data_dir), engine="direct")
     with (
         patch("profiledock.cli.manager") as mock_manager,
         patch("profiledock.cli.start_controller") as mock_ctrl,

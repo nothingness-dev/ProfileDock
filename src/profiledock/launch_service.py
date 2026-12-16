@@ -230,7 +230,7 @@ def launch_batch_profile(
             **controller_launch_options(plan),
         )
     try:
-        manager.mark_launched(profile.id, exact=True)
+        manager.mark_launched(profile.id, exact=True, expected=profile.identity)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, OSError, ValueError):
         return False
     return True

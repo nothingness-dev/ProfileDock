@@ -66,7 +66,7 @@ def _draft(config: LaunchConfig | None) -> PresetDraft:
     )
 
 
-def _revision(profile: Profile) -> str:
+def preset_revision(profile: Profile) -> str:
     stored = profile.launch_config.to_dict() if profile.launch_config is not None else None
     basis = (profile.id, profile.created_at, profile.data_dir, profile.engine, stored)
     return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
@@ -94,7 +94,7 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
     except (OSError, ValueError, RuntimeError):
         notice = "Check the profile's launch settings before launching."
     return LaunchPreset(
-        paths.root, profile.id, engine, _revision(profile), _draft(profile.launch_config), notice
+        paths.root, profile.id, engine, preset_revision(profile), _draft(profile.launch_config), notice
     )
 
 
@@ -104,8 +104,9 @@ def load_preset(paths: DataPaths, profile_id: str) -> PresetResult:
         choices = tuple(replace(profile, launch_config=None) for profile in profiles)
         if not profile_id and not profiles:
             return PresetResult(message="Create a profile to save a launch preset.", profiles=choices)
-        selected = profile_id or profiles[0].id
-        profile = next((profile for profile in profiles if profile.id == selected), None)
+        if not profile_id:
+            return PresetResult(message="Choose a profile to edit its launch preset.", profiles=choices)
+        profile = next((profile for profile in profiles if profile.id == profile_id), None)
         if profile is None:
             return PresetResult(message=_PROFILE_MISSING, category="not_found", profiles=choices)
         return PresetResult(_snapshot(paths, profile), profiles=choices)
@@ -180,7 +181,7 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
         return PresetResult(message=str(exc), category="invalid_input")
 
     def update(current: Profile) -> LaunchConfig | None:
-        if _revision(current) != baseline.revision or _engine(current) != baseline.engine:
+        if preset_revision(current) != baseline.revision or _engine(current) != baseline.engine:
             raise PresetConflictError
         if edited is None:
             return current.launch_config

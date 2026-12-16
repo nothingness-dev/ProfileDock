@@ -23,7 +23,14 @@ from .data_root import (
 )
 from .fsops import replace_with_retry as _replace_with_retry
 from .fsops import rmtree_with_retry, sha256_file
-from .models import METADATA_SCHEMA_VERSION, LaunchConfig, MetadataDocument, Profile, migrate_launch_config
+from .models import (
+    METADATA_SCHEMA_VERSION,
+    LaunchConfig,
+    MetadataDocument,
+    Profile,
+    ProfileIdentity,
+    migrate_launch_config,
+)
 from .process_manager import is_active_for_mutation
 from .storage import (
     _atomic_write,
@@ -347,9 +354,14 @@ def restore_backup_archive(
     data_paths: DataPaths,
     overwrite: bool = False,
     passphrase: str | None = None,
+    *,
+    expected_targets: dict[str, tuple[ProfileIdentity, str] | None] | None = None,
+    expected_digest: str | None = None,
 ) -> RestoreReport:
     with _open_restore_archive(archive_path, passphrase) as tar:
-        return _restore_stream(tar, Path(archive_path).resolve(), data_paths, overwrite)
+        return _restore_stream(
+            tar, Path(archive_path).resolve(), data_paths, overwrite, expected_targets, expected_digest
+        )
 
 
 def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -479,9 +491,19 @@ def inspect_restore_archive(archive_path: Path, passphrase: str | None = None) -
 
 
 def _restore_stream(
-    tar: tarfile.TarFile, archive: Path, data_paths: DataPaths, overwrite: bool
+    tar: tarfile.TarFile,
+    archive: Path,
+    data_paths: DataPaths,
+    overwrite: bool,
+    expected_targets: dict[str, tuple[ProfileIdentity, str] | None] | None = None,
+    expected_digest: str | None = None,
 ) -> RestoreReport:
     manifest, profiles_data = _read_restore_profiles(tar)
+    if (
+        expected_digest is not None
+        and sha256(json.dumps(profiles_data, sort_keys=True).encode("utf-8")).hexdigest() != expected_digest
+    ):
+        raise RestoreConflictError("Archive changed. Preview the restore again.")
     dst_metadata = data_paths.profiles_file
     dst_profiles_dir = data_paths.profiles_dir
     dst_backup = data_paths.backup_file
@@ -490,6 +512,13 @@ def _restore_stream(
         current_doc = load_metadata(dst_metadata)
         current_id_map = {p.id: p for p in current_doc.profiles}
         current_name_map = _restore_name_index(current_doc.profiles)
+        if expected_targets is not None:
+            targets = {}
+            for item in profiles_data:
+                current = current_id_map.get(item["id"])
+                targets[item["id"]] = (current.identity, current.name) if current else None
+            if targets != expected_targets:
+                raise RestoreConflictError("Destination profiles changed. Preview the restore again.")
 
         to_restore: list[dict[str, Any]] = []
         skipped: list[RestoreProfileResult] = []

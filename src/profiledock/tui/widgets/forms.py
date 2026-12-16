@@ -24,8 +24,9 @@ from ..actions import (
     fuzzy_score,
     profile_matches,
 )
-from ..backend import BrowserInfo, ProfileRow
+from ..backend import BrowserInfo, ProfileRow, ProfileSelection
 from ..cookies import CookieScope
+from ..presets import preset_revision
 from ..preview import command_preview
 from .deck import VimOptionList
 from .tabs import TabPicker
@@ -260,6 +261,16 @@ class ProfilePicker(Vertical):
     def value(self) -> str:
         return self._value
 
+    @property
+    def visible_value(self) -> str:
+        if (
+            self._value != ALL_PROFILES
+            and self._query
+            and not any(row.profile_id == self._value for row in self._visible_rows())
+        ):
+            return ""
+        return self._value
+
     def set_selection(self, value: str, *, rows: list[ProfileRow] | None = None) -> None:
         if rows is not None:
             self._rows = rows
@@ -294,8 +305,11 @@ class ProfilePicker(Vertical):
 
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
+        previous = self.visible_value
         self._query = event.input.value.strip()
         self._repaint()
+        if previous != self.visible_value:
+            self.post_message(self.Changed(self, self.visible_value))
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
 
@@ -314,11 +328,14 @@ class ProfilePicker(Vertical):
 
         event.stop()
         rows = self._visible_rows()
-        if rows:
+        if not rows and self._query:
+            return
+        if any(row.profile_id == self._query for row in rows):
+            target = self._query
+        elif len(rows) == 1 and self._query:
             target = rows[0].profile_id
-        elif self._allow_all and not self._query:
-            target = ALL_PROFILES
         else:
+            self.query_one(VimOptionList).focus()
             return
         self._value = target
         self._repaint()
@@ -547,6 +564,7 @@ class FormPanel(VerticalScroll):
             self.form = form
             self.values = values
             self.spec = form.spec
+            self.context = form.context
             self.preview = preview
             super().__init__()
 
@@ -571,8 +589,10 @@ class FormPanel(VerticalScroll):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._spec: ActionSpec | None = None
+        self.context = object()
         self._data_root: Path | None = None
         self._rows: list[ProfileRow] = []
+        self._unavailable: set[str] = set()
         self._browsers: list[BrowserInfo] = []
         self._order: list[Widget] = []
         self._submitted_once = False
@@ -599,7 +619,7 @@ class FormPanel(VerticalScroll):
 
     @property
     def tab_profile_id(self) -> str:
-        return self.query_one("#picker-profile", ProfilePicker).value
+        return self.query_one("#picker-profile", ProfilePicker).visible_value
 
     def toggle_advanced(self) -> bool:
         self._advanced = not self._advanced
@@ -627,7 +647,9 @@ class FormPanel(VerticalScroll):
         data_root: Path | None = None,
     ) -> None:
         self._spec = spec
+        self.context = object()
         self._data_root = data_root
+        self._unavailable.clear()
         self._rows = rows
         self._browsers = browsers
         self._submitted_once = False
@@ -637,7 +659,6 @@ class FormPanel(VerticalScroll):
         await self.remove_children()
         await self.mount_all(self._build_fields(spec, preselect_profile))
         self.call_after_refresh(self._refresh_preview)
-        self.call_after_refresh(self.focus_first)
 
     @staticmethod
     def _focus_target(widget: Widget) -> Widget | None:
@@ -654,10 +675,14 @@ class FormPanel(VerticalScroll):
         if not self._order:
             return
 
+        first = self._order[0]
+
         def try_focus(attempt: int) -> None:
-            if self._spec is None or not self._order or self.styles.display != "block":
+            if not self._order or self._order[0] is not first or self.styles.display != "block":
                 return
-            target = self._focus_target(self._order[0])
+            if attempt and self.has_focus_within:
+                return
+            target = self._focus_target(first)
             if target is not None:
                 target.focus()
             if self.app.focused is target:
@@ -745,9 +770,13 @@ class FormPanel(VerticalScroll):
             elif field_spec.kind is FieldKind.TAB:
                 if value is None:
                     errors.append("Choose a browser tab")
+        values = self.values()
+        target = values.get("profile") or values.get("target")
+        if target and target != ALL_PROFILES and (target in self._unavailable or "_selection" not in values):
+            errors.append("Profile unavailable. Reopen this form.")
         if spec.id == "cookies":
             try:
-                CookieScope.parse(self.values())
+                CookieScope.parse(values)
             except ValueError as exc:
                 errors.append(str(exc))
         return errors
@@ -760,7 +789,26 @@ class FormPanel(VerticalScroll):
         spec = self._spec
         if spec is None:
             return {}
-        return {field_spec.name: self._field_value(field_spec) for field_spec in spec.fields}
+        values = {field_spec.name: self._field_value(field_spec) for field_spec in spec.fields}
+        target = values.get("profile") or values.get("target")
+        if target and target != ALL_PROFILES and self._data_root is not None:
+            row = next((r for r in self._rows if r.profile_id == target), None)
+            if row:
+                profile = row.profile
+                values["_selection"] = ProfileSelection(
+                    self._data_root,
+                    profile.identity,
+                    profile.name,
+                    preset_revision(profile) if spec.id == "launch" else None,
+                )
+        return values
+
+    def check_profiles(self, rows: list[ProfileRow]) -> None:
+        current = {row.profile_id: row.profile.identity for row in rows}
+        unavailable = {r.profile_id for r in self._rows if current.get(r.profile_id) != r.profile.identity}
+        if unavailable != self._unavailable:
+            self._unavailable = unavailable
+            self._refresh_preview()
 
     def _custom_text(self, suffix: str) -> str:
         try:
@@ -784,7 +832,7 @@ class FormPanel(VerticalScroll):
                     return ""
                 return choice
             if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
-                return self.query_one(f"#picker-{spec.name}", ProfilePicker).value
+                return self.query_one(f"#picker-{spec.name}", ProfilePicker).visible_value
             if spec.kind is FieldKind.TAG:
                 return self.query_one(TagPicker).value
             if spec.kind is FieldKind.TAB:
@@ -808,7 +856,10 @@ class FormPanel(VerticalScroll):
         spec = self._spec
         if spec is None:
             return ""
-        profile = next((row.profile for row in self._rows if row.profile_id == values.get("profile")), None)
+        target = values.get("profile") or values.get("target")
+        if target in self._unavailable:
+            return "Profile unavailable. Reopen this form."
+        profile = next((row.profile for row in self._rows if row.profile_id == target), None)
         return command_preview(spec, values, self._data_root, profile)
 
     def _refresh_preview(self) -> None:

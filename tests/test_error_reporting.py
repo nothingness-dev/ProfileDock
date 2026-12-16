@@ -261,7 +261,7 @@ def test_tui_error_body_redacts_proxy_credentials(tmp_path, monkeypatch):
     pd_cli._paths_prepared.set(False)
     paths = resolve_data_root(prepare=True)
     manager = ProfileManager(paths)
-    manager.create("TLT", engine="playwright")
+    profile = manager.create("TLT", engine="playwright")
 
     from unittest.mock import patch as _patch
 
@@ -269,7 +269,7 @@ def test_tui_error_body_redacts_proxy_credentials(tmp_path, monkeypatch):
         raise BrowserLaunchError("connect failed socks5://user:UiLeak44@127.0.0.1:1080")
 
     with _patch("profiledock.tui.backend.start_controller", side_effect=boom):
-        result = run_action(paths, "launch", {"profile": "TLT", "tabs": "1", "engine": "playwright"})
+        result = run_action(paths, "launch", {"profile": profile.id, "tabs": "1", "engine": "playwright"})
     assert isinstance(result, ActionResult)
     assert result.exit_code != 0
     body_text = str(result.body)

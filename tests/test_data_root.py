@@ -225,7 +225,7 @@ def test_delete_restores_profile_directory_when_metadata_update_fails(tmp_path):
     profile = manager.create("Work")
     data_dir = Path(profile.data_dir)
     with patch(
-        "profiledock.profile_manager.remove_profile_atomic",
+        "profiledock.storage._atomic_write",
         side_effect=StorageError("metadata locked"),
     ):
         with pytest.raises(StorageError, match="metadata locked"):

@@ -178,7 +178,8 @@ async def test_tab_picker_discards_late_worker_results(tui, profiles, monkeypatc
     deliveries = []
     launch = tui._launch_worker
 
-    def list_tabs(paths, profile_id):
+    def list_tabs(paths, profile_id, expected):
+        assert expected.profile_id == profile_id
         calls.append(profile_id)
         if len(calls) == 1:
             started.set()

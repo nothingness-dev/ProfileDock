@@ -159,6 +159,18 @@ want to keep, then reload before saving again. The TUI shows a notice for this
 guarded save. The CLI uses `profiledock tags PROFILE TAG...` to replace tags and
 `profiledock tags PROFILE --clear` to clear them.
 
+The TUI keeps each selection tied to its data root and full profile ID.
+If the profile disappears or its creation time or managed path changes,
+reopen the form and select it again. A rename keeps the same identity, but
+deletion requires the current name. Review any changed preview before
+continuing. A restore that preserves the ID, creation time and path may
+be indistinguishable from the original profile.
+
+The CLI also accepts names and unique ID prefixes. Copyable commands use
+the full ID, but the CLI resolves it when you run the command. Check the
+target again after changing profiles or restoring a backup. Guarded actions
+such as profile deletion show a TUI-only notice.
+
 Open **Launch by Tag** with `y`. Type to filter saved tags, then press `Enter`
 to focus the list. Use the arrow keys to highlight a tag and press `Enter` to
 select it. A **Tabs** value applies to the whole batch. Leave it empty to use

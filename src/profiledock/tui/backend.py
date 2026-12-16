@@ -30,7 +30,7 @@ from ..launch_service import (
     resolve_launch_tabs,
 )
 from ..logger import read_profile_logs
-from ..models import Profile
+from ..models import Profile, ProfileIdentity
 from ..operation_plans import OperationPlan, plan_backup, plan_delete, plan_restore
 from ..process.tabs import (
     CLOSE_SELECTED_TAB,
@@ -57,7 +57,7 @@ from ..process_manager import (
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError, resolve_profile
 from ..profile_reader import load_profiles_read_only
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
-from ..storage import StorageError
+from ..storage import ProfileChangedError, StorageError
 from ..validation import ValidationError, validate_url
 from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
@@ -140,6 +140,14 @@ class ActionResult:
 
 
 @dataclass(frozen=True)
+class ProfileSelection:
+    root: Path
+    identity: ProfileIdentity
+    name: str
+    launch_revision: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class ActionPreview:
     plan: OperationPlan
     archive_revision: tuple[int, int, int, int, int] | None = None
@@ -158,21 +166,30 @@ def preview_action(paths: DataPaths, action_id: str, values: dict[str, object]) 
     if action_id == "launch-tag":
         return _preview_tag_launch(paths, values)
     try:
+        selection = values.get("_selection")
+        if isinstance(selection, ProfileSelection) and selection.root != paths.root:
+            raise ValueError("Data root changed. Reopen this form.")
+        after = None
         if action_id == "delete":
-            return ActionPreview(plan_delete(paths, str(values.get("profile") or "")))
-        if action_id == "backup":
+            plan = plan_delete(paths, str(values.get("profile") or ""), exact=True)
+        elif action_id == "backup":
             target, archive, force, exclude_cache = _backup_inputs(values)
             before = _archive_revision(archive)
-            plan = plan_backup(paths, target, target is None, archive, force, exclude_cache)
+            plan = plan_backup(paths, target, target is None, archive, force, exclude_cache, exact=True)
         elif action_id == "restore":
             archive, force = _restore_inputs(values)
             before = _archive_revision(archive)
             plan = plan_restore(paths, archive, force)
         else:
             raise ValueError("preview is unavailable for this action")
-        after = _archive_revision(archive)
-        if after != before:
-            plan.blockers.append("The archive path changed during the preview. Preview it again.")
+        if action_id != "delete":
+            after = _archive_revision(archive)
+            if after != before:
+                plan.blockers.append("The archive path changed during the preview. Preview it again.")
+        if isinstance(selection, ProfileSelection):
+            target_info = plan.targets.get(selection.identity.profile_id)
+            if target_info is None or target_info[0] != selection.identity:
+                raise ValueError("Selected profile changed. Reopen this form.")
         return ActionPreview(plan, after)
     except (
         BackendError,
@@ -524,13 +541,21 @@ def detect_browsers() -> list[BrowserInfo]:
     return found
 
 
-def _require_profile(manager: ProfileManager, identifier: str) -> Profile:
+def _require_profile(manager: ProfileManager, identifier: str, values: dict[str, object]) -> Profile:
     try:
-        return manager.resolve(identifier)
-    except ProfileNotFoundError as exc:
-        raise BackendError(str(exc), "not_found") from exc
-    except AmbiguousProfileError as exc:
-        raise BackendError(str(exc), "ambiguous_profile") from exc
+        profile = manager.get(identifier)
+    except ProfileNotFoundError:
+        raise BackendError("Selected profile no longer exists. Reopen the form.", "not_found") from None
+    selected = values.get("_selection")
+    if isinstance(selected, ProfileSelection):
+        if selected.root != manager.root or profile.identity != selected.identity:
+            raise BackendError("Selected profile changed. Reopen the form.", "conflict")
+        if selected.launch_revision is not None:
+            from .presets import preset_revision
+
+            if preset_revision(profile) != selected.launch_revision:
+                raise BackendError("Launch settings changed. Review the profile again.", "conflict")
+    return profile
 
 
 def _parse_urls(raw: str) -> list[str]:
@@ -545,7 +570,7 @@ def _parse_urls(raw: str) -> list[str]:
 
 def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
     manager = _manager(paths)
-    profile = _require_profile(manager, str(values.get("profile", "")))
+    profile = _resolve_profile(manager, values)
     raw_engine = str(values.get("engine") or "").strip()
 
     engine_override = raw_engine if raw_engine in ("direct", "playwright") else None
@@ -604,7 +629,7 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
 
     launch_warning = ""
     try:
-        manager.mark_launched(profile.id)
+        manager.mark_launched(profile.id, exact=True, expected=profile.identity)
     except Exception:
         launch_warning = "\nWarning: browser launched but the launch timestamp was not saved."
 
@@ -631,6 +656,12 @@ def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> A
     try:
         body = _dispatch(paths, action_id, values)
         return ActionResult(exit_code=EXIT_SUCCESS, body=body)
+    except (ProfileChangedError, ProfileNotFoundError):
+        return ActionResult(
+            exit_code=EXIT_USER_ERROR,
+            body=Text("Selected profile changed. Review it again."),
+            category="conflict",
+        )
     except BackendError as exc:
         body = Text()
         body.append(f"Error [{exc.category}]: ", style="bold red")
@@ -708,7 +739,7 @@ def _resolve_profile(manager: ProfileManager, values: dict[str, object]) -> Prof
     identifier = str(values.get("profile") or "").strip()
     if not identifier:
         raise BackendError("a profile identifier is required", "invalid_input")
-    return _require_profile(manager, identifier)
+    return _require_profile(manager, identifier, values)
 
 
 def _literal_tab_label(value: str) -> str:
@@ -730,9 +761,13 @@ def _tab_runtime_dir(paths: DataPaths, profile: Profile) -> Path:
         raise TabCommandError("The profile runtime path is unsafe. Check the profile with doctor.") from None
 
 
-def list_tab_choices(paths: DataPaths, profile_id: str) -> TabListing:
+def list_tab_choices(
+    paths: DataPaths, profile_id: str, expected: ProfileIdentity | None = None
+) -> TabListing:
     try:
-        profile = resolve_profile(load_profiles_read_only(paths), profile_id)
+        profile = resolve_profile(load_profiles_read_only(paths), profile_id, exact=True)
+        if expected is not None and expected != profile.identity:
+            raise ProfileNotFoundError
         reply = send_controller_command(
             profile.data_dir,
             SELECTABLE_TABS,
@@ -972,10 +1007,7 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
         scope = CookieScope.parse(values)
     except ValueError as exc:
         raise BackendError(str(exc), "invalid_input") from exc
-    try:
-        profile = manager.get(str(values.get("profile") or ""))
-    except ProfileNotFoundError:
-        raise BackendError("Selected profile no longer exists.", "not_found") from None
+    profile = _resolve_profile(manager, values)
     if scope.clear:
         approval = values.get("_approval")
         if approval != CookieDeletion.for_profile(paths.root, profile, scope):
@@ -1146,9 +1178,11 @@ def _render_doctor(checks: list[DiagnosticCheck]) -> Text:
 def _render_logs(paths: DataPaths, values: dict[str, object]) -> Text:
     raw_target = str(values.get("profile") or "").strip()
     profile_id: str | None = None
-    if raw_target and raw_target != "__all__":
+    if not raw_target:
+        raise BackendError("Choose a profile or All Profiles.", "invalid_input")
+    if raw_target != ALL_PROFILES:
         manager = _manager(paths)
-        profile_id = _require_profile(manager, raw_target).id
+        profile_id = _require_profile(manager, raw_target, values).id
     raw_last = str(values.get("last") or "").strip()
     last_n = int(raw_last) if raw_last.isdigit() and int(raw_last) > 0 else 25
     entries = recent_logs(paths, profile_id, last_n)
@@ -1182,20 +1216,15 @@ def _create(manager: ProfileManager, values: dict[str, object]) -> Text:
 
 
 def _show(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    row = _find_row(paths, manager, str(values.get("profile") or ""))
+    row = _row_for(paths, manager, _resolve_profile(manager, values))
     table = _kv_table(f"Profile: {row.name}")
     for label, value in profile_card(paths, row):
         table.add_row(label + ":", value)
     return _table_text(table)
 
 
-def _find_row(paths: DataPaths, manager: ProfileManager, identifier: str) -> ProfileRow:
-    profile = _require_profile(manager, identifier)
-    return _row_for(paths, manager, profile)
-
-
 def _close(manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _require_profile(manager, str(values.get("profile") or ""))
+    profile = _resolve_profile(manager, values)
     try:
         close_controller(profile.data_dir, runtime_dir=manager.runtime_path(profile.id))
     except ProfileRunningError as exc:
@@ -1206,11 +1235,11 @@ def _close(manager: ProfileManager, values: dict[str, object]) -> Text:
 
 
 def _rename(manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _require_profile(manager, str(values.get("profile") or ""))
+    profile = _resolve_profile(manager, values)
     old_name = profile.name
     new_name = str(values.get("new_name") or "").strip()
     try:
-        renamed = manager.rename(profile.id, new_name)
+        renamed = manager.rename(profile, new_name)
     except ValueError as exc:
         raise BackendError(str(exc), "invalid_input") from exc
     body = Text(f"Renamed profile to '{renamed.name}' ({renamed.id})", style="green")
@@ -1220,13 +1249,13 @@ def _rename(manager: ProfileManager, values: dict[str, object]) -> Text:
 
 
 def _set_engine(manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _require_profile(manager, str(values.get("profile") or ""))
+    profile = _resolve_profile(manager, values)
     engine = str(values.get("engine") or "").strip().lower()
     if engine not in ("direct", "playwright"):
         raise BackendError("engine must be 'direct' or 'playwright'", "invalid_input")
     old_engine = profile.engine or "(unset)"
     try:
-        updated = manager.set_engine(profile.id, engine)
+        updated = manager.set_engine(profile, engine)
     except ValueError as exc:
         raise BackendError(str(exc), "invalid_input") from exc
     body = Text(f"Set engine to '{engine}' for profile '{updated.name}' ({updated.id})", style="green")
@@ -1236,9 +1265,20 @@ def _set_engine(manager: ProfileManager, values: dict[str, object]) -> Text:
 
 
 def _delete(manager: ProfileManager, values: dict[str, object]) -> Text:
-    profile = _require_profile(manager, str(values.get("profile") or ""))
+    profile = _resolve_profile(manager, values)
     try:
-        manager.delete(profile.id)
+        selected = values.get("_selection")
+        plan = values.get("_plan")
+        if isinstance(plan, OperationPlan) and plan.targets.get(profile.id) != (
+            profile.identity,
+            profile.name,
+        ):
+            raise BackendError("Profile changed. Preview deletion again.", "conflict")
+        if plan is None and isinstance(selected, ProfileSelection) and selected.name != profile.name:
+            raise BackendError("Profile renamed. Confirm deletion again.", "conflict")
+        manager.delete(profile)
+    except (BackendError, ProfileChangedError):
+        raise
     except ProfileRunningError as exc:
         raise BackendError(str(exc), "profile_active") from exc
     except Exception as exc:
@@ -1246,22 +1286,26 @@ def _delete(manager: ProfileManager, values: dict[str, object]) -> Text:
     return Text(f"Deleted '{profile.name}'.", style="green")
 
 
-def _selected_profiles(manager: ProfileManager, target: str | None) -> list[Profile]:
+def _selected_profiles(
+    manager: ProfileManager, target: str | None, values: dict[str, object]
+) -> list[Profile]:
     if target is None:
         profiles = manager.list_profiles()
         if not profiles:
             raise BackendError("no profiles found to backup", "not_found")
         return profiles
-    return [_require_profile(manager, target)]
+    return [_require_profile(manager, target, values)]
 
 
 def _backup_inputs(values: dict[str, object]) -> tuple[str | None, Path, bool, bool]:
     target = str(values.get("target") or "").strip()
     output_raw = str(values.get("output") or "").strip()
+    if not target:
+        raise BackendError("Choose a profile or All Profiles.", "invalid_input")
     if not output_raw:
         raise BackendError("an output archive path is required", "invalid_input")
     return (
-        None if target in ("", ALL_PROFILES) else target,
+        None if target == ALL_PROFILES else target,
         Path(output_raw).expanduser(),
         bool(values.get("force")),
         bool(values.get("exclude_cache", True)),
@@ -1270,7 +1314,10 @@ def _backup_inputs(values: dict[str, object]) -> tuple[str | None, Path, bool, b
 
 def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
     target, output, force, exclude_cache = _backup_inputs(values)
-    profiles = _selected_profiles(manager, target)
+    profiles = _selected_profiles(manager, target, values)
+    plan = values.get("_plan")
+    if isinstance(plan, OperationPlan) and plan.targets != {p.id: (p.identity, p.name) for p in profiles}:
+        raise BackendError("Backup selection changed. Preview the backup again.", "conflict")
     try:
         report = create_backup_archive(
             profiles=profiles,
@@ -1278,9 +1325,10 @@ def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]
             output_file=output,
             force=force,
             exclude_cache=exclude_cache,
+            verify_selection=True,
         )
     except Exception as exc:
-        raise BackendError(str(exc), error_category(str(exc))) from exc
+        raise BackendError(str(exc), getattr(exc, "category", None) or error_category(str(exc))) from exc
     body = Text("Backup created successfully: ", style="green")
     body.append(str(report.output_path), style="bold")
     body.append(
@@ -1303,11 +1351,14 @@ def _restore_inputs(values: dict[str, object]) -> tuple[Path, bool]:
 
 def _restore(paths: DataPaths, values: dict[str, object]) -> Text:
     archive, force = _restore_inputs(values)
+    plan = values.get("_plan")
     try:
         report = restore_backup_archive(
             archive_path=archive,
             data_paths=paths,
             overwrite=force,
+            expected_targets=plan.targets if isinstance(plan, OperationPlan) else None,
+            expected_digest=plan.archive_digest if isinstance(plan, OperationPlan) else None,
         )
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))

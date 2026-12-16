@@ -81,7 +81,7 @@ def test_mcp_launch_honors_tabs_headless_and_preset(tmp_path):
     assert start.call_args.args == (str(tmp_path), 3)
     assert start.call_args.kwargs["headless"] is True
     assert start.call_args.kwargs["locale"] == "en-GB"
-    manager.mark_launched.assert_called_once_with("abc")
+    manager.mark_launched.assert_called_once_with("abc", exact=True, expected=profile.identity)
 
 
 @pytest.mark.parametrize("domains, expected", [(["example.com"], 1), (["missing.test"], 0), (None, 2)])

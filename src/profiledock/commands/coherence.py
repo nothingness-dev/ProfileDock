@@ -7,6 +7,7 @@ import typer
 from ..cli_contract import EXIT_USER_ERROR
 from ..cli_support import emit_json, fail_exception, selected_paths
 from ..logger import generate_correlation_id, write_log_entry
+from ..models import LaunchConfig
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..storage import StorageError
 
@@ -42,7 +43,7 @@ def coherence_command(
     corr_id = generate_correlation_id()
     try:
         profile = manager.resolve(profile_id)
-        cfg = manager.get_launch_config(profile.id)
+        cfg = profile.launch_config or LaunchConfig()
         proxy = cfg.proxy
         if proxy:
             report = check_coherence(
@@ -86,8 +87,8 @@ def coherence_command(
             updates["locale"] = report.suggested_locale
         try:
             if updates:
-                manager.update_launch_config(profile.id, **updates)
-        except (StorageError, ValidationError, ValueError) as exc:
+                manager.update_launch_config(profile, **updates)
+        except (ProfileNotFoundError, StorageError, ValidationError, ValueError) as exc:
             fail_exception(exc)
         fix_applied = bool(updates)
         report = score_report(
