@@ -139,6 +139,8 @@ Live columns (`cpu_percent`, `memory_rss_bytes`, `process_count`, `tab_count`) a
 
 The config `engine` is the stored preset and may be `null`; it is not replaced by the effective profile engine.
 
+Launch configuration views mask proxy passwords and remove URL user information. A fragment or a query containing a recognized credential parameter is replaced with `[redacted]`. Other query strings retain their original encoding. Stored presets remain unchanged. Do not use this display output to rebuild a preset. Explicit browser results such as `tabs --json` can still contain full URLs.
+
 ## `doctor --json`
 
 `command` is `doctor`. `data` contains `checks`, `repairs`, `healthy`, and `strict_healthy`:

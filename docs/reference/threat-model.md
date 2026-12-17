@@ -173,14 +173,21 @@ Residual risks:
 - Cleanup failure after a committed operation may leave extra private files. Doctor can clean disposable staging data, while preserved restore quarantines and staged deletions require manual recovery or independently verified backups before removal.
 - ProfileDock does not provide a general journal, multi-disk transaction, or crash-consistent guarantee for filesystems that do not honor atomic rename and `fsync` semantics.
 
-### Sensitive logging
+### Sensitive logging and display
 
-Protections:
+The presentation filters in `redaction.py` operate on diagnostic copies. Stored launch settings, execution arguments and requested exports retain their original values. Treat machine-readable browser output and saved artifacts as private.
 
-- ProfileDock does not intentionally log cookies, passwords, LocalStorage values, controller tokens, or authorization header values. Explicit cookie exports are written only to the requested output stream or private atomic JSON file.
-- URLs are reduced to origin and a limited path prefix without query strings or fragments.
-- Known secrets, common credential fields, and bearer tokens are redacted before structured log writes.
-- Log messages and controller diagnostics are bounded, runtime tokens receive explicit redaction, and logs rotate by size.
+| Source and intended destination | Incidental exposure and controls | Implementation or test evidence |
+|---|---|---|
+| Proxy and launch settings from presets or flags feed the launch plan and browser. | Proxy passwords are masked in config views. Launch config and plan representations omit proxy, start URLs and user agent. Profile metadata and archives still contain operational values. | `models.LaunchConfig`, `launch_service.LaunchPlan`, `cli_support.display_launch_config` |
+| Start URLs and browser URLs feed navigation. | Config views and human-readable tab and page headers remove user information, hide fragments and mask the query when a recognized sensitive parameter is present. Ordinary query encoding is preserved. Explicit browser JSON can include complete URLs. | `commands/config.py`, `commands/automation.py`, `tui/backend.py` |
+| Form fields become arguments for previews and result headers. | The TUI withholds a command when diagnostic filtering would change its arguments. It never substitutes a masked value into a command that the user might copy. Editable fields still contain the user's input. | `tui.preview.command_preview`, `tui.app._apply_result` |
+| Cookies and browser storage stay in the profile unless an operation requests an export or archive. | Cookie exports go to the requested stream or file. MCP defaults to masked values. Explicit values use the text block only. Page contents, screenshots and PDFs may include private data. | `commands/automation.py`, `commands/mcp.py`, `tests/test_mcp_tools_surface.py` |
+| Backup passphrases from flags or the environment feed encryption and decryption. | A temporary archive contains plaintext before optional encryption and publication. Cleanup is best effort. Process arguments and inherited environment variables may remain visible locally. | `backup.create_backup_archive`, `crypto.py`, `tests/test_backup_encryption.py` |
+| Controller token and proxy travel through the child environment. The controller authenticates IPC using private runtime state. Direct launches pass browser options as arguments. | Controller error files receive explicit token masking and diagnostic filtering before byte limits and atomic writes. Environment, process and runtime access still require OS protection. | `process/playwright.py`, `process/direct.py`, `process/state.py`, `tests/test_error_reporting.py` |
+| MCP HTTP receives authorization headers and compares bearer credentials. | Request logging is disabled. A generated server token is deliberately printed at startup. Resource errors, tool error text and structured interaction errors are filtered. Successful responses retain their documented payloads. | `mcp_http.py`, `mcp_server._handle_request`, `commands/mcp.py` |
+| Exceptions feed CLI errors, TUI messages and Doctor reports. | Diagnostic text filters known credentials and removes URL queries and fragments. Typer hides locals in formatted tracebacks. Unexpected exception text can still contain private information. | `cli_support.fail`, `tui.backend.run_action`, `doctor.DiagnosticCheck`, `cli.py` |
+| Structured events feed global and per-profile logs, CLI JSON and the TUI log viewer. | Nested mappings, lists and tuples are filtered before writing. Unknown objects are masked. Traversal stops at 16 levels or 4,096 values. URL fields retain at most a limited path prefix. Reading applies the filters again without rewriting older files. Existing logs and rotated copies may contain earlier values. | `logger.write_log_entry`, `logger.read_profile_logs`, `tests/test_diagnostic_redaction.py` |
 
 Residual risks:
 
