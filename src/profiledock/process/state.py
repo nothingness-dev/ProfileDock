@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ..fsops import replace_with_retry as _replace_with_retry
 from ..fsops import write_all as _write_all
+from ..redaction import redact_sensitive_data
 
 _MAX_ERROR_BYTES = 4096
 RUNNING_STATE_PROTOCOL_VERSION = 2
@@ -283,9 +284,7 @@ def _write_error(
     channel: str = "",
     redactions: Iterable[str] = (),
 ) -> None:
-    for secret in redactions:
-        if secret:
-            message = message.replace(secret, "[redacted]")
+    message = redact_sensitive_data(message, list(redactions))
     base: dict[str, Any] = {"error_type": error_type}
     if channel:
         base["channel"] = channel
