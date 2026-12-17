@@ -16,6 +16,7 @@ from ..process_manager import (
     ProfileRunningError,
 )
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from ..redaction import display_url
 from ..storage import StorageError
 from ..validation import ValidationError, validate_cookie_url_filter, validate_url
 
@@ -206,7 +207,9 @@ def list_tabs_command(
 
     rows = [["INDEX", "TITLE", "URL"]]
     for item in tabs:
-        rows.append([str(item["index"]), item.get("title", "") or "(untitled)", item.get("url", "")])
+        rows.append(
+            [str(item["index"]), item.get("title", "") or "(untitled)", display_url(item.get("url", ""))]
+        )
     typer.echo(_render_table(rows))
 
 
@@ -249,7 +252,7 @@ def open_tab_command(
         emit_json("open-tab", tab_data)
         return
 
-    typer.echo(f"Opened tab [{tab_data.get('index', 0)}] with URL: {tab_data.get('url', url)}")
+    typer.echo(f"Opened tab [{tab_data.get('index', 0)}] with URL: {display_url(tab_data.get('url', url))}")
 
 
 def close_tab_command(
@@ -343,7 +346,7 @@ def read_page_command(
 
     title = res.get("title", "")
     content = res.get("content", "")
-    page_url = res.get("url", "")
+    page_url = display_url(res.get("url", ""))
     try:
         from rich.console import Console
         from rich.markdown import Markdown
@@ -479,7 +482,7 @@ def screenshot_command(
         return
 
     typer.echo(f"Screenshot saved: {res.get('output', output)}")
-    typer.echo(f"  Page: {res.get('title', '') or res.get('url', '')}")
+    typer.echo(f"  Page: {res.get('title', '') or display_url(res.get('url', ''))}")
     typer.echo(f"  Size: {res.get('bytes', 0)} bytes")
 
 
@@ -556,7 +559,7 @@ def pdf_command(
         return
 
     typer.echo(f"PDF saved: {res.get('output', output)}")
-    typer.echo(f"  Page: {res.get('title', '') or res.get('url', '')}")
+    typer.echo(f"  Page: {res.get('title', '') or display_url(res.get('url', ''))}")
     typer.echo(f"  Size: {res.get('bytes', 0)} bytes")
 
 

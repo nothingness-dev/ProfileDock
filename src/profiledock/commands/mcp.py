@@ -9,7 +9,7 @@ from typing import Any
 import typer
 
 from ..cli_contract import EXIT_USER_ERROR
-from ..cli_support import redact_proxy
+from ..cli_support import display_launch_config, redact_proxy
 from ..interaction import INTERACTION_OPTIONS, InteractionError
 
 
@@ -355,11 +355,9 @@ class MCPToolDispatcher:
             return report.to_dict(profile=profile.id)
         if name == "profile_config_get":
             profile = _resolve(manager, str(args.get("profile_id", "")))
-            from ..cli_support import redact_proxy
 
             cfg = getattr(profile, "launch_config", None)
-            config_dict = cfg.to_dict() if cfg else _default_launch_config_dict()
-            config_dict["proxy"] = redact_proxy(config_dict.get("proxy"))
+            config_dict = display_launch_config(cfg) if cfg else _default_launch_config_dict()
             return {"profile_id": profile.id, "launch_config": config_dict}
         if name == "profile_config_set":
             from ..models import LaunchConfig as _LaunchConfig
@@ -389,10 +387,8 @@ class MCPToolDispatcher:
                 updates["timezone"] = value
             updated = manager.update_launch_config(str(args.get("profile_id", "")), **updates)
             cfg = getattr(updated, "launch_config", None) or _LaunchConfig()
-            from ..cli_support import redact_proxy
 
-            config_dict = cfg.to_dict()
-            config_dict["proxy"] = redact_proxy(config_dict.get("proxy"))
+            config_dict = display_launch_config(cfg)
             return {"profile_id": updated.id, "launch_config": config_dict}
         raise KeyError(name)
 

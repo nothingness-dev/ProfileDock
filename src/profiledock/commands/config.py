@@ -1,6 +1,7 @@
 import typer
 
 from ..cli_support import (
+    display_launch_config,
     emit_json,
     fail,
     fail_exception,
@@ -8,6 +9,7 @@ from ..cli_support import (
 )
 from ..models import LaunchConfig
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from ..redaction import display_url
 from ..storage import StorageError
 from ..validation import (
     ValidationError,
@@ -51,9 +53,8 @@ def config_show_command(
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError) as exc:
         fail_exception(exc)
     cfg = getattr(profile, "launch_config", None) or LaunchConfig()
+    config_dict = display_launch_config(cfg)
     if json_output:
-        config_dict = cfg.to_dict()
-        config_dict["proxy"] = redact_proxy(config_dict.get("proxy"))
         emit_json("config show", config_dict)
         return
     rows = [
@@ -65,8 +66,8 @@ def config_show_command(
             "Window Size:",
             f"{cfg.window_width}x{cfg.window_height}" if cfg.window_width and cfg.window_height else "None",
         ],
-        ["Start URLs:", ", ".join(cfg.start_urls) if cfg.start_urls else "None"],
-        ["Proxy:", redact_proxy(cfg.proxy) or "None (direct connection)"],
+        ["Start URLs:", ", ".join(config_dict["start_urls"]) if cfg.start_urls else "None"],
+        ["Proxy:", config_dict["proxy"] or "None (direct connection)"],
         ["User Agent:", cfg.user_agent or "None (browser default)"],
         ["Locale:", cfg.locale or "None (browser default)"],
         ["Timezone:", cfg.timezone or "None (system)"],
@@ -177,7 +178,7 @@ def config_add_url_command(
         profile = _get_manager().add_start_url(profile_id, url)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
-    typer.echo(f"Added start URL '{url}' to profile '{profile.name}' ({profile.id})")
+    typer.echo(f"Added start URL '{display_url(url)}' to profile '{profile.name}' ({profile.id})")
 
 
 def config_remove_url_command(
@@ -189,7 +190,7 @@ def config_remove_url_command(
         profile = _get_manager().remove_start_url(profile_id, url)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
-    typer.echo(f"Removed start URL '{url}' from profile '{profile.name}' ({profile.id})")
+    typer.echo(f"Removed start URL '{display_url(url)}' from profile '{profile.name}' ({profile.id})")
 
 
 def config_reset_command(
