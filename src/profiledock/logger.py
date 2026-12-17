@@ -1,82 +1,20 @@
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from .models import utc_now
+from .redaction import redact_record
+from .redaction import redact_sensitive_data as redact_sensitive_data
+from .redaction import sanitize_url as sanitize_url
 
 DEFAULT_MAX_LOG_BYTES = 2 * 1024 * 1024
 DEFAULT_BACKUP_COUNT = 3
-_REDACTED = "[redacted]"
 
 
 def generate_correlation_id() -> str:
     return uuid4().hex[:12]
-
-
-def sanitize_url(url: str) -> str:
-    if not isinstance(url, str) or not url.strip():
-        return ""
-    clean = url.strip()
-    if clean.startswith("about:"):
-        return clean
-    try:
-        parsed = urlparse(clean)
-        if not parsed.scheme or not parsed.netloc:
-            return clean.split("?")[0].split("#")[0]
-
-        host = parsed.hostname
-        if not host:
-            return "[url]"
-        sanitized = f"{parsed.scheme}://{host}"
-        if parsed.port:
-            sanitized += f":{parsed.port}"
-        if parsed.path:
-            path_parts = parsed.path.strip("/").split("/")
-            if path_parts and path_parts[0]:
-                sanitized += f"/{path_parts[0]}"
-                if len(path_parts) > 1:
-                    sanitized += "/..."
-        return sanitized
-    except Exception:
-        return "[url]"
-
-
-def redact_sensitive_data(message: str, secrets: list[str] | None = None) -> str:
-    if not isinstance(message, str):
-        return str(message)
-    redacted = message
-    if secrets:
-        for secret in secrets:
-            if secret and len(secret) > 4:
-                redacted = redacted.replace(secret, _REDACTED)
-
-    redacted = re.sub(
-        r"(?<![A-Za-z])(token|secret|password|auth|cookie|key)=([^&\s]+)",
-        r"\1=[redacted]",
-        redacted,
-        flags=re.IGNORECASE,
-    )
-
-    redacted = re.sub(
-        r"((?:https?|socks5)://)([^@/\s:]+):([^/\s]+)@",
-        r"\1\2:***@",
-        redacted,
-        flags=re.IGNORECASE,
-    )
-    redacted = re.sub(
-        r'("token"|"secret"|"password"|"cookie"|"auth"|"key")\s*:\s*"[^"]+"',
-        r'\1: "[redacted]"',
-        redacted,
-        flags=re.IGNORECASE,
-    )
-    redacted = re.sub(
-        r"Bearer\s+[A-Za-z0-9\-\._~\+\/]+=*", r"Bearer [redacted]", redacted, flags=re.IGNORECASE
-    )
-    return redacted
 
 
 def rotate_log_file(
@@ -147,20 +85,9 @@ def write_log_entry(
             entry["error_category"] = error_category
 
         if details:
-            cleaned_details: dict[str, Any] = {}
-            for k, v in details.items():
-                if isinstance(v, str):
-                    cleaned_details[k] = redact_sensitive_data(v, secrets_to_redact)
-                elif isinstance(v, list):
-                    cleaned_details[k] = [
-                        sanitize_url(item) if ("url" in k.lower() and isinstance(item, str)) else item
-                        for item in v
-                    ]
-                else:
-                    cleaned_details[k] = v
-            entry["details"] = cleaned_details
+            entry["details"] = details
 
-        payload = json.dumps(entry, default=str) + "\n"
+        payload = json.dumps(redact_record(entry, secrets_to_redact)) + "\n"
 
         target_files = [log_dir / "profiledock.log"]
         if profile_id:
@@ -216,7 +143,7 @@ def read_profile_logs(
                                 and parsed.get("profile_id") != profile_id
                             ):
                                 continue
-                            logs.append(parsed)
+                            logs.append(redact_record(parsed))
                     except Exception:
                         pass
         except Exception:

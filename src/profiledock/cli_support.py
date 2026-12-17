@@ -9,8 +9,9 @@ import typer
 from .cli_contract import CLI_JSON_OUTPUT_VERSION, EXIT_USER_ERROR, error_category
 from .data_root import DataPaths, DataRootError, resolve_data_root
 from .engine import resolve_engine_strict as resolve_engine_strict
-from .models import Profile
+from .models import LaunchConfig, Profile
 from .profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from .redaction import display_url, redact_sensitive_data
 from .storage import StorageError
 from .validation import ValidationError
 
@@ -59,9 +60,9 @@ def fail(
     hint: str | None = None,
 ) -> NoReturn:
     selected_category = category or error_category(message)
-    typer.echo(f"Error [{selected_category}]: {redact_proxy(message)}", err=True)
+    typer.echo(f"Error [{selected_category}]: {redact_sensitive_data(message)}", err=True)
     if hint:
-        typer.echo(f"Next steps: {hint}", err=True)
+        typer.echo(f"Next steps: {redact_sensitive_data(hint)}", err=True)
     raise typer.Exit(code)
 
 
@@ -116,23 +117,14 @@ def resolve_engine(cli_engine: str | None, profile: Profile) -> str:
 
 
 def redact_proxy(value: str | None) -> str | None:
+    return redact_sensitive_data(value) if value else value
 
-    if not value or "@" not in value:
-        return value
-    scheme_split = value.split("://", 1)
-    if len(scheme_split) != 2:
-        return value
-    scheme, rest = scheme_split
-    host_split = rest.rsplit("@", 1)
-    if len(host_split) != 2:
-        return value
-    userinfo, hostport = host_split
-    if ":" in userinfo:
-        user, _ = userinfo.split(":", 1)
-        redacted = f"{user}:***"
-    else:
-        redacted = "***"
-    return f"{scheme}://{redacted}@{hostport}"
+
+def display_launch_config(config: LaunchConfig) -> dict[str, Any]:
+    data = config.to_dict()
+    data["proxy"] = redact_proxy(config.proxy)
+    data["start_urls"] = [display_url(url) for url in config.start_urls]
+    return data
 
 
 def safe_profile_dict(profile: Profile, status: str | None = None) -> dict[str, Any]:
@@ -146,9 +138,7 @@ def safe_profile_dict(profile: Profile, status: str | None = None) -> dict[str, 
     }
     launch_config = getattr(profile, "launch_config", None)
     if launch_config is not None:
-        config_dict = launch_config.to_dict()
-        config_dict["proxy"] = redact_proxy(config_dict.get("proxy"))
-        data["launch_config"] = config_dict
+        data["launch_config"] = display_launch_config(launch_config)
     if status is not None:
         data["status"] = status
     return data

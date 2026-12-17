@@ -27,6 +27,7 @@ from .process_manager import (
     is_active_for_mutation,
     state_file_is_unreadable,
 )
+from .redaction import redact_sensitive_data
 from .storage import (
     MetadataCorruptedError,
     MetadataLockedError,
@@ -56,6 +57,11 @@ class DiagnosticCheck:
     status: str
     summary: str
     action: str | None = None
+
+    def __post_init__(self) -> None:
+        self.summary = redact_sensitive_data(self.summary)
+        if self.action:
+            self.action = redact_sensitive_data(self.action)
 
     def to_dict(self) -> dict[str, Any]:
         data = {

@@ -4,7 +4,6 @@ import json
 from copy import deepcopy
 from typing import Any, Protocol, cast
 
-from .cli_support import redact_proxy
 from .frames import validate_frame_id
 from .interaction import InteractionError, validate_interaction_options
 from .navigation import (
@@ -13,6 +12,7 @@ from .navigation import (
     WAIT_UNTIL,
     validate_navigation_options,
 )
+from .redaction import redact_record, redact_sensitive_data
 from .request_limits import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE, encode_request, request_line_body
 from .validation import validate_url
 from .version import __version__
@@ -657,14 +657,13 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         try:
             profile_id, kind = parse_resource_uri(uri if isinstance(uri, str) else "")
         except ValueError as exc:
-            return {**envelope, "error": {"code": -32602, "message": str(exc)}}
+            return {**envelope, "error": {"code": -32602, "message": redact_sensitive_data(str(exc))}}
         try:
             content = dispatcher.read_resource(profile_id, kind)
             content_text = json.dumps(content, allow_nan=False)
         except Exception as exc:
-            # redact_proxy misses schemeless `user:pass@host` forms, so any
-            # message containing an @-credential is dropped wholesale.
-            message = redact_proxy(str(exc)) or "resource read failed"
+            # Withhold ambiguous credentials, including schemeless forms.
+            message = redact_sensitive_data(str(exc)) or "resource read failed"
             if "@" in message and any(marker in message for marker in (":", "%", "://")):
                 message = "resource read failed (details withheld)"
             return {**envelope, "error": {"code": -32603, "message": message}}
@@ -725,7 +724,7 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
         try:
             arguments = validate_tool_arguments(name, params.get("arguments", {}))
         except ValueError as exc:
-            return {**envelope, "error": {"code": -32602, "message": str(exc)}}
+            return {**envelope, "error": {"code": -32602, "message": redact_sensitive_data(str(exc))}}
         try:
             result = dispatcher.call_tool(name, arguments)
             blocks: list[dict[str, Any]]
@@ -748,9 +747,9 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
                 blocks = [{"type": "text", "text": payload_text}]
             failed = False
         except Exception as exc:
-            content = redact_proxy(str(exc)) or "tool execution failed"
+            content = redact_sensitive_data(str(exc)) or "tool execution failed"
             blocks = [{"type": "text", "text": content}]
-            structured = exc.to_result() if isinstance(exc, InteractionError) else None
+            structured = redact_record(exc.to_result()) if isinstance(exc, InteractionError) else None
             failed = True
         result_body: dict[str, Any] = {
             "content": blocks,

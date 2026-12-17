@@ -273,6 +273,7 @@ if TYPE_CHECKING:
 app = typer.Typer(
     invoke_without_command=True,
     add_completion=False,
+    pretty_exceptions_show_locals=False,
     help="Manage isolated persistent Chromium profiles.",
 )
 

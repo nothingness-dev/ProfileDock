@@ -41,7 +41,7 @@ def validate_url(url: str) -> None:
     if parsed.scheme.lower() not in _ALLOWED_URL_SCHEMES:
         raise ValidationError(f"invalid URL scheme '{parsed.scheme}' (allowed: http, https, about)")
     if parsed.scheme.lower() in ("http", "https") and not parsed.netloc:
-        raise ValidationError(f"invalid URL format: '{clean}'")
+        raise ValidationError("invalid URL format")
 
 
 def validate_cookie_url_filter(url: str) -> None:
@@ -61,28 +61,28 @@ def validate_proxy(proxy: str | None) -> None:
     parsed = urlparse(clean)
     scheme = parsed.scheme.lower()
     if not scheme:
-        raise ValidationError(f"proxy must include a scheme (http, https, or socks5): '{clean}'")
+        raise ValidationError("proxy must include a scheme (http, https, or socks5)")
     if scheme not in _ALLOWED_PROXY_SCHEMES:
         raise ValidationError(f"unsupported proxy scheme '{scheme}' (allowed: http, https, socks5)")
     if scheme == "socks5" and (parsed.username or parsed.password):
         raise ValidationError(
-            f"socks5 proxy credentials are not supported by Chromium; "
-            f"use a credentialess socks5 URL or an http/https proxy: '{clean}'"
+            "socks5 proxy credentials are not supported by Chromium; "
+            "use a credentialess socks5 URL or an http/https proxy"
         )
 
     try:
         hostname = parsed.hostname
         port = parsed.port
     except ValueError as exc:
-        raise ValidationError(f"proxy has an invalid host or port: '{clean}'") from exc
+        raise ValidationError("proxy has an invalid host or port") from exc
     if hostname is None or not hostname.strip():
-        raise ValidationError(f"proxy is missing a host: '{clean}'")
+        raise ValidationError("proxy is missing a host")
     if any(character.isspace() for character in hostname):
-        raise ValidationError(f"proxy host contains whitespace: '{clean}'")
+        raise ValidationError("proxy host contains whitespace")
     if any(character in hostname for character in ("/", "?", "#", "@")):
-        raise ValidationError(f"proxy host contains invalid characters: '{clean}'")
+        raise ValidationError("proxy host contains invalid characters")
     if port is not None and not (1 <= port <= 65535):
-        raise ValidationError(f"proxy port out of range: '{clean}'")
+        raise ValidationError("proxy port out of range")
 
 
 def validate_user_agent(user_agent: str | None) -> None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,12 +34,12 @@ class LaunchPlanError(ValueError):
 class LaunchPlan:
     engine: str
     tabs: int
-    urls: tuple[str, ...]
+    urls: tuple[str, ...] = field(repr=False)
     browser: str | None
     window_width: int | None
     window_height: int | None
-    proxy: str | None = None
-    user_agent: str | None = None
+    proxy: str | None = field(default=None, repr=False)
+    user_agent: str | None = field(default=None, repr=False)
     locale: str | None = None
     timezone: str | None = None
 

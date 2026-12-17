@@ -89,13 +89,13 @@ def migrate_metadata_value(value: Any) -> dict[str, Any]:
 @dataclass
 class LaunchConfig:
     default_tabs: int | None = None
-    start_urls: list[str] = field(default_factory=list)
+    start_urls: list[str] = field(default_factory=list, repr=False)
     engine: str | None = None
     browser: str | None = None
     window_width: int | None = None
     window_height: int | None = None
-    proxy: str | None = None
-    user_agent: str | None = None
+    proxy: str | None = field(default=None, repr=False)
+    user_agent: str | None = field(default=None, repr=False)
     locale: str | None = None
     timezone: str | None = None
 
