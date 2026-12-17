@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from rich.table import Table
 from rich.text import Text
@@ -56,6 +55,7 @@ from ..process_manager import (
 )
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError, resolve_profile
 from ..profile_reader import load_profiles_read_only
+from ..redaction import display_url, redact_sensitive_data
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import ProfileChangedError, StorageError
 from ..validation import ValidationError, validate_url
@@ -75,11 +75,11 @@ _HINTS = {
 
 class BackendError(Exception):
     def __init__(self, message: str, category: str | None = None) -> None:
-        super().__init__(message)
         resolved = category or error_category(message)
-        self.message = message
+        self.message = redact_sensitive_data(message)
+        super().__init__(self.message)
         self.category = resolved
-        self.hint = _HINTS.get(resolved, "")
+        self.hint = redact_sensitive_data(_HINTS.get(resolved, ""))
 
 
 @dataclass
@@ -117,7 +117,7 @@ class TabChoice:
     profile_id: str
     index: int
     title: str
-    url: str
+    url: str = field(repr=False)
     ref: str = field(repr=False)
 
 
@@ -130,7 +130,7 @@ class TabListing:
 @dataclass
 class ActionResult:
     exit_code: int
-    body: Text
+    body: Text = field(repr=False)
     category: str = ""
     hint: str = ""
 
@@ -664,7 +664,7 @@ def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> A
     except BackendError as exc:
         body = Text()
         body.append(f"Error [{exc.category}]: ", style="bold red")
-        body.append(redact_proxy(exc.message) or exc.message)
+        body.append(exc.message)
         if exc.hint:
             body.append(f"\nNext steps: {exc.hint}", style="dim")
         return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=exc.category, hint=exc.hint)
@@ -674,13 +674,13 @@ def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> A
             category = exc.category
         body = Text()
         body.append(f"Error [{category}]: ", style="bold red")
-        body.append(redact_proxy(str(exc)) or str(exc))
+        body.append(redact_sensitive_data(str(exc)))
         return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=category)
     except (OSError, ValueError) as exc:
         category = error_category(str(exc))
         body = Text()
         body.append(f"Error [{category}]: ", style="bold red")
-        body.append(redact_proxy(str(exc)) or str(exc))
+        body.append(redact_sensitive_data(str(exc)))
         return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=category)
 
 
@@ -746,10 +746,7 @@ def _literal_tab_label(value: str) -> str:
 
 
 def _tab_label_url(url: str) -> str:
-    parts = urlsplit(url)
-    if "@" in parts.netloc:
-        url = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
-    return _literal_tab_label(url)
+    return _literal_tab_label(display_url(url))
 
 
 def _tab_runtime_dir(paths: DataPaths, profile: Profile) -> Path:
@@ -877,7 +874,9 @@ def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) 
     table.add_column("TITLE", style="bold")
     table.add_column("URL")
     for item in tabs_data:
-        table.add_row(str(item.get("index", 0)), item.get("title", "") or "(untitled)", item.get("url", ""))
+        table.add_row(
+            str(item.get("index", 0)), item.get("title", "") or "(untitled)", display_url(item.get("url", ""))
+        )
     return _table_text(table)
 
 
@@ -905,7 +904,7 @@ def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, objec
     tab_info = res.get("tab", {})
     body = Text("Opened tab ", style="green")
     body.append(f"[{tab_info.get('index', 0)}]", style="bold cyan")
-    body.append(f": {tab_info.get('url', url)}")
+    body.append(f": {display_url(tab_info.get('url', url))}")
     return body
 
 
@@ -925,7 +924,7 @@ def _read_page(paths: DataPaths, profile: Profile, values: dict[str, object]) ->
     body = Text()
     if title:
         body.append(f"# {title}\n", style="bold cyan")
-        body.append(f"{page_url}\n\n", style="dim")
+        body.append(f"{display_url(page_url)}\n\n", style="dim")
     body.append(content or "(empty content)")
     return body
 

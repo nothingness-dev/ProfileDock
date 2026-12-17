@@ -9,6 +9,7 @@ from subprocess import list2cmdline
 
 from ..launch_service import LaunchPlanError, resolve_launch_engine, resolve_launch_tabs
 from ..models import Profile
+from ..redaction import display_url, redact_sensitive_data
 from .actions import (
     DEFAULT_LAUNCH_TABS,
     DEFAULT_TAB,
@@ -112,7 +113,11 @@ def command_preview(
     try:
         action_args = build_argv(action, values)
     except ValueError as exc:
-        return str(exc)
+        return redact_sensitive_data(str(exc))
+    if any(
+        redact_sensitive_data(arg) != arg or ("://" in arg and display_url(arg) != arg) for arg in action_args
+    ):
+        return "Command preview hidden for sensitive arguments."
     if os.name != "nt":
         return shlex.join(["profiledock", "--data-root", root, *action_args])
 
