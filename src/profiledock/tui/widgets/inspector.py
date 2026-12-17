@@ -273,7 +273,7 @@ class OutputPane(VerticalScroll):
         self._busy_timer = self.set_interval(1.0, self._update_busy_line)
 
     def _update_busy_line(self) -> None:
-        elapsed = 0
-        if self._busy_started is not None:
-            elapsed = int(time.monotonic() - self._busy_started)
+        if self._busy_started is None:
+            return
+        elapsed = int(time.monotonic() - self._busy_started)
         self._body.update(Text(f"… {self._busy_message} (elapsed {elapsed}s)", style="italic yellow"))

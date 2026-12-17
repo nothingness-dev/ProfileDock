@@ -3,17 +3,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Input, Label, Static, TextArea
-from textual.worker import get_current_worker
 
 from ...data_root import DataPaths
 from .. import presets
 from ..actions import ACTIONS_BY_ID
 from ..backend import ProfileRow
+from ..workers import BackgroundJobs
 from .forms import ProfilePicker
 from .overlays import ConfirmModal
 
@@ -91,6 +90,7 @@ class LaunchPresetEditor(Vertical):
         self._statuses: dict[str, tuple[str, int | None]] = {}
         self._baseline: presets.LaunchPreset | None = None
         self._request = 0
+        self._jobs = BackgroundJobs(self)
         self._loading = False
         self._saving = False
         self._needs_reload = False
@@ -172,39 +172,37 @@ class LaunchPresetEditor(Vertical):
         self.query_one("#preset-reload", Button).disabled = self._saving or self._paths is None
         self.query_one("#preset-cancel", Button).disabled = self._saving
 
-    @work(thread=True, exclusive=True, group="launch-preset", exit_on_error=False)
     def _run_request(
         self,
         request: int,
-        read: Callable[[], presets.PresetResult],
+        operation: Callable[[], presets.PresetResult],
         deliver: Callable[[presets.PresetResult], None],
     ) -> None:
-        worker = get_current_worker()
+        paths = self._paths
         app = self.app
-        try:
-            result = read()
-        except Exception:
-            result = presets.PresetResult(
-                message="Could not complete the preset operation. Try Reload.", category="storage_error"
-            )
 
-        def finish() -> None:
-            if (
-                not self._editor_cancelled
-                and self.is_attached
-                and request == self._request
-                and not worker.is_cancelled
-            ):
-                if self._paths != getattr(self.app, "_paths", None):
-                    self._loading = self._saving = False
-                    self._needs_reload = True
-                    self._status("Data root changed. Reopen the editor.", error=True)
-                    self._update_controls()
-                    return
-                deliver(result)
+        def run() -> presets.PresetResult | None:
+            if request != self._request or paths is not getattr(app, "_paths", None):
+                return None
+            return operation()
 
-        if not worker.is_cancelled and app.is_running:
-            app.call_from_thread(finish)
+        def finish(result: presets.PresetResult | None) -> None:
+            if request != self._request:
+                return
+            if paths is not getattr(app, "_paths", None):
+                self._loading = self._saving = False
+                self._needs_reload = True
+                self._status("Data root changed. Reopen the editor.", error=True)
+                self._update_controls()
+                return
+            if result is None:
+                result = presets.PresetResult(
+                    message="Could not verify the operation. Reload to check the saved values.",
+                    category="storage_error",
+                )
+            deliver(result)
+
+        self._jobs.submit("launch-preset", run, finish)
 
     def _load(self, profile_id: str) -> None:
         paths = self._paths
@@ -289,6 +287,7 @@ class LaunchPresetEditor(Vertical):
     def cancel(self) -> None:
         if not self._saving and not self._confirming and not self._editor_cancelled:
             self._editor_cancelled = True
+            self._jobs.discard("launch-preset")
             self._request += 1
             self._baseline = None
             self._loading = False

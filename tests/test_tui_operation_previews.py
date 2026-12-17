@@ -198,6 +198,8 @@ async def test_backup_review_detects_new_overwrite_and_runs_after_fresh_approval
         assert "Overwrite existing archive" in preview_text(tui)
         assert output.read_bytes() == b"appeared after review"
 
+        proceed = tui.query_one("#operation-preview-continue")
+        await wait_for(pilot, lambda: not proceed.has_class("-active"))
         assert await pilot.click("#operation-preview-continue")
         await wait_for(pilot, lambda: "Backup created successfully" in preview_text(tui))
         assert not verify_backup_archive(output).checksum_failures

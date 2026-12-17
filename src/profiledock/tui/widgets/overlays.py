@@ -101,6 +101,7 @@ class ConfirmModal(ModalScreen[bool]):
         self._target = target
         self._typed = typed
         self._remaining = countdown
+        self._answered = False
         self._prompt = prompt
         self._prompt_title = prompt_title
         self._prompt_action = prompt_action
@@ -169,14 +170,18 @@ class ConfirmModal(ModalScreen[bool]):
     def _tick(self) -> None:
         self._remaining -= 1
         if self._remaining <= 0:
-            self.dismiss(False)
+            self.action_cancel()
             return
         self._update_countdown()
 
     def action_cancel(self) -> None:
-        self.dismiss(False)
+        if not self._answered:
+            self._answered = True
+            self.dismiss(False)
 
     def action_confirm(self) -> None:
+        if self._answered:
+            return
         if self._typed:
             typed_value = self.query_one("#confirm-input", Input).value.strip()
             if typed_value != self._target:
@@ -185,6 +190,7 @@ class ConfirmModal(ModalScreen[bool]):
                     mismatch = "Type DELETE ALL exactly to confirm."
                 self.query_one("#confirm-hint", Label).update(Text(mismatch, style="bold red"))
                 return
+        self._answered = True
         self.dismiss(True)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

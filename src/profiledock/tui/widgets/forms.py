@@ -575,6 +575,7 @@ class FormPanel(VerticalScroll):
     class Cancelled(Message):
         def __init__(self, form: FormPanel) -> None:
             self.form = form
+            self.context = form.context
             super().__init__()
 
         @property
@@ -584,6 +585,7 @@ class FormPanel(VerticalScroll):
     class TabsRequested(Message):
         def __init__(self, form: FormPanel) -> None:
             self.form = form
+            self.context = form.context
             super().__init__()
 
     def __init__(self, **kwargs: Any) -> None:
@@ -718,9 +720,9 @@ class FormPanel(VerticalScroll):
 
     def submit(self, *, preview: bool = False) -> None:
         self._submitted_once = True
-        errors = self.validate(check_archive_exists=not preview)
+        errors = self.validate()
         if errors:
-            self._show_errors(errors)
+            self.show_errors(errors)
             if self._spec and self._spec.id == "cookies":
                 self.query_one("#form-validation").scroll_visible()
             return
@@ -728,7 +730,7 @@ class FormPanel(VerticalScroll):
         if self._spec is not None:
             self.post_message(self.Submitted(self, self.values(), preview=preview))
 
-    def _show_errors(self, errors: list[str]) -> None:
+    def show_errors(self, errors: list[str]) -> None:
         try:
             validation = self.query_one("#form-validation", Label)
         except NoMatches:
@@ -742,7 +744,7 @@ class FormPanel(VerticalScroll):
             return
         validation.update("")
 
-    def validate(self, *, check_archive_exists: bool = True) -> list[str]:
+    def validate(self) -> list[str]:
         spec = self._spec
         if spec is None:
             return []
@@ -756,14 +758,6 @@ class FormPanel(VerticalScroll):
                     continue
                 if text and field_spec.kind is FieldKind.NUMBER and (not text.isdigit() or int(text) < 1):
                     errors.append(f"{field_spec.label} must be a positive integer")
-                if (
-                    check_archive_exists
-                    and text
-                    and field_spec.kind is FieldKind.PATH
-                    and field_spec.name == "archive"
-                    and not Path(text).expanduser().exists()
-                ):
-                    errors.append(f"archive not found: {text}")
             elif field_spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL, FieldKind.TAG):
                 if not str(value or "").strip():
                     errors.append(f"{field_spec.label} is required")
@@ -873,7 +867,7 @@ class FormPanel(VerticalScroll):
         if self._submitted_once:
             errors = self.validate()
             if errors:
-                self._show_errors(errors)
+                self.show_errors(errors)
             else:
                 self._clear_errors()
 
@@ -953,8 +947,6 @@ class FormPanel(VerticalScroll):
             return self._stacked_row(spec, choice, custom, focus_custom_on=True)
         if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL):
             preselect = preselect_profile if self._rows else ""
-            if spec.kind is FieldKind.PROFILE_OR_ALL and not self._rows:
-                preselect = ALL_PROFILES
             control = ProfilePicker(
                 self._rows,
                 allow_all=spec.kind is FieldKind.PROFILE_OR_ALL,
@@ -1025,6 +1017,8 @@ class FormPanel(VerticalScroll):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
+        if not event.button.is_attached:
+            return
         if event.button.id == "form-submit":
             self.submit()
         elif event.button.id == "form-dry-run":

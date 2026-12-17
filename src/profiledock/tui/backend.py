@@ -365,8 +365,8 @@ def read_runtime_state(paths: DataPaths, profile: Profile) -> dict[str, Any] | N
     return data if isinstance(data, dict) else None
 
 
-def _row_for(paths: DataPaths, manager: ProfileManager, profile: Profile) -> ProfileRow:
-    status = get_status(profile.data_dir, runtime_dir=paths.runtime_dir / profile.id)
+def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
+    status = get_status(profile.data_dir, clean_stale=False, runtime_dir=paths.runtime_dir / profile.id)
     pid: int | None = None
     if status in ("running", "starting", "closing"):
         state = read_runtime_state(paths, profile)
@@ -377,8 +377,7 @@ def _row_for(paths: DataPaths, manager: ProfileManager, profile: Profile) -> Pro
 
 
 def list_profile_rows(paths: DataPaths, with_sizes: bool = False) -> list[ProfileRow]:
-    manager = _manager(paths)
-    rows = [_row_for(paths, manager, profile) for profile in manager.list_profiles()]
+    rows = [_row_for(paths, profile) for profile in load_profiles_read_only(paths)]
     if with_sizes:
         for row in rows:
             row.size_bytes = compute_size(row.profile.data_dir)
@@ -1216,7 +1215,7 @@ def _create(manager: ProfileManager, values: dict[str, object]) -> Text:
 
 
 def _show(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
-    row = _row_for(paths, manager, _resolve_profile(manager, values))
+    row = _row_for(paths, _resolve_profile(manager, values))
     table = _kv_table(f"Profile: {row.name}")
     for label, value in profile_card(paths, row):
         table.add_row(label + ":", value)

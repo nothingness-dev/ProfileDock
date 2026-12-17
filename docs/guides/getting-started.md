@@ -225,3 +225,23 @@ Keys: `j`/`k` or `↑`/`↓` navigate, `Enter` runs, `Tab`/`Shift+Tab` switch pa
 In the command deck and profile rail, a single click highlights an item and a double click activates it once. Enter activates the highlighted item, including immediately after a single click. Profile pickers and radio lists select with one click. Use `Tab` to move through fields and buttons in the scrollable form.
 
 Without the extra (or in scripts/pipes), bare `profiledock` prints the usage summary as before. `--non-interactive` disables the shell entirely.
+
+### Background work and cancellation
+
+- Press `Esc` to dismiss a list, diagnostic result or tab read. For
+  Backup, Restore, Delete and Launch by Tag, use **Back** or `Esc` to leave
+  a preview without running the operation. Cancel a confirmation to return
+  to the form or preview.
+- Once you submit a command, `Esc` can withdraw it while it is still queued.
+  After a change starts, wait for its result before leaving or quitting.
+  This includes file exports, screenshots, navigation, browser launches,
+  closing tabs and cookie changes. A tag or preset save also has to finish
+  before leaving its editor.
+- Dismissing a read hides the result. A browser request already sent can
+  finish and may have started a headless session. Quitting the TUI leaves
+  browser sessions open. If the TUI cannot verify the outcome of an action,
+  check the original profile, files or browser before trying again.
+- Profile refresh keeps the last successful list on a read error and retries
+  automatically. A stale runtime entry stays visible for diagnosis. If you
+  open Backup or Logs before profiles load, choose **All profiles** explicitly
+  or reopen the form after loading to choose one profile.

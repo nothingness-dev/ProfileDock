@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from threading import Lock
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, ClassVar
 
+from rich.console import RenderableType
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -13,6 +14,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Label
 
 from ..data_root import DataPaths
+from ..models import ProfileIdentity
 from ..operation_plans import OperationPlan
 from . import backend, tag_launch, theme
 from .actions import (
@@ -40,6 +42,7 @@ from .widgets import (
 from .widgets.forms import TagPicker
 from .widgets.presets import LaunchPresetEditor
 from .widgets.tags import TagEditor
+from .workers import ActionRequest, BackgroundJobs
 
 MIN_WIDTH = 70
 MIN_HEIGHT = 18
@@ -69,7 +72,7 @@ class Mode:
 @dataclass
 class OperationReview:
     spec: ActionSpec
-    values: dict[str, object]
+    values: dict[str, object] = field(repr=False)
     result: backend.ActionPreview | None = None
 
 
@@ -176,13 +179,19 @@ class ProfileDockApp(App[None]):
         self._browsers: list[backend.BrowserInfo] = []
         self._mode: str = Mode.BROWSE
         self._busy = False
-        self._selected_profile_id: str | None = None
+        self._card_identity: ProfileIdentity | None = None
         self._pending: tuple[ActionSpec, dict[str, object], backend.ActionPreview | None] | None = None
         self._operation_review: OperationReview | None = None
+        self._archive_check: FormPanel.Submitted | None = None
         self._last_spec: ActionSpec | None = None
 
         self._profiles_generation = 0
-        self._profiles_read_lock = Lock()
+        self._jobs = BackgroundJobs(self)
+        self._request: ActionRequest | None = None
+        self._stopping = False
+        self._refresh_failed = False
+        self._loading_card: backend.ProfileRow | None = None
+        self._card_paths: DataPaths | None = None
         self._cards_generation = 0
         self._tabs_generation = 0
 
@@ -248,59 +257,44 @@ class ProfileDockApp(App[None]):
         on_done: Callable[[Any], None],
         group: str,
     ) -> None:
-        def wrapper() -> None:
-            try:
-                result = fn()
-            except Exception as exc:
-                if group == "action":
-                    from ..cli_support import redact_proxy
-
-                    result = backend.ActionResult(
-                        exit_code=1,
-                        body=Text(redact_proxy(str(exc)) or str(exc), style="bold red"),
-                        category="internal_error",
-                    )
-                else:
-                    return
-            try:
-                self.call_from_thread(on_done, result)
-            except Exception:
-                if not self.is_running:
-                    return
-                raise
-
-        self.run_worker(wrapper, thread=True, group=group, exclusive=True)
+        self._jobs.submit(group, fn, on_done)
 
     def refresh_profiles(self, with_sizes: bool = False) -> None:
-        if self._paths is None:
+        if self._paths is None or self._stopping:
             return
         paths = self._paths
         self._profiles_generation += 1
         generation = self._profiles_generation
 
-        def read() -> list[backend.ProfileRow] | None:
-            with self._profiles_read_lock:
-                if self._mode == Mode.PREVIEW:
-                    return None
-                return backend.list_profile_rows(paths, with_sizes=with_sizes)
-
         def deliver(rows: list[backend.ProfileRow] | None) -> None:
             if (
-                rows is not None
-                and generation == self._profiles_generation
-                and paths is self._paths
-                and self._mode != Mode.PREVIEW
+                generation != self._profiles_generation
+                or paths is not self._paths
+                or self._pending is not None
             ):
-                self._apply_rows(rows)
+                return
+            if rows is None:
+                if not self._refresh_failed:
+                    self.notify(
+                        "Could not refresh profiles. Check the data root. Will retry.", severity="warning"
+                    )
+                self._refresh_failed = True
+                return
+            self._refresh_failed = False
+            self._apply_rows(rows)
 
         self._launch_worker(
-            read,
-            deliver,
-            group="profiles",
+            lambda: backend.list_profile_rows(paths, with_sizes=with_sizes), deliver, group="profiles"
         )
 
     def _prefetch_browsers(self) -> None:
-        self._launch_worker(backend.detect_browsers, self._apply_browsers, group="browsers")
+        paths = self._paths
+
+        def deliver(browsers: list[backend.BrowserInfo] | None) -> None:
+            if paths is self._paths and browsers is not None:
+                self._apply_browsers(browsers)
+
+        self._launch_worker(backend.detect_browsers, deliver, group="browsers")
 
     def _apply_browsers(self, browsers: list[backend.BrowserInfo]) -> None:
         self._browsers = browsers
@@ -325,7 +319,12 @@ class ProfileDockApp(App[None]):
             self._show_cards()
 
     def _periodic_refresh(self) -> None:
-        if self._busy or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
+        if (
+            self._stopping
+            or self._busy
+            or self._pending is not None
+            or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS)
+        ):
             return
         any_running = any(row.status in ("running", "starting", "closing") for row in self._rows)
         if any_running != self._fast_poll:
@@ -333,7 +332,8 @@ class ProfileDockApp(App[None]):
             interval = 1.0 if any_running else 5.0
             self._poll_handle.stop()
             self._poll_handle = self.set_interval(interval, self._periodic_refresh)
-        self.refresh_profiles(with_sizes=False)
+        if not self._jobs.active("profiles"):
+            self.refresh_profiles(with_sizes=False)
 
     def _update_header(self) -> None:
         header = self.query_one("#app-header", HeaderBar)
@@ -346,15 +346,25 @@ class ProfileDockApp(App[None]):
         rail = self.query_one("#rail", ProfileRail)
         cards = self.query_one("#cards", TelemetryCards)
         row = rail.current_row
+        if self._mode != Mode.BROWSE:
+            return
         if row is None:
-            self._selected_profile_id = None
+            self._loading_card = None
+            self._jobs.discard("cards")
+            self._card_identity = None
             self._cards_generation += 1
             if self.query_one("#profile-filter", Input).value.strip():
                 cards.update("")
             else:
                 cards.show_message("no profiles yet — press C to create one")
             return
-        self._selected_profile_id = row.profile_id
+        if self._loading_card == row and self._card_paths is self._paths:
+            return
+        if self._card_identity != row.profile.identity or self._card_paths is not self._paths:
+            cards.show_message("Loading profile...")
+        self._card_identity = row.profile.identity
+        self._loading_card = row
+        self._card_paths = self._paths
         self._render_cards(row)
 
     def _render_cards(self, row: backend.ProfileRow) -> None:
@@ -366,8 +376,18 @@ class ProfileDockApp(App[None]):
         generation = self._cards_generation
         title = f"Profile: {row.name}"
 
-        def deliver(entries: list[tuple[str, Text]]) -> None:
-            if generation == self._cards_generation and paths is self._paths:
+        def deliver(entries: list[tuple[str, Text]] | None) -> None:
+            if generation != self._cards_generation:
+                return
+            self._loading_card = None
+            if paths is not self._paths or not cards.is_attached or self._mode != Mode.BROWSE:
+                return
+            current = self.query_one("#rail", ProfileRail).current_row
+            if current is None or current.profile.identity != row.profile.identity:
+                return
+            if entries is None:
+                cards.show_message("Could not read profile details. Refresh to try again.")
+            else:
                 cards.show_entries(title, row.profile.tags, entries)
 
         self._launch_worker(
@@ -377,6 +397,16 @@ class ProfileDockApp(App[None]):
         )
 
     def _set_mode(self, mode: str) -> None:
+        if mode != Mode.BROWSE:
+            self._cards_generation += 1
+            self._loading_card = None
+            self._jobs.discard("cards")
+        if mode != Mode.FORM:
+            self._tabs_generation += 1
+            self._jobs.discard("tabs")
+            self._jobs.discard("launch-tags")
+        self._archive_check = None
+        self._jobs.discard("archive-check")
         self._mode = mode
         inspect_pane = self.query_one("#inspect-pane", Vertical)
         form_pane = self.query_one("#form-pane", FormPanel)
@@ -403,6 +433,7 @@ class ProfileDockApp(App[None]):
 
         if mode == Mode.BROWSE:
             deck.focus()
+            self._show_cards()
         elif mode == Mode.FORM:
             form_pane.focus_first()
         elif mode not in (Mode.PRESET, Mode.TAGS):
@@ -438,7 +469,12 @@ class ProfileDockApp(App[None]):
         self.query_one("#app-footer", FooterBar).set_context(crumbs, chips)
 
     async def begin_action(self, spec: ActionSpec, preselect: str | None = None) -> None:
-        if self._busy or self._pending is not None or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS):
+        if (
+            self._stopping
+            or self._busy
+            or self._pending is not None
+            or self._mode in (Mode.PREVIEW, Mode.PRESET, Mode.TAGS)
+        ):
             return
         self._last_spec = spec
         if spec.instant:
@@ -476,7 +512,7 @@ class ProfileDockApp(App[None]):
 
         def deliver(listing: tuple[tuple[str, ...], str]) -> None:
             if self._mode == Mode.FORM and picker.is_attached and self._paths is paths:
-                picker.show_tags(*listing)
+                picker.show_tags(*(listing or ((), "Could not load tags. Reopen this form.")))
 
         self._launch_worker(lambda: tag_launch.list_tags(paths), deliver, group="launch-tags")
 
@@ -505,11 +541,14 @@ class ProfileDockApp(App[None]):
                 generation == self._tabs_generation
                 and self._paths is paths
                 and self._mode == Mode.FORM
+                and picker.is_attached
                 and form.tab_picker is picker
                 and form.tab_profile_id == profile_id
                 and self._pending is None
             ):
-                picker.show_listing(listing)
+                picker.show_listing(
+                    listing or backend.TabListing(message="Could not load tabs. Refresh to try again.")
+                )
 
         self._launch_worker(
             lambda: backend.list_tab_choices(paths, profile_id, selected.identity),
@@ -520,6 +559,9 @@ class ProfileDockApp(App[None]):
     def _execute(
         self, spec: ActionSpec, values: dict[str, object], batch: tag_launch.TagLaunchPlan | None = None
     ) -> None:
+        if self._busy or self._stopping:
+            return
+        values = dict(values)
         self._last_spec = spec
         self._set_mode(Mode.OUTPUT)
         output = self.query_one("#output-pane", OutputPane)
@@ -527,7 +569,6 @@ class ProfileDockApp(App[None]):
         if paths is None:
             output.set_result("", 1, Text("data root unavailable", style="bold red"), "storage_error")
             return
-        self._busy = True
         output.set_busy(f"running profiledock {spec.label} …")
         preview = (
             command_preview(spec, values, paths.root)
@@ -535,31 +576,77 @@ class ProfileDockApp(App[None]):
             else self.query_one("#form-pane", FormPanel).preview_command(values)
         )
 
-        def progress(index: int, total: int) -> None:
-            self.call_from_thread(output.set_busy, f"Checking launch {index} of {total}")
+        request = ActionRequest(spec.id, values)
+        self._request = request
+        self._busy = True
+        self._profiles_generation += 1
+        self._jobs.discard("profiles")
 
-        def run() -> backend.ActionResult:
+        def progress(index: int, total: int) -> None:
+            def update() -> None:
+                if (
+                    self._request is request
+                    and self._paths is paths
+                    and output.is_attached
+                    and not self._stopping
+                ):
+                    output.set_busy(f"Checking launch {index} of {total}")
+
+            self.call_later(update)
+
+        def run() -> backend.ActionResult | None:
+            if not request.start() or self._paths is not paths:
+                return None
             if batch is not None:
                 return backend.run_tag_launch(paths, batch, progress)
             return backend.run_action(paths, spec.id, values)
 
-        def deliver(result: backend.ActionResult) -> None:
-            if self._mode != Mode.OUTPUT or self._paths is not paths:
-                self._busy = False
-                output.show_body(Text())
+        def deliver(result: backend.ActionResult | None) -> None:
+            if self._request is not request:
                 return
-            if spec.id == "delete" or result.category in ("not_found", "conflict"):
-                self._apply_result(result, "")
-            else:
-                self._apply_result(result, preview)
+            self._request = None
+            self._busy = False
+            if not output.is_attached:
+                return
+            if self._mode != Mode.OUTPUT or self._paths is not paths:
+                output.show_body(Text())
+                self.notify(
+                    "Context changed. Check the original profile before retrying.", severity="warning"
+                )
+                return
+            if result is None:
+                result = backend.ActionResult(
+                    1,
+                    Text("Outcome could not be verified. Check the profile before retrying."),
+                    "internal_error",
+                )
+            hide = spec.id == "delete" or result.category in ("not_found", "conflict", "internal_error")
+            try:
+                self._apply_result(result, "" if hide else preview)
+            except Exception as exc:
+                self.log.error("Action result delivery failed", type(exc).__name__)
+                output.show_body(Text("Could not display the result. Check the profile before retrying."))
+                self.refresh_profiles()
 
         self._launch_worker(run, deliver, group="action")
 
-    def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
+    def _dismiss_action(self) -> bool:
+        if self._request is None:
+            return True
+        if not self._request.dismiss():
+            self.notify("Operation in progress. Wait for the result before leaving.", severity="warning")
+            return False
+        self._request = None
         self._busy = False
+        self._jobs.discard("action")
+        self.query_one("#output-pane", OutputPane).show_body(Text())
+        return True
+
+    def _apply_result(self, result: backend.ActionResult, preview: str) -> None:
         if result.category == "stale_tab" and self._mode == Mode.OUTPUT:
             form = self.query_one("#form-pane", FormPanel)
             if form.tab_picker is not None:
+                self.query_one("#output-pane", OutputPane).show_body(Text())
                 self._set_mode(Mode.FORM)
                 self._request_tab_choices(form, stale=True)
                 self.refresh_profiles()
@@ -582,6 +669,8 @@ class ProfileDockApp(App[None]):
         values: dict[str, object],
         approved: backend.ActionPreview | None = None,
     ) -> None:
+        self._profiles_generation += 1
+        self._jobs.discard("profiles")
         review = OperationReview(spec, dict(values))
         self._operation_review = review
         self._set_mode(Mode.PREVIEW)
@@ -595,14 +684,18 @@ class ProfileDockApp(App[None]):
         def prepare() -> backend.ActionPreview:
             if paths is None:
                 return backend.ActionPreview(OperationPlan(spec.id, blockers=["Data root unavailable."]))
-            # Let any status refresh already in flight finish before building the read-only plan.
-            with self._profiles_read_lock:
-                pass
             return backend.preview_action(paths, spec.id, review.values)
 
         self._launch_worker(
             prepare,
-            lambda result: self._show_operation_preview(review, result, approved),
+            lambda result: self._show_operation_preview(
+                review,
+                result
+                or backend.ActionPreview(
+                    OperationPlan(spec.id, blockers=["Preview failed. Go back and try again."])
+                ),
+                approved,
+            ),
             group="operation-preview",
         )
 
@@ -623,13 +716,19 @@ class ProfileDockApp(App[None]):
             self._operation_review = None
             self._execute(review.spec, {**review.values, "_plan": result.plan}, batch=result.tag_batch)
             return
+        try:
+            body = backend.render_action_preview(result, revised=approved is not None)
+        except Exception as exc:
+            self.log.error("Preview rendering failed", type(exc).__name__)
+            self._back_from_preview()
+            self.notify("Could not display preview. Review the inputs and try again.", severity="error")
+            return
         review.result = result
-        self.query_one("#output-pane", OutputPane).show_body(
-            backend.render_action_preview(result, revised=approved is not None)
-        )
+        self.query_one("#output-pane", OutputPane).show_body(body)
         self.query_one("#operation-preview-continue", Button).disabled = bool(result.plan.blockers)
 
     def _back_from_preview(self) -> None:
+        self._jobs.discard("operation-preview")
         self._operation_review = None
         self.query_one("#output-pane", OutputPane).show_body(Text())
         self._set_mode(Mode.FORM)
@@ -656,14 +755,14 @@ class ProfileDockApp(App[None]):
         self._update_footer()
 
     async def on_command_deck_selected(self, event: CommandDeck.Selected) -> None:
-        if event.spec is not None:
+        if self._mode == Mode.BROWSE and event.spec is not None:
             await self.begin_action(event.spec)
 
     def on_profile_rail_highlighted(self, event: ProfileRail.Highlighted) -> None:
         if self._mode != Mode.BROWSE:
             return
         row = event.rail.current_row
-        if (row.profile_id if row is not None else None) != self._selected_profile_id:
+        if (row.profile.identity if row is not None else None) != self._card_identity:
             self._show_cards()
 
     async def on_profile_rail_selected(self, event: ProfileRail.Selected) -> None:
@@ -707,10 +806,40 @@ class ProfileDockApp(App[None]):
             if spec.id in OPERATION_PREVIEW_ACTIONS:
                 self._preview_operation(spec, event.values)
             return
+        if spec.id == "restore":
+            self._check_archive(event, spec)
+            return
         self._confirm_action(spec, event.values)
 
+    def _check_archive(self, event: FormPanel.Submitted, spec: ActionSpec) -> None:
+        if self._archive_check is not None and self._archive_check.values == event.values:
+            return
+        self._archive_check = event
+        paths = self._paths
+        archive = str(event.values["archive"]).strip()
+        form = event.form
+
+        def deliver(found: bool | None) -> None:
+            if self._archive_check is not event:
+                return
+            self._archive_check = None
+            if (
+                not form.is_attached
+                or form.context is not event.context
+                or paths is not self._paths
+                or form.values() != event.values
+            ):
+                return
+            if not found:
+                form.show_errors(["Archive unavailable. Check the path and permissions."])
+                return
+            self._confirm_action(spec, event.values)
+
+        self._launch_worker(lambda: Path(archive).expanduser().is_file(), deliver, group="archive-check")
+
     def on_form_panel_tabs_requested(self, event: FormPanel.TabsRequested) -> None:
-        self._request_tab_choices(event.form)
+        if event.context is event.form.context:
+            self._request_tab_choices(event.form)
 
     def _confirm_cookies(self, spec: ActionSpec, values: dict[str, object], deletion: CookieDeletion) -> None:
         all_cookies = deletion.scope.clear_all
@@ -729,7 +858,7 @@ class ProfileDockApp(App[None]):
             prompt_action="Delete",
         )
         self._pending = (spec, {**values, "_approval": deletion}, None)
-        self.push_screen(modal, self._on_confirmed)
+        self._push_confirmation(modal)
 
     def _confirm_action(
         self, spec: ActionSpec, values: dict[str, object], approved: backend.ActionPreview | None = None
@@ -763,9 +892,18 @@ class ProfileDockApp(App[None]):
             else:
                 modal = ConfirmModal(spec, target or "all profiles")
             self._pending = (spec, values, approved)
-            self.push_screen(modal, self._on_confirmed)
+            self._push_confirmation(modal)
             return
         self._run_confirmed_action(spec, values, approved)
+
+    def _push_confirmation(self, modal: ConfirmModal) -> None:
+        pending = self._pending
+
+        def confirmed(accepted: bool | None) -> None:
+            if self._pending is pending and not self._stopping:
+                self._on_confirmed(accepted)
+
+        self.push_screen(modal, confirmed)
 
     def _on_confirmed(self, confirmed: bool | None) -> None:
         if self._pending is None:
@@ -798,7 +936,7 @@ class ProfileDockApp(App[None]):
             self._preview_operation(spec, values, approved)
 
     def on_form_panel_cancelled(self, event: FormPanel.Cancelled) -> None:
-        if self._mode == Mode.FORM and self._pending is None:
+        if event.context is event.form.context and self._mode == Mode.FORM and self._pending is None:
             self._cancel_form()
 
     def on_launch_preset_editor_cancelled(self, event: LaunchPresetEditor.Cancelled) -> None:
@@ -855,6 +993,25 @@ class ProfileDockApp(App[None]):
                 Mode.OUTPUT,
             )
         return action != "force_quit" or self._mode not in (Mode.PRESET, Mode.TAGS)
+
+    def _stop_jobs(self) -> None:
+        self._stopping = True
+        if self._request is not None:
+            self._request.dismiss()
+        self._jobs.close()
+        if hasattr(self, "_poll_handle"):
+            self._poll_handle.stop()
+
+    def on_unmount(self) -> None:
+        self._stop_jobs()
+
+    def exit(self, result: None = None, return_code: int = 0, message: RenderableType | None = None) -> None:
+        if self._mode in (Mode.PRESET, Mode.TAGS):
+            self.notify("Finish the save or leave the editor before quitting.")
+            return
+        if self._dismiss_action():
+            self._stop_jobs()
+            super().exit(result, return_code, message)
 
     def action_quit_app(self) -> None:
         self.exit()
@@ -929,8 +1086,10 @@ class ProfileDockApp(App[None]):
             self.query_one("#tag-view", TagEditor).cancel()
         elif self._mode == Mode.PREVIEW and self._pending is None:
             self._back_from_preview()
-        elif self._mode == Mode.OUTPUT:
+        elif self._mode == Mode.OUTPUT and self._dismiss_action():
             self._set_mode(Mode.BROWSE)
+            if not self._jobs.active("profiles"):
+                self.refresh_profiles()
 
     def on_resize(self) -> None:
         self._check_size()

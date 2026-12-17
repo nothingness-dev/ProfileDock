@@ -3,17 +3,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Input, Label, Static, TextArea
-from textual.worker import get_current_worker
 
 from ...data_root import DataPaths
 from .. import tags
 from ..actions import ACTIONS_BY_ID
 from ..backend import ProfileRow
+from ..workers import BackgroundJobs
 from .forms import ProfilePicker
 from .overlays import ConfirmModal
 
@@ -45,6 +44,7 @@ class TagEditor(Vertical):
         self._statuses: dict[str, tuple[str, int | None]] = {}
         self._baseline: tags.TagSnapshot | None = None
         self._request = 0
+        self._jobs = BackgroundJobs(self)
         self._loading = False
         self._saving = False
         self._needs_reload = False
@@ -92,35 +92,37 @@ class TagEditor(Vertical):
         self.query_one("#tag-reload", Button).disabled = self._saving or self._paths is None
         self.query_one("#tag-cancel", Button).disabled = self._saving
 
-    @work(thread=True, exclusive=True, group="profile-tags", exit_on_error=False)
     def _run_request(
         self,
         request: int,
         operation: Callable[[], tags.TagResult],
         deliver: Callable[[tags.TagResult], None],
     ) -> None:
-        worker = get_current_worker()
+        paths = self._paths
         app = self.app
-        try:
-            result = operation()
-        except Exception:
-            result = tags.TagResult(
-                message="Could not complete the tag operation. Check the data root and try again.",
-                category="storage_error",
-            )
 
-        def finish() -> None:
-            if self.is_attached and request == self._request and not worker.is_cancelled:
-                if self._paths != getattr(self.app, "_paths", None):
-                    self._loading = self._saving = False
-                    self._needs_reload = True
-                    self._status("Data root changed. Reopen the editor.", error=True)
-                    self._update_controls()
-                    return
-                deliver(result)
+        def run() -> tags.TagResult | None:
+            if request != self._request or paths is not getattr(app, "_paths", None):
+                return None
+            return operation()
 
-        if not worker.is_cancelled and app.is_running:
-            app.call_from_thread(finish)
+        def finish(result: tags.TagResult | None) -> None:
+            if request != self._request:
+                return
+            if paths is not getattr(app, "_paths", None):
+                self._loading = self._saving = False
+                self._needs_reload = True
+                self._status("Data root changed. Reopen the editor.", error=True)
+                self._update_controls()
+                return
+            if result is None:
+                result = tags.TagResult(
+                    message="Could not verify the operation. Reload to check the saved values.",
+                    category="storage_error",
+                )
+            deliver(result)
+
+        self._jobs.submit("profile-tags", run, finish)
 
     def _load(self, profile_id: str) -> None:
         paths = self._paths
@@ -236,6 +238,7 @@ class TagEditor(Vertical):
         if self._saving or self._confirming:
             return
         self._request += 1
+        self._jobs.discard("profile-tags")
         self._paths = None
         self._baseline = None
         self._profile_id = ""
