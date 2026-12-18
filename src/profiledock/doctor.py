@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -238,24 +238,14 @@ def check_metadata_backup_state(root: Path) -> DiagnosticCheck:
         )
 
 
-def _contained_within(child: Path, parent: Path) -> bool:
-
-    try:
-        return bool(child.relative_to(parent))
-    except ValueError:
-        pass
+def _contained_within(child: PurePath, parent: PurePath) -> bool:
+    if child.is_relative_to(parent):
+        return True
     if sys.platform == "win32":
-        child_part = PureWindowsPath(str(child).lower())
-        parent_part = PureWindowsPath(str(parent).lower())
-    elif sys.platform == "darwin":
-        child_part = PurePosixPath(str(child).lower())
-        parent_part = PurePosixPath(str(parent).lower())
-    else:
-        return False
-    try:
-        return bool(child_part.relative_to(parent_part))
-    except ValueError:
-        return False
+        return PureWindowsPath(str(child)).is_relative_to(PureWindowsPath(str(parent)))
+    if sys.platform == "darwin":
+        return PurePosixPath(str(child).lower()).is_relative_to(PurePosixPath(str(parent).lower()))
+    return False
 
 
 def check_profile_directories(root: Path) -> tuple[DiagnosticCheck, DiagnosticCheck]:

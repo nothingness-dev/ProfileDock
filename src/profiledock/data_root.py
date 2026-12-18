@@ -43,6 +43,9 @@ _resolved_root_cache: dict[str, Path] = {}
 
 @lru_cache(maxsize=1)
 def _win_long_path_fn() -> Callable[..., int] | None:
+    if sys.platform != "win32":
+        return None
+
     import ctypes
     from ctypes import wintypes
 
@@ -108,14 +111,6 @@ def ensure_within_root(
         raise DataRootError(f"path traversal is not allowed: {target}", category="security_violation")
     if not relative.parts and not allow_root:
         raise DataRootError("refusing to target the configured data root", category="security_violation")
-    if reject_links:
-        current = resolved_root
-        for part in resolved_target.relative_to(resolved_root).parts:
-            current = current / part
-            if _is_link(current):
-                raise DataRootError(
-                    f"path contains a link or reparse point: {current}", category="security_violation"
-                )
     try:
         resolved_target.relative_to(resolved_root)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -124,6 +119,15 @@ def ensure_within_root(
         ) from exc
     if resolved_target == resolved_root and not allow_root:
         raise DataRootError("refusing to target the configured data root", category="security_violation")
+    if reject_links:
+        # Walk the original components. Resolving first erases in-root links.
+        current = root_absolute
+        for part in relative.parts:
+            current = current / part
+            if _is_link(current):
+                raise DataRootError(
+                    f"path contains a link or reparse point: {current}", category="security_violation"
+                )
     return resolved_target
 
 
