@@ -300,6 +300,9 @@ def test_http_sequential_keepalive_requests(http_server: MCPHTTPServer) -> None:
 
 
 def test_http_short_content_length_stall_does_not_hang_server(http_server: MCPHTTPServer) -> None:
+    # Wait for the disconnected client's handler at server_close so its
+    # diagnostics cannot leak into a later CLI test's captured output.
+    http_server.daemon_threads = False
     # Declared longer than sent: the handler's socket timeout eventually
     # closes the stalled connection. The client gives up first; the
     # invariant under test is that the SERVER survives and keeps serving.

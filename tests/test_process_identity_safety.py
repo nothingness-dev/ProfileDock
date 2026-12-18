@@ -487,3 +487,26 @@ def test_identity_loss_before_force_kill_prevents_second_signal(tmp_path, operat
     assert all(call.kwargs["require_verification"] for call in matching.call_args_list)
     assert signal.call_count + direct_signal.call_count + identity_signal.call_count == 1
     assert path.exists()
+
+
+@pytest.mark.parametrize("pgid", [1234, 5678, None])
+def test_posix_group_signal_only_targets_a_group_leader(pgid):
+    import signal
+
+    from profiledock.process.identity import _signal_posix_process_group
+
+    with (
+        patch("profiledock.process.identity.sys", platform="linux"),
+        patch("profiledock.process.identity.os") as process_os,
+    ):
+        if pgid is None:
+            process_os.getpgid.side_effect = ProcessLookupError
+        else:
+            process_os.getpgid.return_value = pgid
+        _signal_posix_process_group(1234, signal.SIGTERM)
+        if pgid == 1234:
+            process_os.killpg.assert_called_once_with(1234, signal.SIGTERM)
+            process_os.kill.assert_not_called()
+        else:
+            process_os.killpg.assert_not_called()
+            process_os.kill.assert_called_once_with(1234, signal.SIGTERM)

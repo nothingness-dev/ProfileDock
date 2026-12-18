@@ -472,3 +472,13 @@ def test_live_from_state_direct_uses_state_file(tmp_path, monkeypatch):
     assert usage is not None
     assert usage.tab_count == 3
     assert usage.status == "running"
+
+
+def test_foreign_sampler_returns_no_processes():
+    import sys
+
+    from profiledock.process.metrics import LinuxSampler, WindowsSampler
+
+    sampler = LinuxSampler() if sys.platform == "win32" else WindowsSampler()
+    assert sampler.enumerate_processes() == {}
+    assert sampler.sample_details([1]) == {}

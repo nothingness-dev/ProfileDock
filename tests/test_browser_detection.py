@@ -61,3 +61,10 @@ def test_windows_probe_reads_pe_version(tmp_path):
     missing = _windows_file_version(str(tmp_path / "not-a-pe.exe"))
     assert probed == "" or all(part.isdigit() for part in probed.split("."))
     assert missing == ""
+
+
+def test_windows_version_probe_unavailable_on_linux():
+    from profiledock.tui.backend import _windows_file_version
+
+    with patch("profiledock.tui.backend.sys", platform="linux"):
+        assert _windows_file_version("example.exe") == ""

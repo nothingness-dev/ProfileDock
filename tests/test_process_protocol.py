@@ -763,13 +763,27 @@ def test_system_browser_preference_selects_requested_family(tmp_path):
             return str(chromium)
         return None
 
+    fixed = tmp_path / "fixed-chromium"
     with (
         patch("profiledock.browser_detection.sys.platform", "linux"),
+        patch(
+            "profiledock.browser_detection._BROWSER_ROWS",
+            (("Google Chrome", ()), ("Chromium", (str(fixed),))),
+        ),
         patch("profiledock.browser_detection.shutil.which", side_effect=find_browser),
     ):
         assert _system_browser_executable("chrome") == chrome
         assert _system_browser_executable("chromium") == chromium
         assert _system_browser_executable("unsupported") is None
+        fixed.write_text("chromium", encoding="utf-8")
+        assert _system_browser_executable("chromium") == fixed
+        assert _system_browser_executable() == chrome
+        chrome.unlink()
+        assert _system_browser_executable("chrome") is None
+        assert _system_browser_executable() == fixed
+        fixed.unlink()
+        chromium.unlink()
+        assert _system_browser_executable() is None
 
 
 def test_start_direct_chrome_operates_without_playwright(tmp_path):
