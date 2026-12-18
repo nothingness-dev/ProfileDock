@@ -121,8 +121,10 @@ def test_linked_metadata_is_rejected(tmp_path, forbid_writes):
     except OSError:
         pytest.skip("symlink creation unavailable")
     before = snapshot(tmp_path)
-    with pytest.raises(DataRootError):
+    with pytest.raises(DataRootError) as error:
         load_profiles_read_only(paths)
+    assert error.value.category == "security_violation"
+    assert isinstance(error.value.__cause__, ValueError)
     assert snapshot(tmp_path) == before
 
 

@@ -13,6 +13,7 @@ from profiledock.doctor import (
     STATUS_OK,
     STATUS_WARNING,
     DiagnosticCheck,
+    _contained_within,
     check_browser_availability,
     check_data_root_writable,
     check_direct_chrome,
@@ -248,11 +249,33 @@ def test_check_profile_directories_linux_flags_casing_mismatch(tmp_path):
     canonical = layout.profiles_dir / "p1" / "browser-data"
     altered = str(canonical).replace("/p1/", "/P1/")
     assert altered != str(canonical)
-    _store_profile_with_data_dir(layout, altered)
+    # Simulate an existing inconsistent file. The normal writer rejects it.
+    _store_profile_with_data_dir(layout, str(canonical))
+    raw = json.loads(layout.profiles_file.read_text(encoding="utf-8"))
+    raw["profiles"][0]["data_dir"] = altered
+    layout.profiles_file.write_text(json.dumps(raw), encoding="utf-8")
+    before = layout.profiles_file.read_bytes()
 
     _, path_chk = check_profile_directories(tmp_path)
 
+    assert path_chk.id == "profile_paths_under_data_root"
     assert path_chk.status == STATUS_FAILED
+    assert "profile data directory must match" in path_chk.summary
+    assert layout.profiles_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("platform", "case_insensitive"), [("linux", False), ("darwin", True), ("win32", True)]
+)
+def test_doctor_path_comparison(platform, case_insensitive):
+    from pathlib import PurePosixPath
+
+    parent = PurePosixPath("/profiles")
+    with patch("profiledock.doctor.sys") as system:
+        system.platform = platform
+        assert _contained_within(parent / "p1", parent)
+        assert _contained_within(PurePosixPath("/Profiles/p1"), parent) is case_insensitive
+        assert not _contained_within(PurePosixPath("/profiles-other/p1"), parent)
 
 
 def test_check_direct_chrome():

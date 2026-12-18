@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from profiledock.cli import app
-from profiledock.data_root import DataRootError, platform_data_root, resolve_data_root
+from profiledock.data_root import DataRootError, ensure_within_root, platform_data_root, resolve_data_root
 from profiledock.models import Profile
 from profiledock.process_manager import ProfileRunningError, state_path
 from profiledock.profile_manager import ProfileManager
@@ -241,6 +241,42 @@ def test_rejects_managed_directory_replaced_by_file(tmp_path):
     (root / "runtime").write_text("unsafe", encoding="utf-8")
     with pytest.raises(DataRootError, match="managed data directory is unsafe"):
         resolve_data_root(root)
+
+
+def test_containment_preserves_relative_paths_and_root_policy(tmp_path):
+    root = tmp_path / "root"
+    assert ensure_within_root(Path("profiles/p1"), root) == root.resolve() / "profiles/p1"
+    assert ensure_within_root(root, root, allow_root=True) == root.resolve()
+    for target in (root, root / "profiles" / ".." / "other", tmp_path / "outside"):
+        with pytest.raises(DataRootError) as error:
+            ensure_within_root(target, root)
+        assert error.value.category == "security_violation"
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_containment_checks_linked_parent_before_access(tmp_path, outside):
+    root = tmp_path / "root"
+    root.mkdir()
+    target = (tmp_path if outside else root) / "destination"
+    target.mkdir()
+    link = root / "alias"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks are unavailable: {exc}")
+
+    child = link / "profiles.json"
+    with pytest.raises(DataRootError) as error:
+        ensure_within_root(child, root)
+    assert error.value.category == "security_violation"
+    if outside:
+        with pytest.raises(DataRootError) as error:
+            ensure_within_root(child, root, reject_links=False)
+        assert error.value.category == "security_violation"
+    else:
+        assert ensure_within_root(child, root, reject_links=False) == target.resolve() / child.name
+    assert not (target / child.name).exists()
 
 
 def test_rejects_managed_directory_symlink(tmp_path):
