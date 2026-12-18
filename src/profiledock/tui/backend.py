@@ -465,6 +465,8 @@ _browser_version_cache: dict[str, str] = {}
 
 
 def _windows_file_version(executable: str) -> str:
+    if sys.platform != "win32":
+        return ""
 
     import ctypes
 
