@@ -376,10 +376,12 @@ def _terminate_matching_process(pid: int, expected_create_time: float | None, ti
 
 
 def _signal_posix_process_group(pid: int, sig: signal.Signals) -> None:
+    if sys.platform == "win32":
+        return
     try:
-        pgid = os.getpgid(pid)  # type: ignore[attr-defined]  # POSIX-only API; guarded by sys.platform callers
+        pgid = os.getpgid(pid)
         if pgid == pid:
-            os.killpg(pgid, sig)  # type: ignore[attr-defined]
+            os.killpg(pgid, sig)
             return
     except (OSError, ProcessLookupError):
         pass

@@ -122,9 +122,11 @@ class LinuxSampler(PlatformSampler):
         self._proc = Path("/proc")
 
     def enumerate_processes(self) -> dict[int, ProcessIdentity]:
+        if sys.platform != "linux":
+            return {}
         identities: dict[int, ProcessIdentity] = {}
         boot_epoch = self._boot_time()
-        clock_ticks = float(os.sysconf("SC_CLK_TCK"))  # type: ignore[attr-defined]
+        clock_ticks = float(os.sysconf("SC_CLK_TCK"))
         for entry in os.listdir(self._proc):
             if not entry.isdigit():
                 continue
@@ -136,8 +138,10 @@ class LinuxSampler(PlatformSampler):
         return identities
 
     def sample_details(self, pids: Sequence[int]) -> dict[int, ProcessSample]:
-        clock_ticks = float(os.sysconf("SC_CLK_TCK"))  # type: ignore[attr-defined]
-        page_size = int(os.sysconf("SC_PAGE_SIZE"))  # type: ignore[attr-defined]
+        if sys.platform != "linux":
+            return {}
+        clock_ticks = float(os.sysconf("SC_CLK_TCK"))
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
         boot_epoch = self._boot_time()
         samples: dict[int, ProcessSample] = {}
         for pid in pids:
@@ -210,6 +214,8 @@ class WindowsSampler(PlatformSampler):
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
     def enumerate_processes(self) -> dict[int, ProcessIdentity]:
+        if sys.platform != "win32":
+            return {}
         import ctypes
         from ctypes import wintypes
 
@@ -254,6 +260,8 @@ class WindowsSampler(PlatformSampler):
         return entries
 
     def sample_details(self, pids: Sequence[int]) -> dict[int, ProcessSample]:
+        if sys.platform != "win32":
+            return {}
         import ctypes
         from ctypes import wintypes
 

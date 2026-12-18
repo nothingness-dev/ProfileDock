@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import socket
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -933,7 +934,7 @@ def _controller(
     server = None
     try:
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        if os.name == "nt":
+        if sys.platform == "win32":
             server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         server.bind(("127.0.0.1", 0))
         server.listen(128)
