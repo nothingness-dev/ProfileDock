@@ -9,11 +9,13 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakSet
 
 from ..frames import FRAME_COMMANDS, FrameError, run_frame_command
 from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
-from ..navigation import navigate_and_wait, validate_navigation_options
+from ..navigation import checked_goto, navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
+from .errors import AccessRestricted
 from .identity import _find_browser_pid
 from .ipc import _IPC_COMMANDS
 from .state import (
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Page, Playwright
 
 _tabs_generation = 0
+_blocked_contexts: WeakSet["BrowserContext"] = WeakSet()
 
 _NO_OPEN_TABS_MESSAGE = "profile has no open tabs; open one with 'profiledock open-tab'"
 
@@ -172,6 +175,14 @@ def _execute_ipc_command(
     if not isinstance(args, dict):
         return ({"status": "error", "message": "command arguments must be an object"}, False)
 
+    # A modal in a child frame can stall even a title lookup. Keep lifecycle
+    # management available without sending renderer commands to the blocked page.
+    if _blocked_contexts and context in _blocked_contexts and cmd not in {"probe", "close"}:
+        if cmd == "tabs":
+            tabs = [{"index": i, "url": p.url, "title": ""} for i, p in enumerate(context.pages)]
+            return ({"status": "ok", "tabs": tabs, "tabs_generation": _tabs_generation}, False)
+        error = InteractionError("Unresolved dialog. Close and reopen the session.", "pre_action", False)
+        return (error.to_result(), False)
     selected_page = None
     guarded = cmd in TAB_COMMANDS
     if guarded:
@@ -220,7 +231,7 @@ def _execute_ipc_command(
             validate_url(url)
             page = context.new_page()
             if url and url != "about:blank":
-                page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                checked_goto(page, url, wait_until="domcontentloaded", timeout=15000)
             try:
                 title = _page_title(context, page)
             except Exception:
@@ -237,6 +248,8 @@ def _execute_ipc_command(
                 },
                 False,
             )
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except Exception as exc:
             if page is not None:
                 try:
@@ -258,6 +271,8 @@ def _execute_ipc_command(
             selected_page.close()
             _bump_tabs_generation()
             return ({"status": "ok", "remaining_tabs": len(context.pages)}, False)
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except Exception as exc:
             message = TAB_ACTION_FAILED if guarded else str(exc)
             return ({"status": "error", "message": message}, False)
@@ -295,6 +310,8 @@ def _execute_ipc_command(
                 },
                 False,
             )
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except Exception as exc:
             message = TAB_ACTION_FAILED if selected_page is not None else str(exc)
             return ({"status": "error", "message": message}, False)
@@ -469,7 +486,11 @@ def _execute_ipc_command(
                 return ({"status": "error", "message": "Frame tab unavailable."}, False)
             return (run_frame_command(context.pages[index], cmd, args), False)
         except InteractionError as exc:
+            if exc.dialog_report and exc.dialog_report.get("pending"):
+                _blocked_contexts.add(context)
             return (exc.to_result(), False)
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except FrameError as exc:
             return ({"status": "error", "message": str(exc)}, False)
         except Exception:
@@ -498,6 +519,8 @@ def _execute_ipc_command(
                 return (interact_and_wait(context.pages[tab_index], args), False)
             return (execute_snapshot_command(context.pages[tab_index], cmd, args), False)
         except InteractionError as exc:
+            if exc.dialog_report and exc.dialog_report.get("pending"):
+                _blocked_contexts.add(context)
             return (exc.to_result(), False)
         except Exception as exc:
             return ({"status": "error", "message": str(exc)}, False)
@@ -532,7 +555,7 @@ def _execute_ipc_command(
         page = selected_page if selected_page is not None else context.pages[tab_index]
         try:
             if url:
-                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                checked_goto(page, url, wait_until="domcontentloaded", timeout=20000)
             if not full_page:
                 page.bring_to_front()
             path = output_path.strip()
@@ -552,6 +575,8 @@ def _execute_ipc_command(
                 },
                 False,
             )
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except Exception as exc:
             message = TAB_ACTION_FAILED if selected_page is not None else str(exc)
             return ({"status": "error", "message": message}, False)
@@ -587,7 +612,7 @@ def _execute_ipc_command(
         page = context.pages[tab_index]
         try:
             if url:
-                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                checked_goto(page, url, wait_until="domcontentloaded", timeout=20000)
             path = output_path.strip()
             page.pdf(path=path)
             size = 0
@@ -605,6 +630,8 @@ def _execute_ipc_command(
                 },
                 False,
             )
+        except AccessRestricted as exc:
+            return ({"status": "error", "message": str(exc), "category": exc.category}, False)
         except Exception as exc:
             message = str(exc)
             if "only supported for Headless" in message or "PDF generation" in message:
@@ -836,14 +863,13 @@ def _launch_context(
     from playwright.sync_api import Error as PlaywrightError
 
     kwargs: dict[str, Any] = {"headless": headless}
-    launch_args: list[str] = ["--disable-blink-features=AutomationControlled"]
+    launch_args: list[str] = []
     if window_width is not None and window_height is not None:
         kwargs["viewport"] = {"width": window_width, "height": window_height}
         launch_args.append(f"--window-size={window_width},{window_height}")
     if proxy:
         launch_args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
     kwargs["args"] = launch_args
-    kwargs["ignore_default_args"] = ["--enable-automation"]
     proxy_options = _playwright_proxy_options(proxy)
     if proxy_options:
         kwargs["proxy"] = proxy_options

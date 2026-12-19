@@ -186,7 +186,8 @@ def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
 
 def _valid_direct_state(value: StateDict, profile_id: str) -> bool:
     if (
-        value.get("engine") != "direct"
+        value.get("engine") not in ("direct", "manual")
+        or (value.get("engine") == "manual" and "cdp_port" in value)
         or value.get("profile_id") != profile_id
         or set(value) - _DIRECT_STATE_FIELDS
         or type(value.get("protocol_version")) is not int

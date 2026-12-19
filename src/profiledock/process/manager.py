@@ -69,7 +69,7 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
         if type(state_version) is int and state_version > RUNNING_STATE_PROTOCOL_VERSION:
             return "error"
         state = _upgrade_legacy_state(path, state, Path(data_dir).parent.name, persist=clean_stale)
-        if state.get("engine") == "direct":
+        if state.get("engine") in ("direct", "manual"):
             if not _valid_direct_state(state, Path(data_dir).parent.name):
                 return "error"
             pid = state["pid"]
@@ -179,7 +179,7 @@ def is_active_for_mutation(
         if read_only
         else _upgrade_legacy_state(path, state, profile_id)
     )
-    if state.get("engine") == "direct":
+    if state.get("engine") in ("direct", "manual"):
         if not _valid_direct_state(state, profile_id):
             return True
         pid = int(state.get("pid", -1))
@@ -227,7 +227,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
         )
     if initial_state:
         initial_state = _upgrade_legacy_state(path, initial_state, Path(data_dir).parent.name)
-    if initial_state and initial_state.get("engine") == "direct":
+    if initial_state and initial_state.get("engine") in ("direct", "manual"):
         if not _valid_direct_state(initial_state, Path(data_dir).parent.name):
             raise ProfileRunningError(
                 "profile running state is invalid; refusing to signal an unverified process"
@@ -249,7 +249,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
                 raise ProfileRunningError(
                     "profile process is not running (PID was reused by another process)", stopped=True
                 )
-    if initial_state and initial_state.get("engine") != "direct":
+    if initial_state and initial_state.get("engine") not in ("direct", "manual"):
         if not _valid_state(initial_state, Path(data_dir).parent.name):
             raise ProfileRunningError(
                 "profile running state is invalid; refusing unauthenticated controller access"
@@ -279,7 +279,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
     if not state:
         raise ProfileRunningError("profile is not running", stopped=True)
 
-    if state.get("engine") == "direct":
+    if state.get("engine") in ("direct", "manual"):
         _close_direct(path, state, timeout)
         return
 

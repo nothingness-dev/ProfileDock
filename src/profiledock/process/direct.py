@@ -73,6 +73,8 @@ def start_direct_chrome(
     window_height: int | None = None,
     extra_args: list[str] | None = None,
     proxy_server: str | None = None,
+    *,
+    manual: bool = False,
 ) -> StateDict:
 
     from profiledock.process_manager import (
@@ -86,6 +88,9 @@ def start_direct_chrome(
     )
     from profiledock.process_manager import is_running as _is_running_impl
 
+    engine = "manual" if manual else "direct"
+    if manual and (extra_args or proxy_server):
+        raise ValueError("Manual mode does not accept browser flags or proxy overrides")
     validate_launch_request(data_dir, tabs, window_width, window_height, start_urls, executable_path, browser)
 
     browser_bin = executable_path if executable_path is not None else _system_browser_executable_impl(browser)
@@ -113,7 +118,7 @@ def start_direct_chrome(
         "profile_id": Path(data_dir).parent.name,
         "pid": 0,
         "launcher_pid": os.getpid(),
-        "engine": "direct",
+        "engine": engine,
         "tabs": tabs,
         "channel": Path(browser_bin).stem,
         "started_at": started_at,
@@ -135,13 +140,18 @@ def start_direct_chrome(
     args = [
         str(browser_bin),
         f"--user-data-dir={data_dir}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-mode",
-        "--new-window",
-        "--remote-debugging-address=127.0.0.1",
-        "--remote-debugging-port=0",
     ]
+    if not manual:
+        args.extend(
+            [
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-mode",
+                "--new-window",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+            ]
+        )
     if window_width is not None and window_height is not None:
         args.append(f"--window-size={window_width},{window_height}")
     if proxy_server:
@@ -165,7 +175,8 @@ def start_direct_chrome(
         popen_kwargs["start_new_session"] = True
 
     try:
-        (Path(data_dir) / "DevToolsActivePort").unlink(missing_ok=True)
+        if not manual:
+            (Path(data_dir) / "DevToolsActivePort").unlink(missing_ok=True)
     except OSError as exc:
         _unlink_quietly(path)
         _write_error(err, "browser_launch_failed", str(exc))
@@ -195,7 +206,7 @@ def start_direct_chrome(
     cdp_deadline = time.monotonic() + _CDP_PORT_WAIT_SECONDS
     cdp_poll = 0.05
     process_poll = getattr(process, "poll", None)
-    while time.monotonic() < cdp_deadline:
+    while not manual and time.monotonic() < cdp_deadline:
         if callable(process_poll) and process_poll() is not None:
             break
         cdp_port = _cdp_port_from_active_port_file(data_dir)
@@ -214,13 +225,14 @@ def start_direct_chrome(
         "pid": process.pid,
         "launcher_pid": initial["launcher_pid"],
         "process_create_time": proc_create_time,
-        "engine": "direct",
+        "engine": engine,
         "tabs": tabs,
         "channel": initial["channel"],
         "started_at": started_at,
         "status": "running",
-        "cdp_port": cdp_port,
     }
+    if not manual:
+        state["cdp_port"] = cdp_port
 
     try:
         _atomic_private_json_impl(path, state)
@@ -262,6 +274,14 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                 check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
+        elif state["engine"] == "manual":
+            # Let the browser coordinate shutdown of its network and storage services.
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                raise BrowserLaunchError("Could not request browser shutdown.") from exc
         else:
             _signal_posix_process_group(pid, signal.SIGTERM)
         deadline = time.monotonic() + timeout
@@ -293,4 +313,6 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                 force_interval = min(force_interval * 1.5, 0.05)
         if _alive_impl(pid):
             raise BrowserLaunchError("browser process did not close within the timeout")
+    if state.get("engine") == "direct":
+        _unlink_quietly(path.with_name("pending-dialog.json"))
     _unlink_quietly(path)

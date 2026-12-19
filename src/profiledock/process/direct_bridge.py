@@ -9,11 +9,11 @@ from typing import Any
 
 from ..frames import FRAME_COMMANDS, run_frame_command
 from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
-from ..navigation import navigate_and_wait, validate_navigation_options
+from ..navigation import checked_goto, navigate_and_wait, validate_navigation_options
 from ..page_reader import extract_page_markdown
 from ..request_limits import MAX_RESPONSE_BYTES
 from ..validation import validate_cookie_url_filter, validate_url
-from .errors import BrowserLaunchError
+from .errors import AccessRestricted, BrowserLaunchError
 from .tabs import (
     SELECTABLE_TABS,
     SELECTED_TAB_COMMANDS,
@@ -121,7 +121,7 @@ def _navigate(page: Any, url: Any, timeout: int) -> None:
     if not url:
         return
     validate_url(url)
-    page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+    checked_goto(page, url, wait_until="domcontentloaded", timeout=timeout)
 
 
 def _direct_targets(port: int, timeout: float) -> list[dict[str, Any]]:
@@ -236,11 +236,13 @@ def run_direct_cdp_command(
             page = context.new_page()
             try:
                 if url != "about:blank":
-                    page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                    checked_goto(page, url, wait_until="domcontentloaded", timeout=15000)
                 return {
                     "status": "ok",
                     "tab": {"index": len(context.pages) - 1, "url": page.url, "title": _page_title(page)},
                 }
+            except AccessRestricted:
+                raise
             except Exception:
                 page.close()
                 raise

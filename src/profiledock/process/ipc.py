@@ -7,10 +7,11 @@ from ..dialogs import validate_dialog_report
 from ..frames import FRAME_COMMANDS
 from ..interaction import InteractionError, validate_dialog_command
 from ..request_limits import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, encode_request
-from .errors import BrowserLaunchError, ProfileRunningError
+from .errors import AccessRestricted, AutomationDisabled, BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
 from .state import (
     StateDict,
+    _atomic_private_json,
     _read_state,
     _upgrade_legacy_state,
     _valid_direct_state,
@@ -139,7 +140,7 @@ def send_controller_command(
     state = _read_state(path)
     profile_id = Path(data_dir).parent.name
 
-    if state and state.get("engine") == "direct":
+    if state and state.get("engine") in ("direct", "manual"):
         if not _valid_direct_state(state, profile_id):
             if cmd in SELECTED_TAB_COMMANDS:
                 raise StaleTabError
@@ -155,6 +156,8 @@ def send_controller_command(
 
             _close_direct(path, state, timeout)
             return {"status": "ok"}
+        if state["engine"] == "manual":
+            raise AutomationDisabled()
         cdp_port = state.get("cdp_port")
         if type(cdp_port) is not int or not 1 <= cdp_port <= 65535:
             if cmd in SELECTED_TAB_COMMANDS:
@@ -167,7 +170,7 @@ def send_controller_command(
             )
         from ..storage import MetadataLockedError, metadata_lock
         from .direct import _cdp_port_from_active_port_file
-        from .direct_bridge import run_direct_cdp_command
+        from .direct_bridge import _direct_targets, run_direct_cdp_command
 
         try:
             # Competing CDP connections can dismiss dialogs in any tab of the browser.
@@ -184,24 +187,41 @@ def send_controller_command(
                     if cmd == SELECTABLE_TABS:
                         raise ProfileRunningError("Browser session is stopped or closing.", stopped=True)
                     raise ProfileRunningError(f"profile '{profile_id}' is not running in the same session")
-                options: dict[str, Any] = {}
-                if guarded:
-                    if _cdp_port_from_active_port_file(data_dir) != cdp_port:
-                        if cmd in SELECTED_TAB_COMMANDS:
-                            raise StaleTabError
-                        raise TabCommandError(TAB_SESSION_UNVERIFIED)
-                    options["session_scope"] = tab_scope(
-                        "direct",
-                        str(Path(data_dir).resolve()),
-                        str(path.resolve()),
-                        state["pid"],
-                        state["process_create_time"],
-                        state["started_at"],
-                        cdp_port,
-                    )
-                result = run_direct_cdp_command(
-                    data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port, **options
+                scope = tab_scope(
+                    "direct",
+                    str(Path(data_dir).resolve()),
+                    str(path.resolve()),
+                    state["pid"],
+                    state["process_create_time"],
+                    state["started_at"],
+                    cdp_port,
                 )
+                marker = path.with_name("pending-dialog.json")
+                blocked = marker.is_file() and (_read_state(marker) or {}).get("scope") == scope
+                if (guarded or blocked) and _cdp_port_from_active_port_file(data_dir) != cdp_port:
+                    if cmd in SELECTED_TAB_COMMANDS:
+                        raise StaleTabError
+                    raise TabCommandError(TAB_SESSION_UNVERIFIED)
+                if blocked:
+                    # Re-attaching can hang or dismiss a pending iframe dialog.
+                    if cmd == "tabs":
+                        tabs = [
+                            {"index": i, "url": str(t.get("url") or ""), "title": str(t.get("title") or "")}
+                            for i, t in enumerate(_direct_targets(cdp_port, timeout))
+                        ]
+                        return {"status": "ok", "tabs": tabs, "tabs_generation": 0}
+                    raise InteractionError(
+                        "Unresolved dialog. Close and reopen the session.", "pre_action", False
+                    )
+                options: dict[str, Any] = {"session_scope": scope} if guarded else {}
+                try:
+                    result = run_direct_cdp_command(
+                        data_dir, cmd, args, timeout=timeout, cdp_port=cdp_port, **options
+                    )
+                except InteractionError as exc:
+                    if exc.dialog_report and exc.dialog_report.get("pending"):
+                        _atomic_private_json(marker, {"scope": scope})
+                    raise
         except MetadataLockedError:
             message = "Could not acquire the Direct browser command lock."
             if cmd in {"interact_wait", "interact_dialog", "frame_interact"}:
@@ -300,6 +320,8 @@ def send_controller_command(
             ) not in ("ok", "error"):
                 raise BrowserLaunchError("unclassified interaction response")
             if res_obj.get("status") == "error":
+                if res_obj.get("category") == "ACCESS_RESTRICTED":
+                    raise AccessRestricted()
                 message = res_obj.get("message", "unknown controller error")
                 if (
                     cmd in FRAME_COMMANDS
