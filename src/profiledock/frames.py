@@ -8,8 +8,8 @@ from typing import Any
 from urllib.parse import urldefrag, urlsplit, urlunsplit
 from uuid import uuid4
 
-from .navigation import DEFAULT_WAIT_TIMEOUT_MS, validate_navigation_options
-from .process.errors import BrowserLaunchError
+from .navigation import DEFAULT_WAIT_TIMEOUT_MS, checked_goto, validate_navigation_options
+from .process.errors import AccessRestricted, BrowserLaunchError
 from .request_limits import MAX_RESPONSE_BYTES
 
 FRAME_COMMANDS = frozenset({"frames", "frame_read", "frame_navigate", "frame_snapshot", "frame_interact"})
@@ -299,7 +299,7 @@ def _navigate_child(page: Any, frame: Any, url: str, wait_until: str, remaining:
 
     page.on("response", observe_response)
     try:
-        frame.goto(url, wait_until=wait_until, timeout=remaining())
+        checked_goto(frame, url, wait_until=wait_until, timeout=remaining())
     except PlaywrightError as exc:
         if exc.name != "TargetClosedError" or frame.is_detached() or page.is_closed():
             raise
@@ -432,7 +432,7 @@ def run_frame_command(page: Any, command: str, args: dict[str, Any]) -> dict[str
         bounded = _bound_result(result)
         remaining()
         return bounded
-    except InteractionError:
+    except (InteractionError, AccessRestricted):
         raise
     except Exception as exc:
         if command == "frame_interact":

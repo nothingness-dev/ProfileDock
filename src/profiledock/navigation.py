@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from .process.errors import AccessRestricted
 from .validation import validate_url
 
 DEFAULT_WAIT_TIMEOUT_MS = 20_000
@@ -28,6 +29,18 @@ def validate_navigation_options(args: dict[str, Any], *, require_url: bool = Fal
         selector = args["wait_for_selector"]
         if not isinstance(selector, str) or not selector.strip() or len(selector) > 8192 or "\0" in selector:
             raise ValueError("wait_for_selector must be a non-empty selector of at most 8192 characters")
+
+
+def checked_goto(target: Any, url: str, *, wait_until: str, timeout: float) -> None:
+    """Stop on explicit denial before waiting, extracting content or saving a capture."""
+    response = target.goto(url, wait_until=wait_until, timeout=timeout)
+    if response is None:
+        return
+    headers = getattr(response, "headers", {})
+    if getattr(response, "status", None) in (403, 429, 451) or (
+        isinstance(headers, dict) and headers.get("cf-mitigated") == "challenge"
+    ):
+        raise AccessRestricted()
 
 
 def navigate_and_wait(
@@ -59,7 +72,7 @@ def navigate_and_wait(
             invalidate_refs(remaining())
         wait_until = args.get("wait_until", "domcontentloaded")
         if navigate is None:
-            page.goto(url, wait_until=wait_until, timeout=remaining())
+            checked_goto(page, url, wait_until=wait_until, timeout=remaining())
         else:
             navigate(url, wait_until)
     elif "wait_until" in args:
