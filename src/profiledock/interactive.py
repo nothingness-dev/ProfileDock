@@ -29,7 +29,7 @@ def _menu_items() -> list[tuple[str, str, tuple[str, ...], bool]]:
         for field_spec in action.fields:
             label = field_spec.name
             if field_spec.kind.value in ("engine",):
-                label = f"{field_spec.name} (direct/playwright)"
+                label = f"{field_spec.name} (direct/manual/playwright)"
             elif field_spec.kind.value == "profile_or_all":
                 label = f"{field_spec.name} (empty = all)"
             elif field_spec.kind.value == "path":

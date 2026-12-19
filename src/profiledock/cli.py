@@ -97,6 +97,7 @@ from .commands.config import (
     config_set_command,
     config_show_command,
 )
+from .commands.diagnostics import browsers_command, capabilities_command
 from .commands.doctor import (
     doctor_command,
 )
@@ -390,6 +391,8 @@ app.command(name="create")(create_command)
 app.command(name="list")(list_command)
 app.command(name="show")(show_command)
 app.command(name="rename")(rename_command)
+app.command(name="capabilities")(capabilities_command)
+app.command(name="browsers")(browsers_command)
 app.command(name="set-engine")(set_engine_command)
 app.command(name="proxy-test")(proxy_test_command)
 app.command(name="coherence")(coherence_command)

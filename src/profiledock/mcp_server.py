@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from typing import Any, Protocol, cast
 
+from .commands.mcp_management import MANAGEMENT_TOOLS
 from .frames import validate_frame_id
 from .interaction import InteractionError, validate_interaction_options
 from .navigation import (
@@ -12,6 +13,7 @@ from .navigation import (
     WAIT_UNTIL,
     validate_navigation_options,
 )
+from .process.errors import AccessRestricted, AutomationDisabled
 from .redaction import redact_record, redact_sensitive_data
 from .request_limits import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE, encode_request, request_line_body
 from .validation import validate_url
@@ -395,6 +397,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
 ]
 
+TOOL_SPECS.extend(MANAGEMENT_TOOLS)
 _TOOL_NAMES = frozenset(spec["name"] for spec in TOOL_SPECS)
 
 # Protocol versions this server can honor. A client proposing one of these
@@ -746,6 +749,21 @@ def _handle_request(dispatcher: Any, request: Any) -> dict[str, Any] | None:
                     )
                 blocks = [{"type": "text", "text": payload_text}]
             failed = False
+        except AccessRestricted as exc:
+            structured = {"error": {"code": exc.category, "message": str(exc), "retryable": False}}
+            blocks = [{"type": "text", "text": str(exc)}]
+            failed = True
+        except AutomationDisabled as exc:
+            structured = {
+                "error": {
+                    "code": "AUTOMATION_DISABLED",
+                    "engine": "manual",
+                    "message": str(exc),
+                    "retryable": False,
+                }
+            }
+            blocks = [{"type": "text", "text": str(exc)}]
+            failed = True
         except Exception as exc:
             content = redact_sensitive_data(str(exc)) or "tool execution failed"
             blocks = [{"type": "text", "text": content}]
