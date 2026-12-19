@@ -669,7 +669,8 @@ def check_disk_space(root: Path) -> DiagnosticCheck:
     except OSError:
         return DiagnosticCheck(
             id=check_id,
-            status=STATUS_OK,
+            status=STATUS_WARNING,
+            action="Check the data root exists and is accessible.",
             summary="Disk space could not be determined (probe skipped).",
         )
     free_mb = usage.free / (1024 * 1024)
@@ -704,7 +705,7 @@ def check_metadata_lock_state(
         except (DataRootError, OSError):
             return DiagnosticCheck(
                 id=check_id,
-                status=STATUS_OK,
+                status=STATUS_WARNING,
                 summary="Metadata lock probe skipped (data root cannot be resolved).",
             )
     lock_path = metadata_path.with_suffix(".lock")
@@ -742,7 +743,7 @@ def check_proxy_timezone_consistency(root: Path) -> DiagnosticCheck:
     except Exception:
         return DiagnosticCheck(
             id=check_id,
-            status=STATUS_OK,
+            status=STATUS_WARNING,
             summary="Skipped (metadata unreadable; reported by the metadata check).",
         )
 
@@ -763,17 +764,64 @@ def check_proxy_timezone_consistency(root: Path) -> DiagnosticCheck:
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary="Proxied profiles declare a coherent timezone.",
+            summary="No invalid or missing proxy timezone presets found. Network and effective timezone unchecked.",
         )
     return DiagnosticCheck(
         id=check_id,
         status=STATUS_WARNING,
         summary=f"Proxy/timezone mismatch risk: {'; '.join(mismatches)}",
         action=(
-            "Set a timezone matching the proxy exit IP with "
-            "'profiledock config set <profile> timezone <IANA-zone>' — the most common geo leak."
+            "Check the preset with 'profiledock launch <profile> --tabs 1 --dry-run'. "
+            "Only Playwright applies timezone overrides."
         ),
     )
+
+
+def check_profile_engines(paths: DataPaths) -> list[DiagnosticCheck]:
+    """Inspect saved plans and live control endpoints without starting browsers."""
+    from .capabilities import preview_launch, runtime_report
+    from .launch_service import build_launch_plan, resolve_launch_tabs
+
+    if not paths.profiles_file.exists():
+        return []
+    try:
+        profiles = load_metadata(paths.profiles_file).profiles
+    except Exception:
+        return [DiagnosticCheck("engine_configuration", STATUS_WARNING, "Unknown. Metadata unreadable.")]
+    checks = []
+    for profile in profiles:
+        check_id = f"engine_configuration.{profile.id}"
+        try:
+            plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, None) or 1)
+            preview = preview_launch(plan)
+            notes = list(preview["warnings"])
+            if preview["browser_found"] is False:
+                notes.append("Browser executable unavailable.")
+            report = runtime_report(profile, paths.runtime_dir / profile.id)
+            if report["browser_available"] and report["automation_state"] == "unavailable":
+                notes.append("Browser running but control endpoint unavailable.")
+        except (ValueError, OSError):
+            checks.append(
+                DiagnosticCheck(
+                    check_id,
+                    STATUS_WARNING,
+                    "Cannot validate saved launch.",
+                    f"Run 'profiledock launch {profile.id} --tabs 1 --dry-run' and review settings.",
+                )
+            )
+            continue
+        checks.append(
+            DiagnosticCheck(
+                check_id,
+                STATUS_WARNING if notes else STATUS_OK,
+                f"Saved plan {plan.engine}. Current control state {report['automation_state']}. "
+                + " ".join(notes),
+                f"Review 'profiledock capabilities {profile.id}' and the browser selection."
+                if notes
+                else None,
+            )
+        )
+    return checks
 
 
 def run_diagnostics(root: Path) -> list[DiagnosticCheck]:
@@ -807,6 +855,7 @@ def run_diagnostics(root: Path) -> list[DiagnosticCheck]:
     checks.append(check_disk_space(root))
     checks.append(check_metadata_lock_state(paths.profiles_file))
     checks.append(check_proxy_timezone_consistency(root))
+    checks.extend(check_profile_engines(paths))
 
     return checks
 

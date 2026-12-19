@@ -132,18 +132,20 @@ def validate_browser(browser: str, engine: str, require_executable: bool = False
         if require_executable and not candidate.is_file():
             raise ValidationError(f"browser executable does not exist or is not a file: {clean_browser}")
         return
-    if engine == "direct" and normalized not in _ALLOWED_DIRECT_BROWSERS:
+    if engine in ("direct", "manual") and normalized not in _ALLOWED_DIRECT_BROWSERS:
         raise ValidationError(f"unsupported direct browser alias '{browser}'")
     if engine == "playwright" and normalized not in _ALLOWED_PLAYWRIGHT_CHANNELS:
         raise ValidationError(f"unsupported Playwright browser channel '{browser}'")
 
 
-VALID_ENGINES = frozenset({"direct", "playwright"})
+ENGINE_OPTIONS = ("direct", "playwright", "manual")
+VALID_ENGINES = frozenset(ENGINE_OPTIONS)
+CHROMIUM_FLAGS = ("--incognito", "--disable-gpu", "--start-maximized", "--mute-audio", "--disable-extensions")
 
 
 def validate_engine(engine: str | None) -> str | None:
     if engine is not None and engine not in VALID_ENGINES:
-        raise ValueError(f"invalid engine '{engine}', must be 'direct' or 'playwright'")
+        raise ValueError(f"invalid engine '{engine}', must be 'direct', 'playwright' or 'manual'")
     return engine
 
 
@@ -172,8 +174,8 @@ def validate_launch_config(
 ) -> None:
     effective_engine = config.engine or profile_engine or "direct"
 
-    if config.engine is not None and config.engine not in {"direct", "playwright"}:
-        raise ValidationError(f"invalid engine '{config.engine}', must be 'direct' or 'playwright'")
+    if config.engine is not None and config.engine not in VALID_ENGINES:
+        raise ValidationError(f"invalid engine '{config.engine}', must be 'direct', 'playwright' or 'manual'")
 
     if config.default_tabs is not None and config.default_tabs < 1:
         raise ValidationError("default_tabs must be at least 1")
@@ -220,8 +222,10 @@ def validate_required_fields(profile: Profile) -> None:
     validate_timestamp(profile.created_at, "created_at")
     if profile.last_launched_at:
         validate_timestamp(profile.last_launched_at, "last_launched_at")
-    if profile.engine is not None and profile.engine not in {"direct", "playwright"}:
-        raise ValidationError(f"invalid engine '{profile.engine}', must be 'direct' or 'playwright'")
+    if profile.engine is not None and profile.engine not in VALID_ENGINES:
+        raise ValidationError(
+            f"invalid engine '{profile.engine}', must be 'direct', 'playwright' or 'manual'"
+        )
     validate_tags(profile.tags)
     if profile.launch_config is not None:
         validate_launch_config(profile.launch_config, profile.engine)

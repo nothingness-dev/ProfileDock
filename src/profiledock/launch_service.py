@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from .engine import resolve_engine_strict
 from .validation import (
+    CHROMIUM_FLAGS,
     ValidationError,
     normalize_browser_choice,
     validate_browser,
@@ -66,6 +67,8 @@ def resolve_launch_tabs(profile: Any, tabs: int | None) -> int | None:
 
 def _resolve_identity_field(flag_value: str | None, preset_value: str | None) -> str | None:
 
+    if flag_value == "":
+        return None
     if flag_value is not None and flag_value.strip():
         return flag_value.strip()
     return preset_value
@@ -129,6 +132,12 @@ def build_launch_plan(
     if not Path(profile.data_dir).is_dir():
         raise LaunchPlanError("profile data directory is missing")
 
+    if active_engine == "manual" and any((target_proxy, target_user_agent, target_locale, target_timezone)):
+        raise LaunchPlanError(
+            "Manual uses native browser settings. Explicitly clear proxy, user-agent, locale and timezone "
+            "overrides before launching.",
+            setting="manual",
+        )
     return LaunchPlan(
         engine=active_engine,
         tabs=tabs,
@@ -158,6 +167,16 @@ def direct_launch_options(plan: LaunchPlan, extra_args: list[str] | None = None)
     if plan.window_width is not None and plan.window_height is not None:
         options["window_width"] = plan.window_width
         options["window_height"] = plan.window_height
+    if plan.engine == "manual":
+        if extra_args or any((plan.proxy, plan.user_agent, plan.locale, plan.timezone)):
+            raise LaunchPlanError("Manual does not accept custom flags or identity overrides")
+        options["manual"] = True
+        return options
+    if extra_args:
+        if len(set(extra_args)) != len(extra_args) or not set(extra_args).issubset(CHROMIUM_FLAGS):
+            raise LaunchPlanError("Unsupported or duplicate Chromium flag. Use the supported TUI choices.")
+        if plan.window_width and "--start-maximized" in extra_args:
+            raise LaunchPlanError("Maximized conflicts with preset window dimensions")
     if plan.proxy is not None:
         if "@" in plan.proxy:
             raise LaunchPlanError(
@@ -198,6 +217,40 @@ def controller_launch_options(plan: LaunchPlan) -> dict[str, Any]:
     return options
 
 
+def launch_warnings(plan: LaunchPlan) -> list[str]:
+    if plan.engine == "direct" and plan.timezone:
+        return ["Direct uses the system timezone. The timezone preset is not applied."]
+    return []
+
+
+def execute_launch(
+    profile: Profile,
+    plan: LaunchPlan,
+    runtime: Path,
+    *,
+    start_direct: Callable[..., Any],
+    start_playwright: Callable[..., Any],
+    headless: bool = False,
+    wait_timeout: float | None = None,
+    flags: list[str] | None = None,
+) -> Any:
+    """Single dispatch point for CLI, TUI, batches and MCP."""
+    if headless and plan.engine != "playwright":
+        raise LaunchPlanError("--headless requires the Playwright engine")
+    if plan.engine in ("direct", "manual"):
+        return start_direct(
+            profile.data_dir, plan.tabs, runtime_dir=runtime, **direct_launch_options(plan, flags)
+        )
+    if plan.engine != "playwright":
+        raise LaunchPlanError("Unsupported engine")
+    options = controller_launch_options(plan)
+    if wait_timeout is not None:
+        options["startup_timeout"] = wait_timeout
+    if headless or wait_timeout is not None:
+        options["headless"] = headless
+    return start_playwright(profile.data_dir, plan.tabs, runtime_dir=runtime, **options)
+
+
 def launch_batch_profile(
     manager: ProfileManager,
     profile: Profile,
@@ -212,23 +265,15 @@ def launch_batch_profile(
     from .profile_manager import AmbiguousProfileError, ProfileNotFoundError
     from .storage import StorageError
 
-    if headless and plan.engine != "playwright":
-        raise ValueError("--headless requires the Playwright engine")
-    if plan.proxy and plan.engine == "direct" and "@" in plan.proxy:
-        raise ValueError("direct engine does not support proxy credentials; use the playwright engine")
-    if plan.engine == "direct":
-        start_direct(
-            profile.data_dir, plan.tabs, runtime_dir=runtime_dir(profile), **direct_launch_options(plan)
-        )
-    else:
-        start_playwright(
-            profile.data_dir,
-            plan.tabs,
-            headless=headless,
-            startup_timeout=wait_timeout,
-            runtime_dir=runtime_dir(profile),
-            **controller_launch_options(plan),
-        )
+    execute_launch(
+        profile,
+        plan,
+        runtime_dir(profile),
+        start_direct=start_direct,
+        start_playwright=start_playwright,
+        headless=headless,
+        wait_timeout=wait_timeout,
+    )
     try:
         manager.mark_launched(profile.id, exact=True, expected=profile.identity)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, OSError, ValueError):

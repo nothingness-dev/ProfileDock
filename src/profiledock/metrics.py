@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -132,13 +133,15 @@ def storage_usage(data_dir: str | Path) -> StorageResourceUsage:
         relative_parts = relative.parts if relative != Path(".") else ()
         for file_name in file_names:
             file_path = current_path / file_name
-            if _is_link(file_path) or not file_path.is_file():
-                continue
             try:
-                size = file_path.stat().st_size
+                entry = file_path.lstat()
             except OSError:
                 continue
-            totals[_categorize(relative_parts, file_name)] += size
+            if not stat.S_ISREG(entry.st_mode):
+                continue
+            if getattr(entry, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                continue
+            totals[_categorize(relative_parts, file_name)] += entry.st_size
     total = sum(totals.values())
     usage = StorageResourceUsage(
         total_bytes=total,
@@ -267,7 +270,7 @@ def _live_from_state(
     state = _read_state(state_path(data_dir, runtime_dir))
     if not state:
         return None
-    if state.get("engine") == "direct":
+    if state.get("engine") in ("direct", "manual"):
         raw_pid = state.get("pid")
         pid = int(raw_pid) if isinstance(raw_pid, int) and raw_pid > 0 else 0
         if pid <= 0:
@@ -334,10 +337,15 @@ def get_profile_metrics(
             live = _live_from_state(str(profile.data_dir), runtime_dir, cpu_sample_interval, sampler)
         except Exception:
             live = None
+    from .engine import session_engine
+
+    active = status in {"running", "starting", "closing"}
     return ProfileMetrics(
         profile_id=str(profile.id),
         name=str(profile.name),
-        engine=_effective_engine(profile),
+        engine=session_engine(profile, runtime_dir)
+        if active and runtime_dir is not None
+        else _effective_engine(profile),
         status=status,
         live=live,
         storage=storage_usage(profile.data_dir),

@@ -18,8 +18,8 @@ Scoring rules (penalties are fixed, not heuristic):
   but this checker cannot tunnel stdlib HTTP through them, so the exit IP
   could not be verified live.
 
-A profile without a proxy is coherent by definition (direct egress matches
-the host), with no deductions.
+The legacy score counts preset deductions. Only verified_score is tied to
+a network observation. No proxy means no check.
 """
 
 from __future__ import annotations
@@ -70,8 +70,16 @@ class CoherenceReport:
     suggested_locale: str | None = None
     provider: str | None = None
 
+    @property
+    def verification_status(self) -> str:
+        if self.egress_ip:
+            return "verified"
+        return "unknown" if self.deductions else "not_applicable"
+
     def to_dict(self, *, fix_applied: bool = False, profile: str | None = None) -> dict[str, Any]:
         return {
+            "verification_status": self.verification_status,
+            "verified_score": self.score if self.egress_ip and self.detected_timezone else None,
             "score": self.score,
             "is_coherent": self.is_coherent,
             "egress_ip": self.egress_ip,
@@ -189,7 +197,7 @@ def score_report(
         )
 
     if proxy is None:
-        # Direct egress: the host IP is the browser IP by construction.
+        # Preserve the v1 no-deductions value without claiming network verification.
         return CoherenceReport(
             score=100,
             is_coherent=True,
