@@ -16,6 +16,8 @@ from textual.widgets.option_list import Option
 from ..actions import (
     ALL_PROFILES,
     CHROMIUM_FLAGS,
+    ENGINE_INHERIT,
+    ENGINE_OPTIONS,
     OPERATION_PREVIEW_ACTIONS,
     TAB_PICKER_ACTIONS,
     ActionSpec,
@@ -814,7 +816,10 @@ class FormPanel(VerticalScroll):
     def _field_value(self, spec: FieldSpec) -> object:
         try:
             if spec.kind in (FieldKind.TEXT, FieldKind.NUMBER, FieldKind.PATH):
-                raw = self.query_one(f"#field-{spec.name}", Input).value
+                field = self.query_one(f"#field-{spec.name}", Input)
+                if field.disabled and spec.name in {"proxy", "user_agent", "locale", "timezone"}:
+                    return ""
+                raw = field.value
                 return raw if spec.name == "domain" else raw.strip()
             if spec.kind is FieldKind.ENGINE:
                 return self.query_one(f"#choice-{spec.name}", ChoiceList).value
@@ -833,10 +838,13 @@ class FormPanel(VerticalScroll):
                 picker = self.query_one(TabPicker)
                 return picker.value if picker.profile_id == self.tab_profile_id else None
             if spec.kind is FieldKind.FLAGS:
-                flags = self.query_one(f"#flags-{spec.name}", FlagsList).value
+                control = self.query_one(f"#flags-{spec.name}", FlagsList)
+                if control.disabled:
+                    return []
+                flags = control.value
                 extra = self._custom_text(f"{spec.name}-custom")
                 if extra:
-                    flags = flags + [part for part in extra.split() if part.startswith("--")]
+                    flags = flags + extra.split()
                 return flags
             if spec.kind is FieldKind.TOGGLE:
                 return self.query_one(f"#toggle-{spec.name}", Checkbox).value
@@ -863,7 +871,46 @@ class FormPanel(VerticalScroll):
             preview = self.query_one("#form-preview", Static)
         except NoMatches:
             return
-        preview.update(Text(self.preview_command(self.values()), style="dim"))
+        values = self.values()
+        if self._spec.id == "launch":
+            from ...engine import resolve_engine_strict
+            from ..actions import DEFAULT_LAUNCH_TABS
+
+            profile = next((r.profile for r in self._rows if r.profile_id == values.get("profile")), None)
+            choice = str(values.get("engine") or ENGINE_INHERIT)
+            engine = choice
+            if profile:
+                try:
+                    engine = resolve_engine_strict(None if choice == ENGINE_INHERIT else choice, profile)
+                except ValueError:
+                    engine = "invalid"
+            for widget in self.query("#flags-flags, #field-flags-custom"):
+                widget.disabled = engine != "direct"
+            for widget in self.query("#field-user_agent, #field-locale, #field-timezone, #field-proxy"):
+                widget.disabled = engine == "manual"
+            hint = {
+                "manual": "Manual · Native settings · Page control disabled",
+                "direct": "Direct · Local browser control · System timezone",
+                "playwright": "Playwright · Controlled session",
+            }.get(engine, "Select a valid engine")
+            if profile:
+                preset = profile.launch_config
+                browser = values.get("browser") or (preset.browser if preset else None)
+                match = next((b for b in self._browsers if b.path == browser), None)
+                if not browser and engine != "playwright":
+                    match = next((b for b in self._browsers if b.is_default), None)
+                summary = match.label() if match else str(browser or "Automatic")
+                tabs = values.get("tabs") or (preset.default_tabs if preset else None) or DEFAULT_LAUNCH_TABS
+                hint += f" · {profile.name} · {summary} · {tabs} tab(s)"
+                if (
+                    engine == "manual"
+                    and preset
+                    and any((preset.proxy, preset.locale, preset.timezone, preset.user_agent))
+                ):
+                    hint += " · Clear saved identity overrides first"
+            self.query_one("#form-subtitle", Label).update(Text(hint))
+            values = self.values()
+        preview.update(Text(self.preview_command(values), style="dim"))
         if self._submitted_once:
             errors = self.validate()
             if errors:
@@ -933,7 +980,7 @@ class FormPanel(VerticalScroll):
             )
             return self._simple_row(spec, control)
         if spec.kind is FieldKind.ENGINE:
-            entries = [(option, option) for option in (spec.options or ("direct", "playwright"))]
+            entries = [(option, option) for option in (spec.options or ENGINE_OPTIONS)]
 
             control = ChoiceList(entries, selected=spec.default or entries[0][0], id=f"choice-{spec.name}")
             return self._simple_row(spec, control)
@@ -957,7 +1004,7 @@ class FormPanel(VerticalScroll):
         if spec.kind is FieldKind.FLAGS:
             control = FlagsList(list(CHROMIUM_FLAGS), id=f"flags-{spec.name}")
             custom = FormInput(
-                placeholder="extra --flags separated by spaces", id=f"field-{spec.name}-custom"
+                placeholder="supported flags only, separated by spaces", id=f"field-{spec.name}-custom"
             )
             return self._stacked_row(spec, control, custom)
         if spec.kind is FieldKind.TAB:
