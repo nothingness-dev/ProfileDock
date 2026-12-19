@@ -348,3 +348,12 @@ def test_locale_region_comparison(locale: str) -> None:
     )
     report = check_coherence("http://127.0.0.1:18080", "Europe/Berlin", locale, opener=opener)
     assert report.is_coherent
+
+
+def test_unobserved_egress_has_no_verified_score():
+    direct = check_coherence(None, None, None).to_dict()
+    assert direct["verification_status"] == "not_applicable"
+    assert direct["verified_score"] is None
+    socks = check_coherence("socks5://127.0.0.1:1080", None, None).to_dict()
+    assert socks["verification_status"] == "unknown"
+    assert socks["verified_score"] is None

@@ -482,3 +482,13 @@ def test_foreign_sampler_returns_no_processes():
     sampler = LinuxSampler() if sys.platform == "win32" else WindowsSampler()
     assert sampler.enumerate_processes() == {}
     assert sampler.sample_details([1]) == {}
+
+
+def test_storage_usage_ignores_non_regular_files(tmp_path):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO unavailable")
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "entry").write_bytes(b"sample")
+    assert storage_usage(tmp_path).total_bytes == 6

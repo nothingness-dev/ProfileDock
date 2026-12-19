@@ -442,3 +442,26 @@ async def test_repeated_confirmation_dispatches_one_batch(tui, group, monkeypatc
             release.set()
         await wait_for(pilot, lambda: tui._mode == "output" and not tui._busy)
         assert starts == [direct.data_dir, playwright.data_dir]
+
+
+def test_manual_launch_from_form_and_tag(group, monkeypatch):
+    paths, manager, _, _, _ = group
+    manual = manager.create("Human", engine="manual")
+    manager.set_tags(manual.id, ["personal"])
+    calls = []
+
+    def launch(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"pid": 42}
+
+    monkeypatch.setattr(backend, "start_direct_chrome", launch)
+    monkeypatch.setattr(tag_launch, "start_direct_chrome", launch)
+    result = backend.run_action(paths, "launch", {"profile": manual.id, "tabs": "1", "engine": "manual"})
+    assert result.ok
+    plan = tag_launch.plan_tag_launch(paths, "personal", "1")
+    assert plan.targets[0].engine == "manual"
+    tag_launch.run_tag_launch(paths, plan, lambda *_: None)
+    assert len(calls) == 2
+    for args, kwargs in calls:
+        assert args == (manual.data_dir, 1)
+        assert kwargs == {"runtime_dir": manager.runtime_path(manual.id), "manual": True}

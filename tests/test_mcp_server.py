@@ -23,6 +23,12 @@ EXPECTED_TOOLS = [
     "profile_coherence",
     "profile_config_get",
     "profile_config_set",
+    "profile_create",
+    "profile_capabilities",
+    "profile_launch_preview",
+    "profile_metrics",
+    "profile_backup",
+    "profile_restore",
 ]
 
 

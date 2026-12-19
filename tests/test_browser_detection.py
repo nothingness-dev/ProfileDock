@@ -68,3 +68,20 @@ def test_windows_version_probe_unavailable_on_linux():
 
     with patch("profiledock.tui.backend.sys", platform="linux"):
         assert _windows_file_version("example.exe") == ""
+
+
+def test_version_cache_tracks_browser_replacement(tmp_path):
+    from profiledock.tui.backend import _probe_version
+
+    path = tmp_path / "مرورگر test"
+    path.write_bytes(b"first")
+    with (
+        patch("profiledock.tui.backend.sys.platform", "win32"),
+        patch("profiledock.tui.backend._windows_file_version", side_effect=["1.0", "2.0"]) as probe,
+    ):
+        assert _probe_version(str(path)) == _probe_version(str(path)) == "1.0"
+        path.write_bytes(b"replacement")
+        assert _probe_version(str(path)) == "2.0"
+        path.unlink()
+        assert _probe_version(str(path)) == ""
+        assert probe.call_count == 2

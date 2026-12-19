@@ -1005,7 +1005,7 @@ def test_check_disk_space_survives_disk_usage_failure(tmp_path):
 
     with patch("profiledock.doctor.shutil.disk_usage", side_effect=OSError("no stat")):
         chk = check_disk_space(tmp_path)
-    assert chk.status == STATUS_OK
+    assert chk.status == STATUS_WARNING
     assert chk.summary
 
 
@@ -1288,3 +1288,13 @@ def test_repair_warning_renders_as_warning_not_repaired(tmp_path):
     assert "[warning] Skipped temporary-directory cleanup" in result.output
     assert "[repaired] Skipped" not in result.output
     assert "[repaired] Cleaned up 1 stale" in result.output
+
+
+def test_engine_check_warns_about_unsupported_timezone(manager):
+    from profiledock.doctor import check_profile_engines
+
+    profile = manager.create("Personal", engine="direct")
+    manager.update_launch_config(profile, timezone="Asia/Tehran")
+    check = check_profile_engines(manager.paths)[0]
+    assert check.status == STATUS_WARNING
+    assert "system timezone" in check.summary

@@ -35,6 +35,12 @@ EXPECTED_HINTS = {
     "profile_coherence": (False, True),
     "profile_config_get": (False, True),
     "profile_config_set": (False, True),
+    "profile_create": (False, True),
+    "profile_capabilities": (False, True),
+    "profile_launch_preview": (False, True),
+    "profile_metrics": (False, True),
+    "profile_backup": (False, True),
+    "profile_restore": (False, True),
 }
 
 

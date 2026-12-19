@@ -727,7 +727,7 @@ def test_create_with_engine_flag():
 def test_create_with_invalid_engine_fails():
     result = runner.invoke(app, ["create", "Work", "--engine", "unknown"])
     assert result.exit_code == EXIT_USER_ERROR
-    assert "engine must be 'direct' or 'playwright'" in result.stderr
+    assert "engine must be 'direct', 'playwright' or 'manual'" in result.stderr
 
 
 def test_set_engine_command():
@@ -745,7 +745,7 @@ def test_set_engine_command():
 def test_set_engine_invalid_fails():
     result = runner.invoke(app, ["set-engine", "abc123", "invalid"])
     assert result.exit_code == EXIT_USER_ERROR
-    assert "engine must be 'direct' or 'playwright'" in result.stderr
+    assert "engine must be 'direct', 'playwright' or 'manual'" in result.stderr
 
 
 def test_launch_with_direct_engine(tmp_path):
@@ -909,7 +909,7 @@ def test_resolve_engine_rejects_invalid_environment_value():
         mock_manager.return_value.list_profiles.return_value = [profile]
         result = runner.invoke(app, ["status"])
     assert result.exit_code == EXIT_USER_ERROR
-    assert "PROFILEDOCK_DEFAULT_ENGINE must be 'direct' or 'playwright'" in result.stderr
+    assert "PROFILEDOCK_DEFAULT_ENGINE must be 'direct', 'playwright' or 'manual'" in result.stderr
 
 
 def test_shot_command_success_and_json(tmp_path, monkeypatch):
@@ -1136,12 +1136,13 @@ def test_launch_proxy_flag_overrides_and_validates(tmp_path, monkeypatch):
 
 
 def test_launch_rejects_invalid_proxy_before_spawn(tmp_path):
-    with patch("profiledock.cli.manager"):
-        runner.invoke(app, ["--data-root", str(tmp_path), "create", "BadProxy"])
+    assert runner.invoke(app, ["--data-root", str(tmp_path), "create", "BadProxy"]).exit_code == 0
+    with patch("profiledock.cli.start_direct_chrome") as spawn:
         res = runner.invoke(
             app,
             ["--data-root", str(tmp_path), "launch", "BadProxy", "--tabs", "1", "--proxy", "127.0.0.1:8080"],
         )
+    spawn.assert_not_called()
     assert res.exit_code == EXIT_USER_ERROR
     assert "scheme" in res.output
 

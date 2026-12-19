@@ -37,6 +37,11 @@ def navigation_env(request, tmp_path, monkeypatch):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/denied"):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"<title>Restricted</title>private")
+                return
             if self.path == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", "/ready")
@@ -237,3 +242,21 @@ def test_guarded_tab_actions_keep_the_same_target_across_requests(navigation_env
     assert output.read_bytes() == previous_capture
     assert send(SELECTABLE_TABS)["tabs"] == [only_tab]
     assert send(CLOSE_SELECTED_TAB, **select(only_tab))["remaining_tabs"] == 0
+
+
+@pytest.mark.browser
+def test_restricted_navigation_stops_before_wait(navigation_env):
+    from profiledock.process.errors import AccessRestricted
+
+    env = navigation_env
+    with pytest.raises(AccessRestricted) as error:
+        env.dispatcher.call_tool(
+            "profile_navigate",
+            {
+                "profile_id": env.profile.id,
+                "url": env.url + "/denied?private",
+                "wait_for_selector": "#never",
+                "timeout_ms": 5000,
+            },
+        )
+    assert "private" not in str(error.value)

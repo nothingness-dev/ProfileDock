@@ -15,16 +15,16 @@ class _RecordingPlaywright:
         self.chromium.launch_persistent_context = launch
 
 
-def test_playwright_context_suppresses_automation_defaults():
+def test_playwright_context_preserves_automation_defaults():
     from profiledock.process.controller import _launch_context
 
     instance = _RecordingPlaywright()
     _launch_context(instance, "unused", headless=False)
     kwargs = instance.calls[0]
     ignored = list(kwargs.get("ignore_default_args") or [])
-    assert "--enable-automation" in ignored, kwargs
+    assert "--enable-automation" not in ignored, kwargs
     args = list(kwargs.get("args") or [])
-    assert "--disable-blink-features=AutomationControlled" in args, kwargs
+    assert "--disable-blink-features=AutomationControlled" not in args, kwargs
 
 
 def test_playwright_context_never_injects_navigator_patches():

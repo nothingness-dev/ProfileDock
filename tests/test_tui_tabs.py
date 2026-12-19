@@ -130,8 +130,12 @@ async def test_read_picker_can_choose_duplicate_tabs_by_keyboard_at_minimum_size
 
 
 @pytest.mark.parametrize("action,cmd", [("read", "read_page"), ("shot", "screenshot")])
-def test_default_tab_retains_copyable_cli_and_startup_behavior(profiles, tmp_path, monkeypatch, action, cmd):
+@pytest.mark.parametrize("engine", ["playwright", "direct"])
+def test_default_tab_retains_copyable_cli_and_startup_behavior(
+    profiles, tmp_path, monkeypatch, action, cmd, engine
+):
     paths, work, _ = profiles
+    ProfileManager(paths).set_engine(work, engine)
     dispatch = Mock(return_value={"status": "ok"})
     monkeypatch.setattr(backend, "send_controller_command", dispatch)
     monkeypatch.setattr(backend, "_identity_preset_kwargs", lambda profile: {"locale": "fa-IR"})
@@ -144,7 +148,7 @@ def test_default_tab_retains_copyable_cli_and_startup_behavior(profiles, tmp_pat
 
     assert backend.run_action(paths, action, values).ok
     assert dispatch.call_args.kwargs["cmd"] == cmd
-    assert dispatch.call_args.kwargs["auto_start_headless"] is True
+    assert dispatch.call_args.kwargs["auto_start_headless"] is (engine == "playwright")
     assert dispatch.call_args.kwargs["locale"] == "fa-IR"
     args = dispatch.call_args.kwargs["args"]
     assert args["tab"] == 0 and args["url"] == values["url"]
