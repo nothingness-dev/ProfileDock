@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from collections.abc import Callable
@@ -14,18 +13,19 @@ from rich.table import Table
 from rich.text import Text
 
 from ..backup import BackupError, create_backup_archive
-from ..browser_detection import browser_rows
+from ..browser_detection import system_browser_executable
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
 from ..cli_support import format_cpu_percent, redact_proxy
 from ..commands.automation import _identity_preset_kwargs
 from ..data_root import DataPaths, ensure_within_root
 from ..doctor import STATUS_FAILED, STATUS_OK, STATUS_WARNING, DiagnosticCheck, run_diagnostics
+from ..engine import allow_headless_start
 from ..fsops import write_private_json
 from ..launch_service import (
     LaunchPlanError,
     build_launch_plan,
-    controller_launch_options,
-    direct_launch_options,
+    execute_launch,
+    launch_warnings,
     resolve_launch_tabs,
 )
 from ..logger import read_profile_logs
@@ -58,7 +58,7 @@ from ..profile_reader import load_profiles_read_only
 from ..redaction import display_url, redact_sensitive_data
 from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import ProfileChangedError, StorageError
-from ..validation import ValidationError, validate_url
+from ..validation import VALID_ENGINES, ValidationError, validate_url
 from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
 from .cookies import CookieDeletion, CookieScope
@@ -88,6 +88,7 @@ class ProfileRow:
     status: str = "stopped"
     pid: int | None = None
     size_bytes: int | None = None
+    session_engine: str | None = None
 
     @property
     def profile_id(self) -> str:
@@ -368,12 +369,15 @@ def read_runtime_state(paths: DataPaths, profile: Profile) -> dict[str, Any] | N
 def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
     status = get_status(profile.data_dir, clean_stale=False, runtime_dir=paths.runtime_dir / profile.id)
     pid: int | None = None
+    active = None
     if status in ("running", "starting", "closing"):
         state = read_runtime_state(paths, profile)
+        if state and state.get("engine") in VALID_ENGINES:
+            active = state["engine"]
         raw_pid = state.get("pid") or state.get("controller_pid") if state else None
         if isinstance(raw_pid, int) and raw_pid > 0:
             pid = raw_pid
-    return ProfileRow(profile=profile, status=status, pid=pid)
+    return ProfileRow(profile=profile, status=status, pid=pid, session_engine=active)
 
 
 def list_profile_rows(paths: DataPaths, with_sizes: bool = False) -> list[ProfileRow]:
@@ -398,7 +402,7 @@ def profile_card(paths: DataPaths, row: ProfileRow) -> list[tuple[str, Text]]:
 
     profile = row.profile
     config = getattr(profile, "launch_config", None)
-    engine = effective_engine(profile)
+    engine = row.session_engine or effective_engine(profile)
     card: list[tuple[str, Text]] = [
         ("ID", Text(profile.id, style="cyan")),
         ("Engine", Text(engine, style="bold")),
@@ -461,7 +465,7 @@ def recent_logs(paths: DataPaths, profile_id: str | None, last_n: int) -> list[d
     return read_profile_logs(paths.logs_dir, profile_id=profile_id, last_n=last_n)
 
 
-_browser_version_cache: dict[str, str] = {}
+_browser_version_cache: dict[str, tuple[tuple[int, int, int], str]] = {}
 
 
 def _windows_file_version(executable: str) -> str:
@@ -492,15 +496,19 @@ def _windows_file_version(executable: str) -> str:
 
 
 def _probe_version(executable: str) -> str:
-    if sys.platform == "win32":
-        if executable in _browser_version_cache:
-            return _browser_version_cache[executable]
-        version = _windows_file_version(executable)
-        _browser_version_cache[executable] = version
-        return version
+    try:
+        stat = Path(executable).stat()
+    except OSError:
+        _browser_version_cache.pop(executable, None)
+        return ""
+    signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
     cached = _browser_version_cache.get(executable)
-    if cached:
-        return cached
+    if cached and cached[0] == signature:
+        return cached[1]
+    if sys.platform == "win32":
+        version = _windows_file_version(executable)
+        _browser_version_cache[executable] = signature, version
+        return version
     version = ""
     try:
         completed = subprocess.run(
@@ -519,26 +527,21 @@ def _probe_version(executable: str) -> str:
             version = version.strip()
     except (OSError, subprocess.SubprocessError):
         version = ""
-    _browser_version_cache[executable] = version
+    _browser_version_cache[executable] = signature, version
     return version
 
 
 def detect_browsers() -> list[BrowserInfo]:
 
     found: list[BrowserInfo] = []
-    for name, paths in browser_rows():
-        for candidate in paths:
-            expanded = Path(os.path.expandvars(candidate))
-            if expanded.is_file():
-                found.append(
-                    BrowserInfo(
-                        name=name,
-                        path=str(expanded),
-                        version=_probe_version(str(expanded)),
-                        is_default=not found,
-                    )
+    for alias, name in (("chrome", "Google Chrome"), ("chromium", "Chromium")):
+        path = system_browser_executable(alias)
+        if path:
+            found.append(
+                BrowserInfo(
+                    name=name, path=str(path), version=_probe_version(str(path)), is_default=not found
                 )
-                break
+            )
     return found
 
 
@@ -574,7 +577,7 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
     profile = _resolve_profile(manager, values)
     raw_engine = str(values.get("engine") or "").strip()
 
-    engine_override = raw_engine if raw_engine in ("direct", "playwright") else None
+    engine_override = raw_engine if raw_engine in VALID_ENGINES else None
     raw_tabs = str(values.get("tabs") or "").strip()
     if raw_tabs:
         if not raw_tabs.isdigit() or int(raw_tabs) < 1:
@@ -613,26 +616,20 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
         )
 
     runtime_dir = paths.runtime_dir / profile.id
-    if plan.engine == "direct":
-        options: dict[str, Any] = {
-            "runtime_dir": runtime_dir,
-            **direct_launch_options(plan, extra_args=extra_flags),
-        }
-        state = start_direct_chrome(profile.data_dir, plan.tabs, **options)
-        pid = state.get("pid")
-    else:
-        controller_options: dict[str, Any] = {
-            "runtime_dir": runtime_dir,
-            **controller_launch_options(plan),
-        }
-        state = start_controller(profile.data_dir, plan.tabs, **controller_options)
-        pid = state.get("controller_pid") or state.get("pid")
-
-    launch_warning = ""
+    state = execute_launch(
+        profile,
+        plan,
+        runtime_dir,
+        start_direct=start_direct_chrome,
+        start_playwright=start_controller,
+        flags=extra_flags,
+    )
+    pid = state.get("controller_pid") or state.get("pid")
+    launch_warning = "".join("\nWarning: " + warning for warning in launch_warnings(plan))
     try:
         manager.mark_launched(profile.id, exact=True, expected=profile.identity)
     except Exception:
-        launch_warning = "\nWarning: browser launched but the launch timestamp was not saved."
+        launch_warning += "\nWarning: browser launched but the launch timestamp was not saved."
 
     body = Text()
     body.append("Launched ", style="green")
@@ -845,7 +842,7 @@ def _send_tab_action(
             cmd=SELECTED_TAB_COMMANDS[selected_command],
             args={**args, "tab": 0},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
             **_identity_preset_kwargs(profile),
             timeout=timeout,
         )
@@ -896,7 +893,7 @@ def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, objec
             cmd="open_tab",
             args={"url": url},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
             **_identity_preset_kwargs(profile),
         )
     except Exception as exc:
@@ -981,7 +978,7 @@ def _read_cookies(paths: DataPaths, profile: Profile) -> list[dict[str, Any]]:
             cmd="cookies",
             args={},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
             **_identity_preset_kwargs(profile),
         )
         cookies = res["cookies"]
@@ -1034,7 +1031,7 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
                 cmd="set_cookies",
                 args={"set_cookies": set_cookies},
                 runtime_dir=paths.runtime_dir / profile.id,
-                auto_start_headless=True,
+                auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
                 **_identity_preset_kwargs(profile),
             )
             added = int(res.get("added", len(set_cookies)))
@@ -1136,7 +1133,7 @@ def _render_list(rows: list[ProfileRow]) -> Text:
         table.add_row(
             row.profile.id,
             row.profile.name,
-            effective_engine(row.profile),
+            row.session_engine or effective_engine(row.profile),
             _status_text(row.status, row.pid),
             format_size(row.size_bytes),
         )
@@ -1251,8 +1248,8 @@ def _rename(manager: ProfileManager, values: dict[str, object]) -> Text:
 def _set_engine(manager: ProfileManager, values: dict[str, object]) -> Text:
     profile = _resolve_profile(manager, values)
     engine = str(values.get("engine") or "").strip().lower()
-    if engine not in ("direct", "playwright"):
-        raise BackendError("engine must be 'direct' or 'playwright'", "invalid_input")
+    if engine not in VALID_ENGINES:
+        raise BackendError("engine must be 'direct', 'playwright' or 'manual'", "invalid_input")
     old_engine = profile.engine or "(unset)"
     try:
         updated = manager.set_engine(profile, engine)

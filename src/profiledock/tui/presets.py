@@ -90,7 +90,7 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
         elif exc.setting == "browser":
             notice = "Check the saved browser. Choose a supported alias or an available executable."
         elif not engine:
-            notice = "Set PROFILEDOCK_DEFAULT_ENGINE to direct or playwright before launching."
+            notice = "Set PROFILEDOCK_DEFAULT_ENGINE to direct, manual or playwright before launching."
     except (OSError, ValueError, RuntimeError):
         notice = "Check the profile's launch settings before launching."
     return LaunchPreset(
@@ -145,7 +145,7 @@ def _browser(raw: str, engine: str) -> str | None:
     if not raw:
         return None
     if not engine:
-        raise PresetInputError("Set PROFILEDOCK_DEFAULT_ENGINE to direct or playwright.")
+        raise PresetInputError("Set PROFILEDOCK_DEFAULT_ENGINE to direct, manual or playwright.")
     try:
         browser = normalize_browser_choice(raw)
         validate_browser(browser, engine, require_executable=True)

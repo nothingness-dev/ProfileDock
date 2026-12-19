@@ -338,7 +338,7 @@ class ProfileDockApp(App[None]):
     def _update_header(self) -> None:
         header = self.query_one("#app-header", HeaderBar)
         running, storage = backend.storage_summary(self._rows)
-        engines = [backend.effective_engine(row.profile) for row in self._rows]
+        engines = [row.session_engine or backend.effective_engine(row.profile) for row in self._rows]
         engine = max(set(engines), key=engines.count) if engines else "auto"
         header.set_metrics(running, len(self._rows), storage, engine)
 

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from ..models import Profile
+from ..validation import CHROMIUM_FLAGS as CHROMIUM_FLAGS
+from ..validation import ENGINE_OPTIONS as ENGINE_OPTIONS
 from .cookies import CookieScope
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -80,8 +82,6 @@ GROUP_TITLES: dict[str, tuple[str, str, str]] = {
     Group.DATA.value: ("󰆓", "%", "Backup & Data"),
 }
 
-ENGINE_OPTIONS: tuple[str, ...] = ("direct", "playwright")
-
 
 ENGINE_INHERIT = "(inherit)"
 
@@ -91,15 +91,6 @@ DEFAULT_LAUNCH_TABS = 1
 DEFAULT_TAB = "default"
 TAB_PICKER_ACTIONS = frozenset({"read", "shot", "close-tab"})
 OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore", "launch-tag"})
-
-CHROMIUM_FLAGS: tuple[str, ...] = (
-    "--incognito",
-    "--headless=new",
-    "--disable-gpu",
-    "--start-maximized",
-    '--proxy-server="socks5://127.0.0.1:9050"',
-    "--no-first-run",
-)
 
 PROFILE_FIELD = FieldSpec(
     name="profile",
