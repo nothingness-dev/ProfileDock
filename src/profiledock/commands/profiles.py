@@ -16,7 +16,7 @@ from ..logger import generate_correlation_id, write_log_entry
 from ..process_manager import ProfileRunningError
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..storage import StorageError
-from ..validation import ValidationError
+from ..validation import VALID_ENGINES, ValidationError
 
 
 def _get_manager() -> ProfileManager:
@@ -31,7 +31,7 @@ def create_command(
         None,
         "--engine",
         "-e",
-        help="Default engine for profile: 'direct' (default) or 'playwright'",
+        help="Default engine for profile: 'direct' (default), 'manual' or 'playwright'",
     ),
 ) -> None:
     """Create a new isolated browser profile.
@@ -41,8 +41,8 @@ def create_command(
     """
     if engine is not None:
         clean_engine = engine.strip().lower()
-        if clean_engine not in ("direct", "playwright"):
-            fail("engine must be 'direct' or 'playwright'")
+        if clean_engine not in VALID_ENGINES:
+            fail("engine must be 'direct', 'playwright' or 'manual'")
         engine = clean_engine
     try:
         profile = _get_manager().create(name, engine=engine)

@@ -32,7 +32,7 @@ def coherence_command(
 
     Resolves the configured proxy exit IP through geolocation providers and
     cross-checks the detected timezone and country against the profile's
-    identity preset. Direct-egress profiles are coherent by construction.
+    identity preset. Without a proxy, network verification is skipped.
     """
     from ..cli_support import redact_proxy
     from ..coherence import CoherenceError, check_coherence, score_report
@@ -110,8 +110,8 @@ def coherence_command(
         result="success",
         details={
             "profile": profile.id,
-            "score": report.score,
-            "coherent": report.is_coherent,
+            "verification_status": report.verification_status,
+            "score": report.to_dict()["verified_score"],
             "fix": fix_applied,
         },
     )
@@ -135,7 +135,9 @@ def coherence_command(
     typer.echo(f"preset timezone: {report.configured_timezone or '(unset)'}")
     typer.echo(f"preset locale: {report.configured_locale or '(unset)'}")
     typer.echo(f"detected country: {report.detected_country or '(unknown)'}")
-    typer.echo(f"score: {report.score}/100 {'COHERENT' if report.is_coherent else 'INCOHERENT'}")
+    typer.echo(f"egress verification: {report.verification_status.upper()}")
+    if report.egress_ip and report.detected_timezone:
+        typer.echo(f"preset comparison: {report.score}/100")
     if fix_applied:
         typer.echo("preset updated to match egress.")
     for deduction in report.deductions:

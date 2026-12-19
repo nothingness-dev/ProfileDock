@@ -9,6 +9,7 @@ import typer
 
 from ..cli_support import emit_json, fail, fail_exception, selected_paths
 from ..data_root import _is_link
+from ..engine import allow_headless_start
 from ..fsops import replace_with_retry, write_all, write_private_json
 from ..models import Profile
 from ..process_manager import (
@@ -234,7 +235,7 @@ def open_tab_command(
             cmd="open_tab",
             args={"url": url},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
     except (
@@ -318,7 +319,7 @@ def read_page_command(
             cmd="read_page",
             args={"url": url, "tab": tab},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
             timeout=40.0,
         )
@@ -397,7 +398,7 @@ def _send_capture_command(
         cmd=cmd,
         args={"url": url, "tab": tab, "output": str(output.resolve()), **extra_args},
         runtime_dir=runtime_path(profile),
-        auto_start_headless=True,
+        auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
         **_identity_preset_kwargs(profile),
         timeout=60.0,
     )
@@ -581,7 +582,7 @@ def eval_script_command(
             cmd="eval",
             args={"script": script, "tab": tab},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
     except (
@@ -681,7 +682,7 @@ def export_cookies_command(
             cmd="cookies",
             args={"urls": url} if url else {},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
     except (
@@ -763,7 +764,7 @@ def _delete_cookies(
             cmd="cookies",
             args={"urls": url} if url is not None else {},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
         matches = _apply_cookie_filters(live.get("cookies", []), domains=domain, session_only=False)
@@ -777,7 +778,7 @@ def _delete_cookies(
             cmd="delete_cookies",
             args={"delete_cookies": entries},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
     except (
@@ -818,7 +819,7 @@ def _import_cookies(profile_id: str, load_file: Path, *, json_output: bool) -> N
             cmd="set_cookies",
             args={"set_cookies": set_cookies},
             runtime_dir=runtime_path(profile),
-            auto_start_headless=True,
+            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
             **_identity_preset_kwargs(profile),
         )
     except (

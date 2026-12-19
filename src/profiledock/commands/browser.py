@@ -17,9 +17,9 @@ from ..cli_support import (
 from ..launch_service import (
     LaunchPlan,
     build_launch_plan,
-    controller_launch_options,
-    direct_launch_options,
+    execute_launch,
     launch_batch_profile,
+    launch_warnings,
 )
 from ..logger import generate_correlation_id, write_log_entry
 from ..process_manager import (
@@ -29,7 +29,7 @@ from ..process_manager import (
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..storage import StorageError
 from ..terminal import is_stdout_tty
-from ..validation import ValidationError
+from ..validation import VALID_ENGINES, ValidationError
 
 if TYPE_CHECKING:
     from ..models import Profile
@@ -107,15 +107,15 @@ def _resolve_launch_options(
 
 def set_engine_command(
     profile_id: str = typer.Argument(..., help="Profile ID, unique ID prefix, or exact name."),
-    engine: str = typer.Argument(..., help="Engine to use: 'direct' or 'playwright'"),
+    engine: str = typer.Argument(..., help="Engine to use: 'direct', 'playwright' or 'manual'"),
 ) -> None:
     """Set the profile-level default engine.
 
     A stored launch-config engine (config set) still overrides this value.
     """
     clean_engine = engine.strip().lower()
-    if clean_engine not in ("direct", "playwright"):
-        fail("engine must be 'direct' or 'playwright'")
+    if clean_engine not in VALID_ENGINES:
+        fail("engine must be 'direct', 'playwright' or 'manual'")
     try:
         manager = _get_manager()
         selected = manager.resolve(profile_id)
@@ -266,6 +266,13 @@ def status_command(
             cpu_sample_interval=0.2,
         ).to_dict()
 
+    def _status_engine(prof: Any, status: str) -> str:
+        from ..engine import session_engine
+
+        if status in {"running", "starting", "closing"}:
+            return session_engine(prof, runtime_path(prof))
+        return resolve_engine(None, prof)
+
     def _render_once() -> None:
         if profile_id is not None:
             profile = _get_manager().resolve(profile_id)
@@ -282,7 +289,7 @@ def status_command(
                 item: dict[str, Any] = {
                     "id": prof.id,
                     "name": prof.name,
-                    "engine": resolve_engine(None, prof),
+                    "engine": _status_engine(prof, st),
                     "status": st,
                 }
                 if metrics:
@@ -298,7 +305,7 @@ def status_command(
         if single:
             prof = profiles[0]
             st = get_status(prof.data_dir, runtime_dir=runtime_path(prof))
-            eng = resolve_engine(None, prof)
+            eng = _status_engine(prof, st)
             line = f"{prof.id}\t{prof.name}\t{eng}\t{st}"
             if metrics:
                 m = _metrics_dict(prof, st)
@@ -314,7 +321,7 @@ def status_command(
                 table = [["ID", "NAME", "ENGINE", "STATUS", "CPU%", "RSS", "PROCS", "TABS", "DISK"]]
             for prof in profiles:
                 st = get_status(prof.data_dir, runtime_dir=runtime_path(prof))
-                eng = resolve_engine(None, prof)
+                eng = _status_engine(prof, st)
                 if metrics:
                     m = _metrics_dict(prof, st)
                     live = m["live"]
@@ -362,6 +369,9 @@ def status_command(
 
 
 def launch_command(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview one launch without modifying the profile."
+    ),
     profile_id: str | None = typer.Argument(
         None, help="Profile ID, unique ID prefix, or exact name. Omit with --tag or --all."
     ),
@@ -388,7 +398,7 @@ def launch_command(
         None,
         "--engine",
         "-e",
-        help="One-launch engine override: 'direct' or 'playwright'",
+        help="One-launch engine override: 'direct', 'playwright' or 'manual'",
     ),
     browser: str | None = typer.Option(
         None,
@@ -445,6 +455,35 @@ def launch_command(
 
     if wait_timeout <= 0:
         fail("wait timeout must be greater than 0")
+    if dry_run:
+        from ..capabilities import preview_launch
+        from ..launch_service import resolve_launch_tabs
+        from .diagnostics import read_profile
+
+        if not profile_id or tag is not None or all_profiles:
+            fail("--dry-run requires a single profile")
+        try:
+            target = read_profile(profile_id)
+            planned = build_launch_plan(
+                target,
+                engine=engine,
+                tabs=resolve_launch_tabs(target, tabs),
+                browser=browser,
+                urls=url,
+                proxy=proxy,
+                user_agent=user_agent,
+                locale=locale,
+                timezone=timezone,
+            )
+            preview = preview_launch(planned, headless=headless)
+        except (ValueError, OSError, ProfileNotFoundError, AmbiguousProfileError, StorageError) as exc:
+            fail_exception(exc)
+        if json_output:
+            emit_json("launch", preview)
+        else:
+            for field, value in preview.items():
+                typer.echo(f"{field}: {value}")
+        return
     batch_profiles: list[Profile] | None = None
     if tag is not None or all_profiles:
         if profile_id is not None:
@@ -533,49 +572,32 @@ def launch_command(
                 "window_height": height,
                 "proxy": redact_proxy(plan.proxy),
                 "locale": plan.locale,
-                "timezone": plan.timezone,
+                "timezone": plan.timezone if active_engine == "playwright" else None,
             },
         )
 
-        if active_engine == "direct":
-            direct_options: dict[str, Any] = {
-                "runtime_dir": runtime_path(profile),
-                **direct_launch_options(plan),
-            }
-            state = start_direct_chrome(profile.data_dir, target_tabs, **direct_options)
-            write_log_entry(
-                log_dir=paths.logs_dir,
-                level="INFO",
-                event="browser_process_spawned",
-                profile_id=profile.id,
-                correlation_id=corr_id,
-                engine="direct",
-                pid=state.get("pid"),
-                result="success",
-            )
-        else:
-            controller_options: dict[str, Any] = {
-                "runtime_dir": runtime_path(profile),
-                **controller_launch_options(plan),
-            }
-            state = start_controller(
-                profile.data_dir,
-                target_tabs,
-                headless=headless,
-                startup_timeout=wait_timeout,
-                **controller_options,
-            )
-            write_log_entry(
-                log_dir=paths.logs_dir,
-                level="INFO",
-                event="controller_spawned",
-                profile_id=profile.id,
-                correlation_id=corr_id,
-                engine="playwright",
-                pid=state.get("controller_pid") or state.get("pid"),
-                result="success",
-                details={"headless": headless},
-            )
+        state = execute_launch(
+            profile,
+            plan,
+            runtime_path(profile),
+            start_direct=start_direct_chrome,
+            start_playwright=start_controller,
+            headless=headless,
+            wait_timeout=wait_timeout,
+        )
+        write_log_entry(
+            log_dir=paths.logs_dir,
+            level="INFO",
+            event="controller_spawned" if active_engine == "playwright" else "browser_process_spawned",
+            profile_id=profile.id,
+            correlation_id=corr_id,
+            engine=active_engine,
+            pid=state.get("controller_pid") or state.get("pid"),
+            result="success",
+            details={"headless": headless},
+        )
+        for warning in launch_warnings(plan):
+            typer.echo(f"Warning: {warning}", err=True)
     except (
         ProfileNotFoundError,
         AmbiguousProfileError,
@@ -644,7 +666,8 @@ def _launch_batch(
             continue
         profile = opts.profile
         try:
-            launch_batch_profile(
+            warnings = launch_warnings(opts.plan)
+            recorded = launch_batch_profile(
                 _get_manager(),
                 profile,
                 opts.plan,
@@ -682,13 +705,20 @@ def _launch_batch(
                 }
             )
             continue
-        outcomes.append({"profile": profile.id, "name": profile.name, "status": "started"})
+        if not recorded:
+            warnings.append("Launch timestamp could not be saved.")
+        outcome: dict[str, Any] = {"profile": profile.id, "name": profile.name, "status": "started"}
+        if warnings:
+            outcome["warnings"] = warnings
+        outcomes.append(outcome)
     started = sum(1 for item in outcomes if item["status"] == "started")
     failed = len(outcomes) - started
     if json_output:
         emit_json("launch", {"started": started, "failed": failed, "outcomes": outcomes})
         return
     for item in outcomes:
+        for warning in item.get("warnings", []):
+            typer.echo(f"Warning: {item['profile']}: {warning}", err=True)
         if item["status"] == "started":
             typer.echo(f"Launched '{item.get('name', item['profile'])}'.")
         else:

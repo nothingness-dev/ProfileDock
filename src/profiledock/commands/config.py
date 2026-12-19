@@ -12,6 +12,7 @@ from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotF
 from ..redaction import display_url
 from ..storage import StorageError
 from ..validation import (
+    VALID_ENGINES,
     ValidationError,
     normalize_browser_choice,
     validate_locale,
@@ -99,6 +100,10 @@ def config_set_command(
             val = getattr(old_cfg, field, None) if old_cfg else None
             return "(unset)" if val is None else str(val)
 
+        if clean_setting in {"user-agent", "timezone", "locale", "proxy"} and not clean_val:
+            profile_manager.update_launch_config(profile, **{clean_setting.replace("-", "_"): None})
+            typer.echo(f"Cleared {clean_setting} for profile '{profile.name}'")
+            return
         if clean_setting == "default-tabs":
             if not clean_val.isdigit() or int(clean_val) < 1:
                 fail("default-tabs must be a positive integer >= 1")
@@ -107,8 +112,8 @@ def config_set_command(
             typer.echo(f"  {_old('default_tabs')} -> {clean_val}")
         elif clean_setting == "engine":
             val_eng = clean_val.lower()
-            if val_eng not in ("direct", "playwright"):
-                fail("engine must be 'direct' or 'playwright'")
+            if val_eng not in VALID_ENGINES:
+                fail("engine must be 'direct', 'playwright' or 'manual'")
             profile_manager.update_launch_config(profile, engine=val_eng)
             typer.echo(f"Set engine to '{val_eng}' for profile '{profile.name}' ({profile.id})")
             typer.echo(f"  {_old('engine')} -> {val_eng}")

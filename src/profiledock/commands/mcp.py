@@ -10,7 +10,10 @@ import typer
 
 from ..cli_contract import EXIT_USER_ERROR
 from ..cli_support import display_launch_config, redact_proxy
+from ..engine import session_engine
 from ..interaction import INTERACTION_OPTIONS, InteractionError
+from ..process.errors import AutomationDisabled
+from .mcp_management import MANAGEMENT_NAMES, manage
 
 
 def _get_manager() -> Any:
@@ -27,26 +30,26 @@ def _start_profile(profile: Any, *, headless: bool, tabs: int | None = None) -> 
     from ..cli import runtime_path, start_controller, start_direct_chrome
     from ..launch_service import (
         build_launch_plan,
-        controller_launch_options,
-        direct_launch_options,
+        execute_launch,
+        launch_warnings,
         resolve_launch_tabs,
     )
 
     plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, tabs) or 1)
     runtime = runtime_path(profile)
-    if plan.engine == "direct":
-        if headless:
-            raise ValueError("headless requires the Playwright engine; launch Direct profiles explicitly")
-        start_direct_chrome(profile.data_dir, plan.tabs, runtime_dir=runtime, **direct_launch_options(plan))
-    else:
-        start_controller(
-            profile.data_dir,
-            plan.tabs,
-            runtime_dir=runtime,
-            headless=headless,
-            **controller_launch_options(plan),
-        )
+    if headless and plan.engine != "playwright":
+        raise ValueError("headless requires the Playwright engine; launch Direct profiles explicitly")
+    execute_launch(
+        profile,
+        plan,
+        runtime,
+        start_direct=start_direct_chrome,
+        start_playwright=start_controller,
+        headless=headless,
+    )
     result = {"profile_id": profile.id, "status": "started", "tabs": plan.tabs, "engine": plan.engine}
+    if launch_warnings(plan):
+        result["warnings"] = launch_warnings(plan)
     try:
         _get_manager().mark_launched(profile.id, exact=True, expected=profile.identity)
     except Exception:
@@ -64,6 +67,11 @@ def _send_ipc(
     _encode_controller_command(cmd, args)
     runtime = runtime_path(profile)
     status = get_status(profile.data_dir, runtime_dir=runtime)
+    from ..engine import resolve_engine_strict
+
+    engine = session_engine(profile, runtime) if status == "running" else resolve_engine_strict(None, profile)
+    if engine == "manual":
+        raise AutomationDisabled()
     launch_result: dict[str, Any] = {}
     if status != "running":
         if status in {"stopped", "crashed"} and auto_start_headless:
@@ -92,31 +100,43 @@ def _send_ipc(
     return result
 
 
+def _metadata(profile: Any) -> dict[str, Any]:
+    from ..cli import runtime_path
+    from ..engine import resolve_engine_strict
+    from ..process_manager import get_status
+
+    runtime = runtime_path(profile)
+    status = get_status(profile.data_dir, runtime_dir=runtime)
+    return {
+        "id": profile.id,
+        "name": profile.name,
+        "engine": session_engine(profile, runtime)
+        if status in {"running", "starting", "closing"}
+        else resolve_engine_strict(None, profile),
+        "status": status,
+    }
+
+
 class MCPToolDispatcher:
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         from ..cli import runtime_path, send_controller_command
-        from ..cli_support import resolve_engine_strict
         from ..mcp_server import validate_tool_arguments
         from ..process_manager import get_status
 
         args = validate_tool_arguments(name, arguments if arguments is not None else {})
         manager = _get_manager()
+        if name in MANAGEMENT_NAMES:
+            return manage(manager, name, args)
         if name == "profile_list":
-            profiles = [
-                {
-                    "id": profile.id,
-                    "name": profile.name,
-                    "engine": resolve_engine_strict(None, profile),
-                    "status": get_status(profile.data_dir, runtime_dir=runtime_path(profile)),
-                }
-                for profile in manager.list_profiles()
-            ]
+            profiles = [_metadata(profile) for profile in manager.list_profiles()]
             return {"profiles": profiles}
         if name == "profile_launch":
             profile = _resolve(manager, str(args.get("profile_id", "")))
             runtime = runtime_path(profile)
             status = get_status(profile.data_dir, runtime_dir=runtime)
             if status == "running":
+                if session_engine(profile, runtime) == "manual":
+                    return {"profile_id": profile.id, "status": "attached", "engine": "manual"}
                 result = send_controller_command(
                     profile.data_dir,
                     cmd="tabs",
@@ -140,7 +160,7 @@ class MCPToolDispatcher:
             try:
                 profile = _resolve(manager, args["profile_id"])
                 return _send_ipc(profile, command, frame_args)
-            except InteractionError:
+            except (InteractionError, AutomationDisabled):
                 raise
             except Exception:
                 if command == "frame_interact":
@@ -167,7 +187,7 @@ class MCPToolDispatcher:
                         **interaction_options,
                     },
                 )
-            except InteractionError:
+            except (InteractionError, AutomationDisabled):
                 raise
             except Exception:
                 if interaction_options:
@@ -374,6 +394,8 @@ class MCPToolDispatcher:
                 if not value.isdigit() or int(value) < 1:
                     raise ValueError("default-tabs must be a positive integer >= 1")
                 updates["default_tabs"] = int(value)
+            elif not value.strip():
+                updates[setting.replace("-", "_")] = None
             elif setting == "proxy":
                 if value.lower() in ("none", "unset", "clear"):
                     updates["proxy"] = None
@@ -396,19 +418,9 @@ class MCPToolDispatcher:
         manager = _get_manager()
         profile = _resolve(manager, profile_id)
         if kind == "status":
-            from ..cli import runtime_path
-            from ..cli_support import resolve_engine_strict
-            from ..process_manager import get_status
-
-            return {
-                "id": profile.id,
-                "name": profile.name,
-                "engine": resolve_engine_strict(None, profile),
-                "status": get_status(profile.data_dir, runtime_dir=runtime_path(profile)),
-            }
+            return _metadata(profile)
         if kind == "cookies-summary":
             from ..cli import runtime_path
-            from ..cli_support import resolve_engine_strict
             from ..commands.automation import _apply_cookie_filters
             from ..process_manager import get_status
 
