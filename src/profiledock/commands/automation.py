@@ -9,7 +9,7 @@ import typer
 
 from ..cli_support import emit_json, fail, fail_exception, selected_paths
 from ..data_root import _is_link
-from ..engine import allow_headless_start
+from ..engine import allow_headless_start, resolve_engine_strict
 from ..fsops import replace_with_retry, write_all, write_private_json
 from ..models import Profile
 from ..process_manager import (
@@ -32,6 +32,8 @@ def _identity_preset_kwargs(profile: Profile) -> dict[str, Any]:
 
     cfg = getattr(profile, "launch_config", None)
     kwargs: dict[str, Any] = {}
+    if resolve_engine_strict(None, profile) == "playwright":
+        kwargs["launch_profile"] = profile
     if cfg is not None:
         if cfg.proxy:
             kwargs["proxy"] = cfg.proxy

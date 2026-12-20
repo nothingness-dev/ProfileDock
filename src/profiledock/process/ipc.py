@@ -6,6 +6,7 @@ from typing import Any
 from ..dialogs import validate_dialog_report
 from ..frames import FRAME_COMMANDS
 from ..interaction import InteractionError, validate_dialog_command
+from ..models import Profile
 from ..request_limits import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, encode_request
 from .errors import AccessRestricted, AutomationDisabled, BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
@@ -119,6 +120,7 @@ def send_controller_command(
     user_agent: str | None = None,
     locale: str | None = None,
     timezone: str | None = None,
+    launch_profile: Profile | None = None,
 ) -> dict[str, Any]:
     """Send a command to a Playwright controller, auto-starting headlessly if stopped.
 
@@ -266,16 +268,32 @@ def send_controller_command(
             if cmd == SELECTABLE_TABS:
                 raise ProfileRunningError("Browser session is stopped or unavailable.", stopped=True)
             raise ProfileRunningError(f"profile '{profile_id}' is not running with Playwright controller")
-        state = start_controller(
-            data_dir,
-            tabs=1,
-            headless=True,
-            runtime_dir=runtime_dir,
-            proxy=proxy,
-            user_agent=user_agent,
-            locale=locale,
-            timezone=timezone,
-        )
+        if launch_profile is not None:
+            from ..launch_service import build_launch_plan, execute_launch, preview_tabs
+            from .direct import start_direct_chrome
+
+            if launch_profile.data_dir != data_dir:
+                raise BrowserLaunchError("Profile data directory mismatch")
+            plan = build_launch_plan(launch_profile, tabs=preview_tabs(launch_profile))
+            state = execute_launch(
+                launch_profile,
+                plan,
+                path.parent,
+                start_direct=start_direct_chrome,
+                start_playwright=start_controller,
+                headless=True,
+            )
+        else:
+            state = start_controller(
+                data_dir,
+                tabs=1,
+                headless=True,
+                runtime_dir=runtime_dir,
+                proxy=proxy,
+                user_agent=user_agent,
+                locale=locale,
+                timezone=timezone,
+            )
 
     port = int(state.get("port", 0))
     token = str(state.get("token", ""))
