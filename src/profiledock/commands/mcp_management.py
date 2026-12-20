@@ -58,6 +58,16 @@ MANAGEMENT_TOOLS = [
 MANAGEMENT_NAMES = frozenset(tool["name"] for tool in MANAGEMENT_TOOLS)
 
 
+def launch_preview(args: dict[str, Any]) -> dict[str, Any]:
+    from ..capabilities import preview_launch
+    from ..launch_service import build_launch_plan, preview_tabs
+    from .diagnostics import read_profile
+
+    profile = read_profile(args["profile_id"])
+    tabs = preview_tabs(profile, args.get("tabs"))
+    return preview_launch(build_launch_plan(profile, tabs=tabs), headless=args.get("headless", False))
+
+
 def manage(manager: ProfileManager, name: str, args: dict[str, Any]) -> dict[str, Any]:
     from ..data_root import _is_link, ensure_within_root
 
@@ -82,12 +92,6 @@ def manage(manager: ProfileManager, name: str, args: dict[str, Any]) -> dict[str
         from ..capabilities import runtime_report
 
         return runtime_report(profile, runtime)
-    if name == "profile_launch_preview":
-        from ..capabilities import preview_launch
-        from ..launch_service import build_launch_plan, resolve_launch_tabs
-
-        tabs = resolve_launch_tabs(profile, args.get("tabs")) or 1
-        return preview_launch(build_launch_plan(profile, tabs=tabs), headless=args.get("headless", False))
     if name == "profile_metrics":
         from ..metrics import get_profile_metrics
 

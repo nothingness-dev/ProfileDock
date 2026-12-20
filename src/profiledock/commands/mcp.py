@@ -32,10 +32,10 @@ def _start_profile(profile: Any, *, headless: bool, tabs: int | None = None) -> 
         build_launch_plan,
         execute_launch,
         launch_warnings,
-        resolve_launch_tabs,
+        preview_tabs,
     )
 
-    plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, tabs) or 1)
+    plan = build_launch_plan(profile, tabs=preview_tabs(profile, tabs))
     runtime = runtime_path(profile)
     if headless and plan.engine != "playwright":
         raise ValueError("headless requires the Playwright engine; launch Direct profiles explicitly")
@@ -124,6 +124,10 @@ class MCPToolDispatcher:
         from ..process_manager import get_status
 
         args = validate_tool_arguments(name, arguments if arguments is not None else {})
+        if name == "profile_launch_preview":
+            from .mcp_management import launch_preview
+
+            return launch_preview(args)
         manager = _get_manager()
         if name in MANAGEMENT_NAMES:
             return manage(manager, name, args)

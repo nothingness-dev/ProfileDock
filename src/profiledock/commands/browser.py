@@ -457,7 +457,7 @@ def launch_command(
         fail("wait timeout must be greater than 0")
     if dry_run:
         from ..capabilities import preview_launch
-        from ..launch_service import resolve_launch_tabs
+        from ..launch_service import preview_tabs
         from .diagnostics import read_profile
 
         if not profile_id or tag is not None or all_profiles:
@@ -467,7 +467,7 @@ def launch_command(
             planned = build_launch_plan(
                 target,
                 engine=engine,
-                tabs=resolve_launch_tabs(target, tabs),
+                tabs=preview_tabs(target, tabs),
                 browser=browser,
                 urls=url,
                 proxy=proxy,

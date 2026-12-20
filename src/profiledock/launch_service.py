@@ -54,6 +54,11 @@ def resolve_launch_engine(engine: str | None, profile: Any) -> str:
         raise LaunchPlanError(str(exc)) from exc
 
 
+def preview_tabs(profile: Profile, tabs: int | None = None) -> int:
+    count = resolve_launch_tabs(profile, tabs)
+    return 1 if count is None else count
+
+
 def resolve_launch_tabs(profile: Any, tabs: int | None) -> int | None:
 
     if tabs is not None:

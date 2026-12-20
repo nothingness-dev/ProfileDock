@@ -15,6 +15,7 @@ from profiledock.process.errors import AutomationDisabled
 
 @pytest.fixture
 def dispatcher(manager, monkeypatch):
+    monkeypatch.setattr("profiledock.commands.diagnostics.selected_paths", lambda **kwargs: manager.paths)
     monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
     monkeypatch.setattr(cli, "runtime_path", lambda p: manager.runtime_path(p.id))
     return mcp.MCPToolDispatcher()
