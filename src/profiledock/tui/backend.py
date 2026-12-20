@@ -11,11 +11,11 @@ from typing import Any
 from rich.table import Table
 from rich.text import Text
 
+from .. import capabilities
 from ..backup import BackupError, create_backup_archive
 from ..browser_detection import executable_candidate, system_browser_executable
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
 from ..cli_support import format_cpu_percent, redact_proxy
-from ..commands.automation import _identity_preset_kwargs
 from ..data_root import DataPaths, ensure_within_root
 from ..doctor import STATUS_FAILED, STATUS_OK, STATUS_WARNING, DiagnosticCheck, run_diagnostics
 from ..engine import allow_headless_start
@@ -25,9 +25,11 @@ from ..launch_service import (
     execute_launch,
     launch_warnings,
 )
+from ..launch_service import identity_preset_kwargs as _identity_preset_kwargs
 from ..logger import read_profile_logs
 from ..models import Profile, ProfileIdentity
 from ..operation_plans import OperationPlan, plan_backup, plan_delete, plan_restore
+from ..process.errors import AccessRestricted
 from ..process.tabs import (
     CLOSE_SELECTED_TAB,
     READ_SELECTED_TAB,
@@ -60,6 +62,7 @@ from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_TAB, IDENTITY_FIELDS, TAB_PICKER_ACTIONS
 from .cookies import CookieDeletion, CookieScope
 from .launch import browser_note, form_plan
+from .runtime import control_blocker, session_entries
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -367,7 +370,7 @@ def read_runtime_state(paths: DataPaths, profile: Profile) -> dict[str, Any] | N
         return None
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, ValueError, TypeError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -378,7 +381,7 @@ def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
     active = None
     if status in ("running", "starting", "closing"):
         state = read_runtime_state(paths, profile)
-        if state and state.get("engine") in VALID_ENGINES:
+        if state and isinstance(state.get("engine"), str) and state["engine"] in VALID_ENGINES:
             active = state["engine"]
         raw_pid = state.get("pid") or state.get("controller_pid") if state else None
         if isinstance(raw_pid, int) and raw_pid > 0:
@@ -396,23 +399,23 @@ def list_profile_rows(paths: DataPaths, with_sizes: bool = False) -> list[Profil
 
 def effective_engine(profile: Profile) -> str:
 
-    from ..cli_support import resolve_engine_strict
+    from ..engine import resolve_engine_strict
 
     try:
         return resolve_engine_strict(None, profile)
     except ValueError:
-        return "direct"
+        return "unresolved"
 
 
 def profile_card(paths: DataPaths, row: ProfileRow) -> list[tuple[str, Text]]:
 
     profile = row.profile
     config = getattr(profile, "launch_config", None)
-    engine = row.session_engine or effective_engine(profile)
+    report = capabilities.runtime_report(profile, paths.runtime_dir / profile.id)
     card: list[tuple[str, Text]] = [
         ("ID", Text(profile.id, style="cyan")),
-        ("Engine", Text(engine, style="bold")),
-        ("Status", _status_text(row.status, row.pid)),
+        ("Status", _status_text(report["state"], row.pid if report["browser_available"] else None)),
+        *session_entries(profile, report),
         ("Created", Text(profile.created_at or "-")),
         ("Last launch", Text(profile.last_launched_at or "never", style="italic")),
         ("Data dir", Text(profile.data_dir)),
@@ -665,6 +668,8 @@ def run_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> A
         if exc.hint:
             body.append(f"\nNext steps: {exc.hint}", style="dim")
         return ActionResult(exit_code=EXIT_USER_ERROR, body=body, category=exc.category, hint=exc.hint)
+    except AccessRestricted as exc:
+        return ActionResult(EXIT_USER_ERROR, Text(str(exc)), exc.category)
     except (ProfileRunningError, BrowserLaunchError) as exc:
         category = "profile_active" if isinstance(exc, ProfileRunningError) else "browser_launch_failed"
         if isinstance(exc, TabCommandError):
@@ -720,6 +725,7 @@ def _dispatch(paths: DataPaths, action_id: str, values: dict[str, object]) -> Te
             if isinstance(values.get("tab"), TabChoice):
                 raise StaleTabError from None
             raise
+        _require_control(paths, profile, action_id)
         if action_id == "read":
             return _read_page(paths, profile, values)
         if action_id == "shot":
@@ -754,6 +760,12 @@ def _tab_runtime_dir(paths: DataPaths, profile: Profile) -> Path:
         raise TabCommandError("The profile runtime path is unsafe. Check the profile with doctor.") from None
 
 
+def _require_control(paths: DataPaths, profile: Profile, action: str) -> None:
+    blocker = control_blocker(paths, profile, action)
+    if blocker:
+        raise BackendError(blocker, "automation_unavailable")
+
+
 def list_tab_choices(
     paths: DataPaths, profile_id: str, expected: ProfileIdentity | None = None
 ) -> TabListing:
@@ -761,6 +773,9 @@ def list_tab_choices(
         profile = resolve_profile(load_profiles_read_only(paths), profile_id, exact=True)
         if expected is not None and expected != profile.identity:
             raise ProfileNotFoundError
+        blocker = control_blocker(paths, profile, "close-tab")
+        if blocker:
+            return TabListing(message=blocker)
         reply = send_controller_command(
             profile.data_dir,
             SELECTABLE_TABS,
@@ -787,7 +802,7 @@ def list_tab_choices(
                     paths.root,
                     profile.id,
                     index,
-                    _literal_tab_label(info["title"]),
+                    _literal_tab_label(redact_sensitive_data(info["title"])),
                     _tab_label_url(info["url"]),
                     info["tab_ref"],
                 )
@@ -828,7 +843,7 @@ def _send_tab_action(
                 auto_start_headless=False,
                 timeout=timeout,
             )
-        except TabCommandError:
+        except (TabCommandError, AccessRestricted):
             raise
         except Exception:
             raise TabCommandError(TAB_ACTION_FAILED) from None
@@ -844,13 +859,18 @@ def _send_tab_action(
             **_identity_preset_kwargs(profile),
             timeout=timeout,
         )
+    except AccessRestricted:
+        raise
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+        raise BackendError(
+            "Could not verify the browser operation. Check the session before retrying.", category
+        ) from None
 
 
 def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
     profile = _resolve_profile(manager, values)
+    _require_control(paths, profile, "tabs")
     try:
         res = send_controller_command(
             profile.data_dir,
@@ -858,9 +878,13 @@ def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) 
             runtime_dir=paths.runtime_dir / profile.id,
             auto_start_headless=False,
         )
+    except AccessRestricted:
+        raise
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+        raise BackendError(
+            "Could not verify the browser operation. Check the session before retrying.", category
+        ) from None
 
     tabs_data = res.get("tabs", [])
     if not tabs_data:
@@ -872,13 +896,16 @@ def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) 
     table.add_column("URL")
     for item in tabs_data:
         table.add_row(
-            str(item.get("index", 0)), item.get("title", "") or "(untitled)", display_url(item.get("url", ""))
+            str(item.get("index", 0)),
+            Text(redact_sensitive_data(item.get("title", "") or "(untitled)")),
+            Text(display_url(item.get("url", ""))),
         )
     return _table_text(table)
 
 
 def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
     profile = _resolve_profile(manager, values)
+    _require_control(paths, profile, "open-tab")
     url = str(values.get("url") or "about:blank").strip()
     if url != "about:blank":
         try:
@@ -894,9 +921,13 @@ def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, objec
             auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
             **_identity_preset_kwargs(profile),
         )
+    except AccessRestricted:
+        raise
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))
-        raise BackendError(str(exc), category) from exc
+        raise BackendError(
+            "Could not verify the browser operation. Check the session before retrying.", category
+        ) from None
 
     tab_info = res.get("tab", {})
     body = Text("Opened tab ", style="green")
@@ -1003,6 +1034,7 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
     except ValueError as exc:
         raise BackendError(str(exc), "invalid_input") from exc
     profile = _resolve_profile(manager, values)
+    _require_control(paths, profile, "cookies")
     if scope.clear:
         approval = values.get("_approval")
         if approval != CookieDeletion.for_profile(paths.root, profile, scope):
@@ -1095,6 +1127,7 @@ def _cookies_clear(paths: DataPaths, manager: ProfileManager, profile: Profile, 
         raise BackendError("Selected profile no longer exists.", "not_found") from None
     if current != profile:
         raise BackendError("Profile changed. Review cookie deletion again.", "invalid_input")
+    _require_control(paths, current, "cookies")
     try:
         deleted = send_controller_command(
             profile.data_dir,

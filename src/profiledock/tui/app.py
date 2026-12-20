@@ -27,6 +27,7 @@ from .actions import (
 )
 from .cookies import CookieDeletion, CookieScope
 from .preview import command_preview
+from .runtime import CONTROL_ACTIONS, control_blocker
 from .widgets import (
     CommandDeck,
     CommandPreview,
@@ -129,7 +130,7 @@ class ProfileDockApp(App[None]):
         height: 45%;
         border-bottom: solid $pd-border;
     }
-    #cards { height: 1fr; }
+    #cards { height: 1fr; overflow-y: auto; }
     #preview {
         height: auto;
         border-top: solid $pd-border;
@@ -194,6 +195,7 @@ class ProfileDockApp(App[None]):
         self._card_paths: DataPaths | None = None
         self._cards_generation = 0
         self._tabs_generation = 0
+        self._control_generation = 0
 
     def compose(self) -> ComposeResult:
         yield HeaderBar(id="app-header")
@@ -303,6 +305,7 @@ class ProfileDockApp(App[None]):
         self._rows = rows
         if self._mode == Mode.FORM:
             self.query_one("#form-pane", FormPanel).check_profiles(rows)
+            self._refresh_control()
         self._update_header()
         self._refresh_rail(refresh_cards=True)
 
@@ -383,7 +386,7 @@ class ProfileDockApp(App[None]):
             if paths is not self._paths or not cards.is_attached or self._mode != Mode.BROWSE:
                 return
             current = self.query_one("#rail", ProfileRail).current_row
-            if current is None or current.profile.identity != row.profile.identity:
+            if current is None or current != row:
                 return
             if entries is None:
                 cards.show_message("Could not read profile details. Refresh to try again.")
@@ -404,6 +407,8 @@ class ProfileDockApp(App[None]):
         if mode != Mode.FORM:
             self._tabs_generation += 1
             self._jobs.discard("tabs")
+            self._control_generation += 1
+            self._jobs.discard("control")
             self._jobs.discard("launch-tags")
         self._archive_check = None
         self._jobs.discard("archive-check")
@@ -499,9 +504,46 @@ class ProfileDockApp(App[None]):
             data_root=self._paths.root if self._paths is not None else None,
         )
         self._set_mode(Mode.FORM)
+        self._refresh_control()
         self._request_tab_choices(form)
         if spec.id == "launch-tag":
             self._request_tag_choices(form)
+
+    def on_form_panel_control_changed(self, event: FormPanel.ControlChanged) -> None:
+        self._refresh_control()
+
+    def _refresh_control(self) -> None:
+        if self._mode != Mode.FORM or self._paths is None:
+            return
+        form = self.query_one("#form-pane", FormPanel)
+        spec, context, paths = form.spec, form.context, self._paths
+        if spec is None or spec.id not in CONTROL_ACTIONS:
+            return
+        self._control_generation += 1
+        generation = self._control_generation
+        selection = form.values().get("_selection")
+        if not isinstance(selection, backend.ProfileSelection) or selection.root != paths.root:
+            form.set_control_error("")
+            return
+        row = next((r for r in self._rows if r.profile.identity == selection.identity), None)
+        if row is None:
+            form.set_control_error("Profile changed. Reopen this form.")
+            return
+
+        def deliver(message: str | None) -> None:
+            if (
+                generation == self._control_generation
+                and paths is self._paths
+                and self._mode == Mode.FORM
+                and form.is_attached
+                and context is form.context
+                and form.values().get("_selection") == selection
+            ):
+                form.set_control_error(
+                    message if message is not None else "Cannot verify session. Check Doctor."
+                )
+
+        self._launch_worker(lambda: control_blocker(paths, row.profile, spec.id), deliver, group="control")
 
     def _request_tag_choices(self, form: FormPanel) -> None:
         picker = form.query_one(TagPicker)

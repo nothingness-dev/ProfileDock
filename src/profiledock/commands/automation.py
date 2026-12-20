@@ -9,9 +9,9 @@ import typer
 
 from ..cli_support import emit_json, fail, fail_exception, selected_paths
 from ..data_root import _is_link
-from ..engine import allow_headless_start, resolve_engine_strict
+from ..engine import allow_headless_start
 from ..fsops import replace_with_retry, write_all, write_private_json
-from ..models import Profile
+from ..launch_service import identity_preset_kwargs as _identity_preset_kwargs
 from ..process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
@@ -26,24 +26,6 @@ def _get_manager() -> ProfileManager:
     from ..cli import manager
 
     return manager()
-
-
-def _identity_preset_kwargs(profile: Profile) -> dict[str, Any]:
-
-    cfg = getattr(profile, "launch_config", None)
-    kwargs: dict[str, Any] = {}
-    if resolve_engine_strict(None, profile) == "playwright":
-        kwargs["launch_profile"] = profile
-    if cfg is not None:
-        if cfg.proxy:
-            kwargs["proxy"] = cfg.proxy
-        if cfg.user_agent:
-            kwargs["user_agent"] = cfg.user_agent
-        if cfg.locale:
-            kwargs["locale"] = cfg.locale
-        if cfg.timezone:
-            kwargs["timezone"] = cfg.timezone
-    return kwargs
 
 
 def _apply_cookie_filters(

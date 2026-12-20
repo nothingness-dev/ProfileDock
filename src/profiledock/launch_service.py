@@ -290,3 +290,21 @@ def launch_batch_profile(
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, OSError, ValueError):
         return False
     return True
+
+
+def identity_preset_kwargs(profile: Profile) -> dict[str, Any]:
+
+    cfg = getattr(profile, "launch_config", None)
+    kwargs: dict[str, Any] = {}
+    if resolve_engine_strict(None, profile) == "playwright":
+        kwargs["launch_profile"] = profile
+    if cfg is not None:
+        if cfg.proxy:
+            kwargs["proxy"] = cfg.proxy
+        if cfg.user_agent:
+            kwargs["user_agent"] = cfg.user_agent
+        if cfg.locale:
+            kwargs["locale"] = cfg.locale
+        if cfg.timezone:
+            kwargs["timezone"] = cfg.timezone
+    return kwargs

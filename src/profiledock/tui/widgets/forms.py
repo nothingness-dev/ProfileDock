@@ -589,6 +589,9 @@ class FormPanel(VerticalScroll):
         def control(self) -> FormPanel:
             return self.form
 
+    class ControlChanged(Message):
+        pass
+
     class TabsRequested(Message):
         def __init__(self, form: FormPanel) -> None:
             self.form = form
@@ -598,6 +601,7 @@ class FormPanel(VerticalScroll):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._spec: ActionSpec | None = None
+        self._control_error = ""
         self.context = object()
         self._data_root: Path | None = None
         self._rows: list[ProfileRow] = []
@@ -655,6 +659,7 @@ class FormPanel(VerticalScroll):
         *,
         data_root: Path | None = None,
     ) -> None:
+        self._control_error = ""
         self._last_profile = preselect_profile
         self._spec = spec
         self.context = object()
@@ -752,11 +757,22 @@ class FormPanel(VerticalScroll):
             return
         validation.update("")
 
+    def set_control_error(self, message: str) -> None:
+        if self._control_error == message:
+            return
+        self._control_error = message
+        self.query_one("#form-submit", Button).disabled = bool(message)
+        self._refresh_preview()
+        if message:
+            self.show_errors([message])
+        else:
+            self._clear_errors()
+
     def validate(self) -> list[str]:
         spec = self._spec
         if spec is None:
             return []
-        errors: list[str] = []
+        errors: list[str] = [self._control_error] if self._control_error else []
         for field_spec in spec.fields:
             value = self._field_value(field_spec)
             if field_spec.kind in (FieldKind.TEXT, FieldKind.NUMBER, FieldKind.PATH):
@@ -876,6 +892,8 @@ class FormPanel(VerticalScroll):
         if spec is None:
             return ""
         target = values.get("profile") or values.get("target")
+        if self._control_error:
+            return self._control_error
         if target in self._unavailable:
             return "Profile unavailable. Reopen this form."
         profile = next((row.profile for row in self._rows if row.profile_id == target), None)
@@ -1127,6 +1145,7 @@ class FormPanel(VerticalScroll):
 
     def on_profile_picker_changed(self, event: ProfilePicker.Changed) -> None:
         event.stop()
+        self.post_message(self.ControlChanged())
         if self._spec and self._spec.id == "launch" and event.value != self._last_profile:
             self._last_profile = event.value
             for field in self.query(FormInput):
