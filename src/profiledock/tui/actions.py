@@ -90,7 +90,8 @@ ALL_PROFILES = "__all__"
 DEFAULT_LAUNCH_TABS = 1
 DEFAULT_TAB = "default"
 TAB_PICKER_ACTIONS = frozenset({"read", "shot", "close-tab"})
-OPERATION_PREVIEW_ACTIONS = frozenset({"backup", "delete", "restore", "launch-tag"})
+IDENTITY_FIELDS = ("proxy", "user_agent", "locale", "timezone")
+OPERATION_PREVIEW_ACTIONS = frozenset({"launch", "backup", "delete", "restore", "launch-tag"})
 
 PROFILE_FIELD = FieldSpec(
     name="profile",
@@ -169,7 +170,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 "Proxy",
                 FieldKind.TEXT,
                 placeholder="http:// or socks5:// [user:pass@]host:port",
-                hint="one-launch override",
+                hint="blank inherits · - clears once",
                 advanced=True,
                 argv="flag",
             ),
@@ -177,7 +178,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 "user_agent",
                 "User agent",
                 FieldKind.TEXT,
-                placeholder="browser default if empty",
+                placeholder="Inherit or - to clear",
                 advanced=True,
                 argv="flag",
             ),
@@ -190,6 +191,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 advanced=True,
                 argv="flag",
             ),
+            FieldSpec("headless", "Headless (Playwright)", FieldKind.TOGGLE, advanced=True),
         ),
     ),
     ActionSpec(
@@ -620,6 +622,9 @@ def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
         if mode == "none":
             continue
         text = str(value or "").strip()
+        if action.id == "launch" and spec.name in IDENTITY_FIELDS and text == "-":
+            tail.extend([_cli_flag(spec), ""])
+            continue
         if not text:
             continue
         if spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL) and text == ALL_PROFILES:

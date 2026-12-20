@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,7 +12,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ..backup import BackupError, create_backup_archive
-from ..browser_detection import system_browser_executable
+from ..browser_detection import executable_candidate, system_browser_executable
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
 from ..cli_support import format_cpu_percent, redact_proxy
 from ..commands.automation import _identity_preset_kwargs
@@ -23,10 +22,8 @@ from ..engine import allow_headless_start
 from ..fsops import write_private_json
 from ..launch_service import (
     LaunchPlanError,
-    build_launch_plan,
     execute_launch,
     launch_warnings,
-    resolve_launch_tabs,
 )
 from ..logger import read_profile_logs
 from ..models import Profile, ProfileIdentity
@@ -60,8 +57,9 @@ from ..restore import InvalidArchiveError, RestoreError, restore_backup_archive
 from ..storage import ProfileChangedError, StorageError
 from ..validation import VALID_ENGINES, ValidationError, validate_url
 from . import tag_launch
-from .actions import ALL_PROFILES, DEFAULT_LAUNCH_TABS, DEFAULT_TAB, TAB_PICKER_ACTIONS
+from .actions import ALL_PROFILES, DEFAULT_TAB, IDENTITY_FIELDS, TAB_PICKER_ACTIONS
 from .cookies import CookieDeletion, CookieScope
+from .launch import browser_note, form_plan
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -105,11 +103,12 @@ class BrowserInfo:
     path: str
     version: str = ""
     is_default: bool = False
+    availability: str = ""
 
     def label(self) -> str:
         version = f" {self.version}" if self.version else ""
         suffix = "  (Default System Binary)" if self.is_default else ""
-        return f"{self.name}{version}{suffix}"
+        return f"{self.name}{version}{suffix} {self.availability}".strip()
 
 
 @dataclass(frozen=True)
@@ -164,6 +163,8 @@ def _archive_revision(path: Path) -> tuple[int, int, int, int, int] | None:
 
 
 def preview_action(paths: DataPaths, action_id: str, values: dict[str, object]) -> ActionPreview:
+    if action_id == "launch":
+        return _preview_launch(paths, values)
     if action_id == "launch-tag":
         return _preview_tag_launch(paths, values)
     try:
@@ -509,26 +510,7 @@ def _probe_version(executable: str) -> str:
         version = _windows_file_version(executable)
         _browser_version_cache[executable] = signature, version
         return version
-    version = ""
-    try:
-        completed = subprocess.run(
-            [executable, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        raw = (completed.stdout or completed.stderr).strip().splitlines()
-        if raw:
-            version = raw[0].strip()
-            for separator in (" ", "/"):
-                if separator in version:
-                    version = version.rsplit(separator, 1)[-1]
-            version = version.strip()
-    except (OSError, subprocess.SubprocessError):
-        version = ""
-    _browser_version_cache[executable] = signature, version
-    return version
+    return ""
 
 
 def detect_browsers() -> list[BrowserInfo]:
@@ -537,9 +519,16 @@ def detect_browsers() -> list[BrowserInfo]:
     for alias, name in (("chrome", "Google Chrome"), ("chromium", "Chromium")):
         path = system_browser_executable(alias)
         if path:
+            candidate = executable_candidate(path)
+            if candidate is False:
+                continue
             found.append(
                 BrowserInfo(
-                    name=name, path=str(path), version=_probe_version(str(path)), is_default=not found
+                    name=name,
+                    path=str(path),
+                    version=_probe_version(str(path)),
+                    is_default=not found,
+                    availability="candidate" if candidate else "unverified",
                 )
             )
     return found
@@ -550,9 +539,13 @@ def _require_profile(manager: ProfileManager, identifier: str, values: dict[str,
         profile = manager.get(identifier)
     except ProfileNotFoundError:
         raise BackendError("Selected profile no longer exists. Reopen the form.", "not_found") from None
+    return _check_selection(manager.root, profile, values)
+
+
+def _check_selection(root: Path, profile: Profile, values: dict[str, object]) -> Profile:
     selected = values.get("_selection")
     if isinstance(selected, ProfileSelection):
-        if selected.root != manager.root or profile.identity != selected.identity:
+        if selected.root != root or profile.identity != selected.identity:
             raise BackendError("Selected profile changed. Reopen the form.", "conflict")
         if selected.launch_revision is not None:
             from .presets import preset_revision
@@ -562,59 +555,60 @@ def _require_profile(manager: ProfileManager, identifier: str, values: dict[str,
     return profile
 
 
-def _parse_urls(raw: str) -> list[str]:
-    urls = [item.strip() for item in raw.split(",") if item.strip()]
-    for url in urls:
-        try:
-            validate_url(url)
-        except ValidationError as exc:
-            raise BackendError(str(exc), "invalid_input") from exc
-    return urls
+def _preview_launch(paths: DataPaths, values: dict[str, object]) -> ActionPreview:
+    from ..process_manager import is_active_for_mutation
+    from .presets import preset_revision
+
+    plan = OperationPlan("launch")
+    try:
+        profile = resolve_profile(
+            load_profiles_read_only(paths), str(values.get("profile") or ""), exact=True
+        )
+        _check_selection(paths.root, profile, values)
+        plan.targets[profile.id] = (profile.identity, preset_revision(profile))
+        options, flags = form_plan(profile, values)
+        headless = bool(values.get("headless"))
+        candidate, availability = browser_note(options, headless)
+        window = f"{options.window_width}x{options.window_height}" if options.window_width else "default"
+        plan.notes.extend(
+            [
+                f"{profile.name} · {options.engine} · {'headless' if headless else 'visible'}",
+                f"Browser: {options.browser or 'automatic'} · {availability}",
+                f"{options.tabs} tab(s) · {len(options.urls)} startup URL(s) · Window {window}",
+                "Flags: " + (", ".join(flags) or "none"),
+            ]
+        )
+        for key in IDENTITY_FIELDS:
+            source = (
+                "clear"
+                if values.get(key) == "-"
+                else "override"
+                if values.get(key)
+                else "saved"
+                if getattr(options, key)
+                else "default"
+            )
+            plan.notes.append(f"{key}: {source}")
+        plan.notes.extend(launch_warnings(options))
+        runtime = paths.runtime_dir / profile.id
+        if is_active_for_mutation(profile.data_dir, runtime, read_only=True):
+            plan.blockers.append("Active or ambiguous session. Check Status or Doctor.")
+        if candidate is False:
+            plan.blockers.append(availability)
+    except (BackendError, LaunchPlanError) as exc:
+        plan.blockers.append(redact_sensitive_data(str(exc)))
+    except (ProfileNotFoundError, StorageError, ValueError, OSError, RuntimeError):
+        plan.blockers.append("Check profile, browser and data root before launching.")
+    return ActionPreview(plan)
 
 
 def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
     manager = _manager(paths)
     profile = _resolve_profile(manager, values)
-    raw_engine = str(values.get("engine") or "").strip()
-
-    engine_override = raw_engine if raw_engine in VALID_ENGINES else None
-    raw_tabs = str(values.get("tabs") or "").strip()
-    if raw_tabs:
-        if not raw_tabs.isdigit() or int(raw_tabs) < 1:
-            raise BackendError("tab count must be a positive integer", "invalid_input")
-        tabs = int(raw_tabs)
-    else:
-        tabs = resolve_launch_tabs(profile, None) or DEFAULT_LAUNCH_TABS
-    raw_urls = str(values.get("urls") or "").strip()
-    urls = _parse_urls(raw_urls) if raw_urls else None
-    browser = str(values.get("browser") or "").strip() or None
-    flags = values.get("flags")
-    extra_flags = [str(flag) for flag in flags] if isinstance(flags, list) else []
-
-    raw_proxy = str(values.get("proxy") or "").strip()
-    raw_user_agent = str(values.get("user_agent") or "").strip()
-    raw_locale = str(values.get("locale") or "").strip()
-    raw_timezone = str(values.get("timezone") or "").strip()
     try:
-        plan = build_launch_plan(
-            profile,
-            engine=engine_override,
-            tabs=tabs,
-            urls=urls,
-            browser=browser,
-            proxy=raw_proxy or None,
-            user_agent=raw_user_agent or None,
-            locale=raw_locale or None,
-            timezone=raw_timezone or None,
-        )
+        plan, extra_flags = form_plan(profile, values)
     except LaunchPlanError as exc:
         raise BackendError(str(exc), exc.category) from exc
-    if plan.proxy and plan.engine == "direct" and "@" in plan.proxy:
-        raise BackendError(
-            "direct engine does not support proxy credentials; use the playwright engine",
-            "invalid_input",
-        )
-
     runtime_dir = paths.runtime_dir / profile.id
     state = execute_launch(
         profile,
@@ -623,6 +617,7 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
         start_direct=start_direct_chrome,
         start_playwright=start_controller,
         flags=extra_flags,
+        headless=bool(values.get("headless")),
     )
     pid = state.get("controller_pid") or state.get("pid")
     launch_warning = "".join("\nWarning: " + warning for warning in launch_warnings(plan))
@@ -635,18 +630,16 @@ def _launch(paths: DataPaths, values: dict[str, object]) -> Text:
     body.append("Launched ", style="green")
     body.append(f"'{profile.name}'", style="bold")
     body.append(f" (engine: {plan.engine}) with {plan.tabs} tab(s).")
+    if values.get("headless"):
+        body.append(" Headless.")
     if plan.proxy:
-        from ..cli_support import redact_proxy
-
-        proxy_display = redact_proxy(plan.proxy)
-        if proxy_display is not None:
-            body.append("\nProxy: " + proxy_display, style="dim")
+        body.append("\nProxy configured.", style="dim")
+    if plan.engine == "playwright" and plan.urls:
+        body.append("\nStartup pages pending verification. Check profile details.", style="dim")
     if pid:
         body.append(f"\nPID: {pid}", style="dim")
     if launch_warning:
         body.append(launch_warning, style="yellow")
-    if extra_flags and plan.engine != "direct":
-        body.append("\nNote: custom Chromium flags apply to the direct engine only.", style="yellow")
     return body
 
 

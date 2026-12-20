@@ -18,6 +18,7 @@ from ..actions import (
     CHROMIUM_FLAGS,
     ENGINE_INHERIT,
     ENGINE_OPTIONS,
+    IDENTITY_FIELDS,
     OPERATION_PREVIEW_ACTIONS,
     TAB_PICKER_ACTIONS,
     ActionSpec,
@@ -185,6 +186,10 @@ class FlagsList(VimOptionList):
     @property
     def value(self) -> list[str]:
         return [flag for flag in self._flags if flag in self._checked]
+
+    def reset_flags(self) -> None:
+        self._checked.clear()
+        self._repaint()
 
     def on_mount(self) -> None:
         self._repaint()
@@ -650,6 +655,7 @@ class FormPanel(VerticalScroll):
         *,
         data_root: Path | None = None,
     ) -> None:
+        self._last_profile = preselect_profile
         self._spec = spec
         self.context = object()
         self._data_root = data_root
@@ -758,7 +764,11 @@ class FormPanel(VerticalScroll):
                 if field_spec.required and not text:
                     errors.append(f"{field_spec.label} is required")
                     continue
-                if text and field_spec.kind is FieldKind.NUMBER and (not text.isdigit() or int(text) < 1):
+                if (
+                    text
+                    and field_spec.kind is FieldKind.NUMBER
+                    and (not text.isdecimal() or not text.strip("0"))
+                ):
                     errors.append(f"{field_spec.label} must be a positive integer")
             elif field_spec.kind in (FieldKind.PROFILE, FieldKind.PROFILE_OR_ALL, FieldKind.TAG):
                 if not str(value or "").strip():
@@ -770,6 +780,12 @@ class FormPanel(VerticalScroll):
         target = values.get("profile") or values.get("target")
         if target and target != ALL_PROFILES and (target in self._unavailable or "_selection" not in values):
             errors.append("Profile unavailable. Reopen this form.")
+        if spec.id == "launch":
+            for key in IDENTITY_FIELDS:
+                field = self.query_one(f"#field-{key}", Input)
+                if field.restrict == "-" and values.get(key) != "-":
+                    errors.append("Manual: enter - for each saved override, or edit the preset.")
+                    break
         if spec.id == "cookies":
             try:
                 CookieScope.parse(values)
@@ -847,7 +863,8 @@ class FormPanel(VerticalScroll):
                     flags = flags + extra.split()
                 return flags
             if spec.kind is FieldKind.TOGGLE:
-                return self.query_one(f"#toggle-{spec.name}", Checkbox).value
+                toggle = self.query_one(f"#toggle-{spec.name}", Checkbox)
+                return not toggle.disabled and toggle.value
         except NoMatches:
             if spec.kind is FieldKind.TAB:
                 return None
@@ -886,8 +903,22 @@ class FormPanel(VerticalScroll):
                     engine = "invalid"
             for widget in self.query("#flags-flags, #field-flags-custom"):
                 widget.disabled = engine != "direct"
-            for widget in self.query("#field-user_agent, #field-locale, #field-timezone, #field-proxy"):
-                widget.disabled = engine == "manual"
+            headless = self.query_one("#toggle-headless", Checkbox)
+            headless.disabled = engine != "playwright"
+            if headless.disabled:
+                headless.value = False
+            for key in IDENTITY_FIELDS:
+                field = self.query_one(f"#field-{key}", Input)
+                saved = getattr(profile.launch_config, key, None) if profile else None
+                field.disabled = engine == "manual" and not saved
+                field.restrict = "-" if engine == "manual" and saved else None
+                if field.disabled or (engine == "manual" and field.value != "-"):
+                    field.value = ""
+                field.placeholder = (
+                    ("Enter - to clear once" if engine == "manual" else "Saved · - clears once")
+                    if saved
+                    else "Default"
+                )
             hint = {
                 "manual": "Manual · Native settings · Page control disabled",
                 "direct": "Direct · Local browser control · System timezone",
@@ -907,7 +938,10 @@ class FormPanel(VerticalScroll):
                     and preset
                     and any((preset.proxy, preset.locale, preset.timezone, preset.user_agent))
                 ):
-                    hint += " · Clear saved identity overrides first"
+                    if any(getattr(preset, k) and values.get(k) != "-" for k in IDENTITY_FIELDS):
+                        hint += " · Advanced: enter - to clear saved overrides once"
+                    else:
+                        hint += " · Saved overrides cleared once"
             self.query_one("#form-subtitle", Label).update(Text(hint))
             values = self.values()
         preview.update(Text(self.preview_command(values), style="dim"))
@@ -977,6 +1011,7 @@ class FormPanel(VerticalScroll):
                 placeholder=spec.placeholder or spec.label.lower(),
                 id=f"field-{spec.name}",
                 restrict=restrict,
+                password=spec.name == "proxy",
             )
             return self._simple_row(spec, control)
         if spec.kind is FieldKind.ENGINE:
@@ -1092,6 +1127,15 @@ class FormPanel(VerticalScroll):
 
     def on_profile_picker_changed(self, event: ProfilePicker.Changed) -> None:
         event.stop()
+        if self._spec and self._spec.id == "launch" and event.value != self._last_profile:
+            self._last_profile = event.value
+            for field in self.query(FormInput):
+                if field.id and field.id.startswith("field-"):
+                    field.value = ""
+            self.query_one("#choice-engine", ChoiceList).set_value(ENGINE_INHERIT)
+            self.query_one("#choice-browser", ChoiceList).set_value(INHERIT_BROWSER)
+            self.query_one(FlagsList).reset_flags()
+            self.query_one("#toggle-headless", Checkbox).value = False
         picker = self.tab_picker
         if picker is not None and picker.profile_id != self.tab_profile_id:
             self.post_message(self.TabsRequested(self))
