@@ -35,10 +35,13 @@ _CDP_PORT_WAIT_SECONDS = 2.0
 def _cdp_port_from_active_port_file(data_dir: str | Path) -> int | None:
     candidate = Path(data_dir) / "DevToolsActivePort"
     try:
-        first_line = candidate.read_text(encoding="utf-8").split("\n", 1)[0].strip()
-    except OSError:
+        if not candidate.is_file() or candidate.is_symlink():
+            return None
+        with candidate.open("rb") as stream:
+            first_line = stream.readline(16).decode("ascii").strip()
+    except (OSError, UnicodeError):
         return None
-    if not first_line.isdigit():
+    if not first_line.isascii() or not first_line.isdigit() or len(first_line) > 5:
         return None
     port = int(first_line)
     if not 1 <= port <= 65535:
@@ -206,6 +209,12 @@ def start_direct_chrome(
     cdp_deadline = time.monotonic() + _CDP_PORT_WAIT_SECONDS
     cdp_poll = 0.05
     process_poll = getattr(process, "poll", None)
+    if manual and callable(process_poll):
+        # Catch immediate launcher exits without opening any control channel.
+        for _ in range(5):
+            if process_poll() is not None:
+                break
+            time.sleep(0.05)
     while not manual and time.monotonic() < cdp_deadline:
         if callable(process_poll) and process_poll() is not None:
             break

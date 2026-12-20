@@ -149,7 +149,7 @@ def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
         return False
     if type(value.get("tabs")) is not int or value["tabs"] < 1:
         return False
-    if value.get("status") not in {"starting", "running", "closing"}:
+    if value.get("status") not in ("starting", "running", "closing"):
         return False
     if "launcher_pid" in value and (type(value["launcher_pid"]) is not int or value["launcher_pid"] < 0):
         return False
@@ -202,7 +202,7 @@ def _valid_direct_state(value: StateDict, profile_id: str) -> bool:
         return False
     if not isinstance(value.get("channel"), str) or not value["channel"]:
         return False
-    if value.get("status") not in {"starting", "running", "closing"}:
+    if value.get("status") not in ("starting", "running", "closing"):
         return False
     if "closing" in value and type(value["closing"]) is not bool:
         return False
@@ -312,7 +312,7 @@ def _read_error(path: Path) -> StateDict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and "error_type" in data:
             return data
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, ValueError, TypeError):
         pass
     return None
 
@@ -322,7 +322,7 @@ def _read_state(path: Path) -> StateDict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             return data
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, ValueError, TypeError):
         pass
     return None
 
