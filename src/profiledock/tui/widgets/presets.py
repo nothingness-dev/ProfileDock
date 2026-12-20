@@ -22,6 +22,11 @@ _FIELDS = (
     ("width", "Window width"),
     ("height", "Window height"),
     ("urls", "Startup URLs"),
+    ("engine", "Preset engine · direct / manual / playwright"),
+    ("proxy", "Proxy"),
+    ("user_agent", "User-Agent"),
+    ("locale", "Locale"),
+    ("timezone", "Timezone"),
 )
 
 
@@ -106,13 +111,23 @@ class LaunchPresetEditor(Vertical):
             yield Static("", id="preset-engine", classes="preset-hint", markup=False)
             with Vertical(id="preset-fields", disabled=True):
                 for name, label in _FIELDS:
+                    if name == "engine":
+                        yield Static(
+                            "Below: blank keeps saved values. Enter - to clear one.", classes="preset-hint"
+                        )
                     yield Label(label, id=f"preset-label-{name}", markup=False)
                     if name == "urls":
                         yield Static("One URL per line.", classes="preset-hint")
                         yield TextArea(id="preset-urls")
                     else:
                         placeholder = "Alias or executable path" if name == "browser" else "Inherit"
-                        yield Input(placeholder=placeholder, id=f"preset-{name}")
+                        if name in {"engine", "proxy", "user_agent", "locale", "timezone"}:
+                            placeholder = "Keep saved · - clears"
+                        yield Input(
+                            placeholder=placeholder,
+                            password=name == "proxy",
+                            id="preset-engine-input" if name == "engine" else f"preset-{name}",
+                        )
             yield Static("", id="preset-launch-note", markup=False)
             yield Static(presets.PRESET_SAVE_NOTICE, classes="preset-hint")
             with Horizontal(id="preset-actions"):
@@ -127,19 +142,18 @@ class LaunchPresetEditor(Vertical):
         self.query_one("#preset-profile Input", Input).focus()
         self._load(profile_id)
 
+    def _input(self, name: str) -> Input:
+        return self.query_one("#preset-engine-input" if name == "engine" else f"#preset-{name}", Input)
+
     def _values(self) -> presets.PresetDraft:
-        fields = {
-            name: self.query_one(f"#preset-{name}", Input).value.strip()
-            for name, _ in _FIELDS
-            if name != "urls"
-        }
+        fields = {name: self._input(name).value.strip() for name, _ in _FIELDS if name != "urls"}
         return presets.PresetDraft(**fields, urls=self.query_one("#preset-urls", TextArea).text)
 
     def _show_values(self, preset: presets.LaunchPreset) -> None:
         self._baseline = preset
         for name, _ in _FIELDS:
             if name != "urls":
-                self.query_one(f"#preset-{name}", Input).value = getattr(preset.draft, name)
+                self._input(name).value = getattr(preset.draft, name)
         self.query_one("#preset-urls", TextArea).load_text(preset.draft.urls)
         self.query_one("#preset-engine", Static).update(f"Launch engine {preset.engine or 'unresolved'}")
         notice = self.query_one("#preset-launch-note", Static)
@@ -151,11 +165,16 @@ class LaunchPresetEditor(Vertical):
         if self._baseline is None:
             return
         draft = self._values()
+        baseline = self._baseline
+        effective = baseline.inherited_engine if draft.engine == "-" else draft.engine or baseline.engine
+        self.query_one("#preset-engine", Static).update(
+            f"Saved engine {baseline.preset_engine or 'inherit'} · Launch engine {effective or 'unresolved'}"
+        )
         for name, label in _FIELDS:
             value = getattr(draft, name)
-            state = "saved" if value else "inherited"
+            state = "saved" if value or name in baseline.saved else "inherited"
             if value != getattr(self._baseline.draft, name):
-                state = "unsaved"
+                state = "clear" if value == "-" and name in baseline.saved else "unsaved"
             self.query_one(f"#preset-label-{name}", Label).update(f"{label} ({state})")
 
     def _status(self, message: str, *, error: bool = False) -> None:
@@ -297,7 +316,7 @@ class LaunchPresetEditor(Vertical):
             for name, label in _FIELDS:
                 self.query_one(f"#preset-label-{name}", Label).update(label)
                 if name != "urls":
-                    self.query_one(f"#preset-{name}", Input).value = ""
+                    self._input(name).value = ""
             self.query_one("#preset-urls", TextArea).load_text("")
             self.query_one("#preset-engine", Static).update("")
             self.query_one("#preset-launch-note", Static).display = False

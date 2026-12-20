@@ -5,13 +5,24 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from ..data_root import DataPaths
+from ..browser_detection import executable_candidate
+from ..data_root import DataPaths, DataRootError
 from ..launch_service import LaunchPlanError, build_launch_plan, resolve_launch_engine, resolve_launch_tabs
 from ..models import LaunchConfig, Profile
 from ..profile_manager import ProfileManager, ProfileNotFoundError
 from ..profile_reader import load_profiles_read_only
 from ..storage import MetadataLockedError, StorageError
-from ..validation import MAX_START_URLS, normalize_browser_choice, validate_browser, validate_url
+from ..validation import (
+    MAX_START_URLS,
+    ValidationError,
+    normalize_browser_choice,
+    validate_browser,
+    validate_locale,
+    validate_proxy,
+    validate_time_zone,
+    validate_url,
+    validate_user_agent,
+)
 from .actions import DEFAULT_LAUNCH_TABS
 
 PRESET_SAVE_NOTICE = "TUI only. Save applies the preset in one transaction."
@@ -26,6 +37,12 @@ class PresetDraft:
     width: str = ""
     height: str = ""
     urls: str = field(default="", repr=False)
+    # Write-only edits. Empty keeps the current value, "-" clears it.
+    engine: str = ""
+    proxy: str = field(default="", repr=False)
+    user_agent: str = field(default="", repr=False)
+    locale: str = field(default="", repr=False)
+    timezone: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -36,6 +53,9 @@ class LaunchPreset:
     revision: str = field(repr=False)
     draft: PresetDraft = field(repr=False)
     launch_note: str = ""
+    saved: tuple[str, ...] = ()
+    preset_engine: str = ""
+    inherited_engine: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,18 +103,38 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
     engine = _engine(profile)
     notice = ""
     try:
-        build_launch_plan(profile, tabs=resolve_launch_tabs(profile, None) or DEFAULT_LAUNCH_TABS)
+        plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, None) or DEFAULT_LAUNCH_TABS)
+        if plan.browser and Path(plan.browser).is_absolute():
+            available = executable_candidate(Path(plan.browser))
+            if available is not True:
+                notice = (
+                    "Unverified launcher."
+                    if available is None
+                    else "Invalid executable. Change Browser before launch."
+                )
     except LaunchPlanError as exc:
-        if exc.setting == "start_urls":
+        if exc.setting == "manual":
+            notice = str(exc)
+        elif exc.setting == "start_urls":
             notice = "Use more tabs or fewer startup URLs for the next launch."
         elif exc.setting == "browser":
             notice = "Check the saved browser. Choose a supported alias or an available executable."
         elif not engine:
             notice = "Set PROFILEDOCK_DEFAULT_ENGINE to direct, manual or playwright before launching."
+
     except (OSError, ValueError, RuntimeError):
         notice = "Check the profile's launch settings before launching."
+    cfg = profile.launch_config or LaunchConfig()
     return LaunchPreset(
-        paths.root, profile.id, engine, preset_revision(profile), _draft(profile.launch_config), notice
+        paths.root,
+        profile.id,
+        engine,
+        preset_revision(profile),
+        _draft(profile.launch_config),
+        notice,
+        tuple(k for k in ("engine", "proxy", "user_agent", "locale", "timezone") if getattr(cfg, k)),
+        cfg.engine or "",
+        _engine(replace(profile, launch_config=None)),
     )
 
 
@@ -110,6 +150,10 @@ def load_preset(paths: DataPaths, profile_id: str) -> PresetResult:
         if profile is None:
             return PresetResult(message=_PROFILE_MISSING, category="not_found", profiles=choices)
         return PresetResult(_snapshot(paths, profile), profiles=choices)
+    except DataRootError:
+        return PresetResult(
+            message="Unsafe or unavailable data root. Reopen the editor.", category="security_violation"
+        )
     except (OSError, ValueError, StorageError):
         return PresetResult(message="Could not read launch presets. Try Reload.", category="storage_error")
 
@@ -176,7 +220,22 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
     if baseline.root != paths.root:
         return PresetResult(message=_SAVE_CONFLICT, category="conflict")
     try:
-        edited = _editable_settings(draft, baseline.engine) if draft != baseline.draft else None
+        engine = baseline.inherited_engine if draft.engine == "-" else draft.engine or baseline.engine
+        edited = _editable_settings(draft, engine) if draft != baseline.draft else None
+        for key, validate in (
+            ("proxy", validate_proxy),
+            ("user_agent", validate_user_agent),
+            ("locale", validate_locale),
+            ("timezone", validate_time_zone),
+        ):
+            value = getattr(draft, key)
+            if value and value != "-":
+                try:
+                    validate(value)
+                except (ValueError, OSError):
+                    raise PresetInputError(
+                        f"Invalid {key.replace('_', ' ')}. Enter a new value or - to clear."
+                    ) from None
     except PresetInputError as exc:
         return PresetResult(message=str(exc), category="invalid_input")
 
@@ -186,8 +245,18 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
         if edited is None:
             return current.launch_config
         base = current.launch_config or LaunchConfig()
+
+        def setting(key: str) -> str | None:
+            value = getattr(draft, key)
+            return None if value == "-" else value or getattr(base, key)
+
         updated = replace(
             base,
+            engine=setting("engine"),
+            proxy=setting("proxy"),
+            user_agent=setting("user_agent"),
+            locale=setting("locale"),
+            timezone=setting("timezone"),
             default_tabs=edited.default_tabs,
             browser=edited.browser,
             window_width=edited.window_width,
@@ -202,6 +271,17 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
         return PresetResult(message=_SAVE_CONFLICT, category="conflict")
     except ProfileNotFoundError:
         return PresetResult(message=_PROFILE_MISSING, category="not_found")
+    except DataRootError:
+        return PresetResult(
+            message="Unsafe or unavailable data root. Reopen the editor.", category="security_violation"
+        )
+    except ValidationError as exc:
+        message = (
+            str(exc)
+            if str(exc).startswith("Manual uses native")
+            else "Check engine, browser and launch settings."
+        )
+        return PresetResult(message=message, category="invalid_input")
     except MetadataLockedError:
         return PresetResult(
             message="Profile metadata is locked. Try saving again shortly.", category="storage_error"
