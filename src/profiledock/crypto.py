@@ -72,6 +72,10 @@ def encrypt_payload(payload: bytes, passphrase: str) -> bytes:
     header_line = json.dumps(header, separators=(",", ":")).encode("utf-8")
     aesgcm = aesgcm_cls(key)
     ciphertext: bytes = aesgcm.encrypt(iv, payload, header_line)
+    if len(ENCRYPTED_ARCHIVE_MAGIC) + len(header_line) + 1 + len(ciphertext) > MAX_ENCRYPTED_PAYLOAD_BYTES:
+        raise BackupError(
+            "Encrypted archive exceeds the restore size limit. Exclude cache or split profiles."
+        )
     return ENCRYPTED_ARCHIVE_MAGIC + header_line + b"\n" + ciphertext
 
 

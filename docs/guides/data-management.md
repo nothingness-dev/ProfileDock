@@ -79,7 +79,7 @@ Archives contain live session cookies, so an unencrypted archive is as sensitive
 profiledock backup Work --output work.tar.gz --passphrase "your-passphrase"
 ```
 
-Encrypted backups require the optional `cryptography` dependency (`pip install profiledock[encryption]`). `--passphrase` requires a value. When it is omitted, the `PROFILEDOCK_BACKUP_PASSPHRASE` environment variable is used if set; otherwise the archive is unencrypted. `restore` and `verify` detect the envelope automatically and require the passphrase only when the archive is encrypted. Encrypted archives are capped at 2 GiB.
+Encrypted backups require the optional `cryptography` dependency (`pip install profiledock[encryption]`). `--passphrase` requires a value. When it is omitted, the `PROFILEDOCK_BACKUP_PASSPHRASE` environment variable is used if set; otherwise the archive is unencrypted. `restore` and `verify` detect the envelope automatically and require the passphrase only when the archive is encrypted. The 2 GiB limit includes the complete encrypted envelope. If it exceeds the limit, creation stops before replacing the destination. Compression alone provides no encryption.
 
 Backup guarantees:
 

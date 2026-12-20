@@ -196,3 +196,22 @@ def test_header_tampering_detected(tmp_path):
     with pytest.raises(InvalidArchiveError):
         restore_backup_archive(out, data_paths, passphrase="hunter2")
     assert not (tmp_path / "restored_root" / "profiles" / "p1").exists()
+
+
+def test_envelope_limit_preserves_destination(tmp_path, monkeypatch):
+    from profiledock import crypto
+
+    paths = make_paths(tmp_path)
+    profile = make_profile(paths)
+    out = paths.backups_dir / "current.tar.gz"
+    out.write_bytes(b"previous")
+    original = crypto.encrypt_payload
+
+    def near_limit(payload, passphrase):
+        monkeypatch.setattr(crypto, "MAX_ENCRYPTED_PAYLOAD_BYTES", len(payload))
+        return original(payload, passphrase)
+
+    monkeypatch.setattr(crypto, "encrypt_payload", near_limit)
+    with pytest.raises(BackupError, match="limit"):
+        create_backup_archive([profile], paths, out, passphrase="synthetic", force=True)
+    assert out.read_bytes() == b"previous"
