@@ -187,3 +187,15 @@ A rejected Manual operation returns `isError: true`, a text fallback and
 `structuredContent.error` with code `AUTOMATION_DISABLED`, engine `manual`
 and `retryable: false`. Explicit navigation denials return `ACCESS_RESTRICTED`
 with `retryable: false`. Stop the workflow for official user verification.
+
+### Repeated launches and interrupted requests
+
+When `profile_launch` returns `attached`, the existing session is preserved.
+If supplied, `headless` and `tabs` are listed in `ignored_options`. The server
+does not resize or restart a running session. Manual attachment is management
+only. See [runtime diagnostics](../architecture/engines.md#state-and-recovery)
+for session readiness and startup failure reporting.
+
+The HTTP transport discards a request if the client disconnects before sending
+the declared body length. A disconnect after dispatch can leave the outcome
+unknown. Check the session before taking further action.
