@@ -7,7 +7,10 @@ ProfileDock is a Python CLI for creating and operating isolated, persistent Chro
 - [Installation](guides/installation.md): requirements, automated setup, manual virtual-environment setup, and Playwright installation.
 - [Getting started](guides/getting-started.md): create profiles, launch browsers, preserve sessions, and manage multiple accounts.
 - [Command reference](reference/commands.md): every command, argument, option, prompt, exit behavior, and example.
-- [Configuration and engines](guides/configuration.md): Direct and Playwright engines, launch presets, precedence, and data-root selection.
+- [Configuration and engines](guides/configuration.md): Manual, Direct and Playwright engines, launch presets, precedence, and data-root selection.
+
+- [Manual browsing and migration](guides/manual-mode.md)
+- [Engine architecture](architecture/engines.md)
 
 ## Operate and protect data
 
