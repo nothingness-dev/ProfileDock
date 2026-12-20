@@ -5,7 +5,7 @@ export interface PreviewProfile {
   readonly id: string;
   readonly name: string;
   readonly appearanceId: AppearanceId;
-  readonly engine: 'Manual' | 'Direct' | 'Playwright';
+  readonly engine: 'Direct' | 'Playwright';
   readonly browser: 'Chromium';
   readonly status: 'closed' | 'running';
   readonly lastOpened: string | null;
@@ -14,7 +14,7 @@ export interface PreviewProfile {
 
 export function createPreviewProfiles(): PreviewProfile[] {
   return [
-    { id: 'preview-personal', name: 'Personal', appearanceId: 'ember', engine: 'Manual', browser: 'Chromium', status: 'closed', lastOpened: '2h ago' },
+    { id: 'preview-personal', name: 'Personal', appearanceId: 'ember', engine: 'Direct', browser: 'Chromium', status: 'closed', lastOpened: '2h ago' },
     { id: 'preview-development', name: 'Development', appearanceId: 'prism', engine: 'Playwright', browser: 'Chromium', status: 'running', lastOpened: null, tabCount: 6 },
     { id: 'preview-research', name: 'Research', appearanceId: 'orbit', engine: 'Direct', browser: 'Chromium', status: 'closed', lastOpened: 'yesterday' },
     { id: 'preview-sandbox', name: 'Sandbox', appearanceId: 'vertex', engine: 'Playwright', browser: 'Chromium', status: 'running', lastOpened: null, tabCount: 2 },
