@@ -583,6 +583,7 @@ class ProfileDockApp(App[None]):
         self._jobs.discard("profiles")
 
         def progress(index: int, total: int) -> None:
+
             def update() -> None:
                 if (
                     self._request is request
@@ -598,7 +599,10 @@ class ProfileDockApp(App[None]):
             if not request.start() or self._paths is not paths:
                 return None
             if batch is not None:
-                return backend.run_tag_launch(paths, batch, progress)
+                guard = tag_launch.BatchProgress(
+                    progress, lambda: request.cancel_remaining or self._paths is not paths or self._stopping
+                )
+                return backend.run_tag_launch(paths, batch, guard)
             return backend.run_action(paths, spec.id, values)
 
         def deliver(result: backend.ActionResult | None) -> None:
@@ -634,7 +638,10 @@ class ProfileDockApp(App[None]):
         if self._request is None:
             return True
         if not self._request.dismiss():
-            self.notify("Operation in progress. Wait for the result before leaving.", severity="warning")
+            if self._request.cancel_remaining:
+                self.notify("Stopping after the current launch. Waiting for results.", severity="warning")
+            else:
+                self.notify("Operation in progress. Wait for the result before leaving.", severity="warning")
             return False
         self._request = None
         self._busy = False

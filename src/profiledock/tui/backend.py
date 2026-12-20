@@ -245,6 +245,8 @@ def render_action_preview(preview: ActionPreview, *, revised: bool = False) -> T
         tabs = str(target.tabs) if target.tabs is not None else "unset"
         body.append(f"\n{target.name} ({target.profile_id})\n", style="bold")
         body.append(f"  {target.status} · {target.engine} · {browser} · Tabs {tabs}\n", style="not bold")
+        if target.availability:
+            body.append(f"  {target.availability}\n")
         if target.blocker:
             body.append(f"  Skip · {target.blocker}\n", style="yellow")
     body.append(f"\n{tag_launch.TAG_LAUNCH_NOTICE}", style="dim")
@@ -252,21 +254,24 @@ def render_action_preview(preview: ActionPreview, *, revised: bool = False) -> T
 
 
 def run_tag_launch(
-    paths: DataPaths, batch: tag_launch.TagLaunchPlan, progress: Callable[[int, int], None]
+    paths: DataPaths, batch: tag_launch.TagLaunchPlan, progress: Callable[[int, int], bool | None]
 ) -> ActionResult:
     outcomes = tag_launch.run_tag_launch(paths, batch, progress)
     started = sum(outcome.status == "started" for outcome in outcomes)
     skipped = sum(outcome.status == "skipped" for outcome in outcomes)
     failed = sum(outcome.status == "failed" for outcome in outcomes)
     body = Text(f"{started} started, {skipped} skipped, {failed} failed.\n", style="bold")
-    colors = {"started": "green", "skipped": "yellow", "failed": "red"}
+    cancelled = sum(outcome.status == "cancelled" for outcome in outcomes)
+    if cancelled:
+        body.append(f"{cancelled} cancelled.\n", style="yellow")
+    colors = {"cancelled": "yellow", "started": "green", "skipped": "yellow", "failed": "red"}
     for outcome in outcomes:
         target = outcome.target
         body.append(f"\n{outcome.status.capitalize()} ", style=colors[outcome.status])
         body.append(f"{target.name} ({target.profile_id})", style="not bold")
         if outcome.message:
             body.append(f" · {outcome.message}", style="not bold")
-    if failed or not started:
+    if failed or cancelled or not started:
         return ActionResult(EXIT_USER_ERROR, body, "batch_launch")
     return ActionResult(EXIT_SUCCESS, body)
 

@@ -12,6 +12,8 @@ from textual.worker import Worker
 
 class ActionRequest:
     def __init__(self, action: str, values: dict[str, object]) -> None:
+        self._batch = action == "launch-tag"
+        self._cancel_remaining = False
         self._dismissible = (
             action in {"list", "status", "show", "logs", "doctor", "tabs"}
             or (action == "read" and not values.get("url"))
@@ -31,9 +33,15 @@ class ActionRequest:
             self._started = True
             return True
 
+    @property
+    def cancel_remaining(self) -> bool:
+        with self._lock:
+            return self._cancel_remaining
+
     def dismiss(self) -> bool:
         with self._lock:
             if self._started and not self._dismissible:
+                self._cancel_remaining = self._batch
                 return False
             self._dismissed = True
             return True
