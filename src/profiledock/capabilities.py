@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import socket
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 from .browser_detection import executable_candidate, system_browser_executable
-from .engine import resolve_engine_strict, session_engine
+from .engine import resolve_engine_strict
 from .launch_service import LaunchPlan, direct_launch_options, launch_warnings
 from .models import Profile
-from .process.direct import _cdp_port_from_active_port_file
-from .process.ipc import _controller_available
+from .process.health import control_health
 from .process.manager import get_status
 from .process.state import _read_state, state_path
 from .validation import VALID_ENGINES
@@ -31,7 +29,7 @@ PAGE_FEATURES = (
 
 
 def supported_features(engine: str) -> dict[str, bool]:
-    if engine not in VALID_ENGINES:
+    if not isinstance(engine, str) or engine not in VALID_ENGINES:
         raise ValueError("Invalid browser engine")
     return {
         "lifecycle_management": True,
@@ -86,42 +84,47 @@ def preview_launch(plan: LaunchPlan, *, headless: bool = False) -> dict[str, Any
     }
 
 
-def _control_ready(engine: str, data_dir: str, state: dict[str, Any]) -> bool:
-    if engine == "manual" or state.get("engine") != engine or state.get("closing"):
-        return False
-    if engine == "playwright":
-        return _controller_available(state)
-    port = state.get("cdp_port")
-    if type(port) is not int or not 1 <= port <= 65535 or find_spec("playwright") is None:
-        return False
-    if _cdp_port_from_active_port_file(data_dir) != port:
-        return False
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-            return True
-    except OSError:
-        return False
-
-
 def runtime_report(profile: Profile, runtime: Path) -> dict[str, Any]:
     path = state_path(profile.data_dir, runtime)
     state = _read_state(path) or {}
     status = get_status(profile.data_dir, clean_stale=False, runtime_dir=runtime)
     configured = resolve_engine_strict(None, profile)
-    engine = session_engine(profile, runtime) if status in {"running", "closing", "starting"} else configured
-    live = status == "running" and state == _read_state(path)
-    ready = live and _control_ready(engine, profile.data_dir, state)
+    engine = state.get("engine") if status in {"running", "closing", "starting"} else configured
+    if not isinstance(engine, str) or engine not in VALID_ENGINES:
+        engine = configured
+    live = status == "running" and state == _read_state(path) and not state.get("closing")
+    health = "not_initialized"
+    failures: list[dict[str, Any]] = []
+    if engine == "manual":
+        health = "disabled"
+    elif live:
+        health, failures = control_health(profile.data_dir, path, state)
+        if health == "ready" and engine == "direct" and find_spec("playwright") is None:
+            health = "unavailable"
+        if (
+            state != _read_state(path)
+            or get_status(profile.data_dir, clean_stale=False, runtime_dir=runtime) != "running"
+        ):
+            live = False
+            health, failures = "unavailable", []
+    ready = health == "ready"
     features = supported_features(engine)
-    return {
+    usable = {**features, **dict.fromkeys(PAGE_FEATURES, ready)}
+    usable["headless_execution"] = ready and bool(state.get("headless"))
+    usable["pdf_export"] = usable["headless_execution"]
+    report: dict[str, Any] = {
         "profile_id": profile.id,
         "engine": engine,
         "configured_engine": configured,
         "state": status,
         "browser_available": live,
         "automation_available": ready,
-        "automation_state": "disabled"
-        if engine == "manual"
-        else ("ready" if ready else "unavailable" if live else "not_initialized"),
+        "automation_state": health,
         "supported": features,
-        "capabilities": {**features, **dict.fromkeys(PAGE_FEATURES, ready)},
+        "capabilities": usable,
     }
+    if health == "blocked":
+        report["recovery"] = "Unresolved dialog. Close and reopen the session."
+    if failures:
+        report["startup_failures"] = failures
+    return report

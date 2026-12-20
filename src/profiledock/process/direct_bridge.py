@@ -25,6 +25,7 @@ from .tabs import (
     cdp_target_info,
     selection_args,
     tab_ref,
+    tab_scope,
 )
 
 
@@ -157,6 +158,18 @@ def _direct_selection(port: int, timeout: float, scope: str, index: int, ref: st
     raise StaleTabError
 
 
+def _direct_generation(context: Any) -> int:
+    # Direct has no persistent controller. Bind the revision to ordered target IDs.
+    pages = list(context.pages)
+    try:
+        targets = [(cdp_target_info(context, page) or {}).get("targetId") for page in pages]
+        if pages == context.pages and all(isinstance(item, str) and item for item in targets):
+            return int(tab_scope(*(str(target) for target in targets))[:13], 16)
+    except Exception:
+        pass
+    return 0
+
+
 def _direct_page(context: Any, target_id: str) -> Any:
     for page in context.pages:
         try:
@@ -215,17 +228,27 @@ def run_direct_cdp_command(
             if selected_page.is_closed():
                 raise StaleTabError
 
+        generation = command_args.get("generation")
+        if generation is not None and (
+            type(generation) is not int or not generation or generation != _direct_generation(context)
+        ):
+            raise StaleTabError
         if cmd in FRAME_COMMANDS:
             page = _page_for_index(context, command_args.get("tab", 0))
             return run_frame_command(page, cmd, command_args)
         if cmd == "tabs":
+            pages = list(context.pages)
+            rows = [
+                {"index": index, "url": page.url, "title": _page_title(page)}
+                for index, page in enumerate(pages)
+            ]
+            revision = _direct_generation(context)
+            if pages != context.pages:
+                raise StaleTabError
             return {
                 "status": "ok",
-                "tabs": [
-                    {"index": index, "url": page.url, "title": _page_title(page)}
-                    for index, page in enumerate(context.pages)
-                ],
-                "tabs_generation": 0,
+                "tabs": rows,
+                "tabs_generation": revision,
             }
 
         if cmd == "open_tab":

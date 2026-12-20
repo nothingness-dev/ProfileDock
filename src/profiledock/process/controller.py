@@ -42,6 +42,7 @@ from .tabs import (
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Page, Playwright
 
+_restricted_pages: WeakSet["Page"] = WeakSet()
 _tabs_generation = 0
 _blocked_contexts: WeakSet["BrowserContext"] = WeakSet()
 
@@ -220,6 +221,15 @@ def _execute_ipc_command(
             False,
         )
 
+    if _restricted_pages and cmd not in {"open_tab", "close_tab", "cookies", "set_cookies", "delete_cookies"}:
+        index = args.get("tab", 0)
+        target = selected_page
+        if target is None and type(index) is int and 0 <= index < len(context.pages):
+            target = context.pages[index]
+        if target is not None and target in _restricted_pages:
+            restriction = AccessRestricted()
+            return ({"status": "error", "message": str(restriction), "category": restriction.category}, False)
+
     if cmd == "open_tab":
         url = args.get("url", "about:blank")
         if not isinstance(url, str):
@@ -230,13 +240,13 @@ def _execute_ipc_command(
 
             validate_url(url)
             page = context.new_page()
+            _bump_tabs_generation()
             if url and url != "about:blank":
                 checked_goto(page, url, wait_until="domcontentloaded", timeout=15000)
             try:
                 title = _page_title(context, page)
             except Exception:
                 title = ""
-            _bump_tabs_generation()
             return (
                 {
                     "status": "ok",
@@ -254,6 +264,7 @@ def _execute_ipc_command(
             if page is not None:
                 try:
                     page.close()
+                    _bump_tabs_generation()
                 except Exception:
                     pass
             return ({"status": "error", "message": str(exc)}, False)
@@ -651,11 +662,34 @@ def _encode_ipc_response(response: dict[str, Any]) -> bytes:
     return b'{"status":"error","message":"controller response exceeds the maximum size"}\n'
 
 
+def _navigate_start_urls(
+    pages: list["Page"], urls: list[str], shutdown: threading.Event
+) -> list[dict[str, Any]]:
+    failures = []
+    for index, url in enumerate(urls):
+        if shutdown.is_set():
+            break
+        try:
+            page = pages[index]
+            if page.url not in ("", "about:blank"):
+                failures.append({"index": index, "category": "occupied"})
+                continue
+            checked_goto(page, url, wait_until="domcontentloaded", timeout=15000)
+        except AccessRestricted:
+            _restricted_pages.add(page)
+            failures.append({"index": index, "category": "ACCESS_RESTRICTED"})
+        except Exception as exc:
+            # Browser exceptions can contain the entire URL including credentials.
+            category = "timeout" if type(exc).__name__ == "TimeoutError" else "navigation_failed"
+            failures.append({"index": index, "category": category})
+    return failures
+
+
 def _wait_for_close(
     server: socket.socket,
     context: "BrowserContext",
     token: str,
-    startup: Callable[[], None] | None = None,
+    startup: Callable[[threading.Event], list[dict[str, Any]]] | None = None,
     data_dir: str | None = None,
 ) -> None:
 
@@ -663,6 +697,8 @@ def _wait_for_close(
 
     command_queue: queue.Queue[tuple[socket.socket, str] | None] = queue.Queue()
     shutdown = threading.Event()
+    started = threading.Event()
+    failures: list[dict[str, Any]] = []
     workers: list[threading.Thread] = []
 
     def serve(connection: socket.socket) -> None:
@@ -710,6 +746,23 @@ def _wait_for_close(
                 _send_line(connection, b'{"status":"error","message":"unauthorized command token"}\n')
                 return
             if cmd == "probe":
+                if cmd_obj.get("args") == {"health": True}:
+                    health = "ready" if started.is_set() else "starting"
+                    if shutdown.is_set():
+                        health = "closing"
+                    elif _blocked_contexts and context in _blocked_contexts:
+                        health = "blocked"
+                    _send_line(
+                        connection,
+                        _encode_ipc_response(
+                            {
+                                "status": "ok",
+                                "health": health,
+                                "startup_failures": failures if started.is_set() else [],
+                            }
+                        ),
+                    )
+                    return
                 _send_line(connection, b'{"status":"ok"}\n')
                 return
             if cmd == "close":
@@ -768,7 +821,8 @@ def _wait_for_close(
     listener_thread.start()
     try:
         if startup is not None:
-            startup()
+            failures = startup(shutdown)
+        started.set()
         while not shutdown.is_set() and _context_alive(context):
             try:
                 item = command_queue.get(timeout=0.5)
@@ -985,8 +1039,6 @@ def _controller(
 
                 while len(context.pages) < target_pages:
                     context.new_page()
-                while len(context.pages) > target_pages:
-                    context.pages[-1].close()
 
                 browser_pid = _find_browser_pid(os.getpid())
                 _atomic_private_json_impl(
@@ -1012,16 +1064,23 @@ def _controller(
                     },
                 )
 
-                def _navigate_start_urls() -> None:
+                pages = list(context.pages)
 
-                    for idx, url in enumerate(urls):
-                        if idx < len(context.pages):
-                            try:
-                                context.pages[idx].goto(url, wait_until="domcontentloaded", timeout=15000)
-                            except Exception:
-                                pass
+                def page_closed(_page: "Page") -> None:
+                    _bump_tabs_generation()
 
-                _wait_for_close(server, context, token, startup=_navigate_start_urls, data_dir=data_dir)
+                def track_page(page: "Page") -> None:
+                    _bump_tabs_generation()
+                    page.on("close", page_closed)
+
+                for existing in pages:
+                    existing.on("close", page_closed)
+                context.on("page", track_page)
+
+                def startup(shutdown: threading.Event) -> list[dict[str, Any]]:
+                    return _navigate_start_urls(pages, urls, shutdown)
+
+                _wait_for_close(server, context, token, startup=startup, data_dir=data_dir)
             finally:
                 try:
                     context.close()

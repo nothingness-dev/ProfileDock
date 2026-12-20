@@ -801,6 +801,10 @@ def check_profile_engines(paths: DataPaths) -> list[DiagnosticCheck]:
             elif preview["browser_found"] is None:
                 notes.append("Browser executable could not be verified.")
             report = runtime_report(profile, paths.runtime_dir / profile.id)
+            if report.get("recovery"):
+                notes.append(report["recovery"])
+            if report.get("startup_failures"):
+                notes.append("Startup navigation failed. Check profile capabilities.")
             if report["browser_available"] and report["automation_state"] == "unavailable":
                 notes.append("Browser running but control endpoint unavailable.")
         except (ValueError, OSError):

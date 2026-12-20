@@ -32,6 +32,10 @@ def capabilities_command(
     else:
         typer.echo(f"{profile.name} · {report['engine']} · {report['state']}")
         typer.echo(f"Automation: {report['automation_state']}")
+        if report.get("recovery"):
+            typer.echo(report["recovery"])
+        for failure in report.get("startup_failures", []):
+            typer.echo(f"Startup URL {failure['index'] + 1}: {failure['category']}")
         for key, enabled in report["capabilities"].items():
             typer.echo(f"{key}: {'yes' if enabled else 'no'}")
 

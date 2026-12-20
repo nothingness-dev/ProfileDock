@@ -32,6 +32,7 @@ from .tabs import (
     playwright_tab_scope,
     selection_args,
     tab_scope,
+    valid_tab_ref,
 )
 
 _MAX_COMMAND_BYTES = MAX_REQUEST_BYTES
@@ -77,6 +78,26 @@ def _encode_controller_command(cmd: str, args: dict[str, Any] | None, token: str
     )
 
 
+def direct_scope(data_dir: str, path: Path, state: StateDict) -> str:
+    return tab_scope(
+        "direct",
+        str(Path(data_dir).resolve()),
+        str(path.resolve()),
+        state["pid"],
+        state["process_create_time"],
+        state["started_at"],
+        state["cdp_port"],
+    )
+
+
+def dialog_blocked(path: Path, scope: str) -> bool:
+    marker = path.with_name("pending-dialog.json")
+    if not marker.is_file():
+        return marker.exists() or marker.is_symlink()
+    saved = (_read_state(marker) or {}).get("scope")
+    return not valid_tab_ref(saved) or saved == scope
+
+
 def _controller_available(state: StateDict) -> bool:
     try:
         port = int(state.get("port", 0))
@@ -97,6 +118,8 @@ def _checked_tab_reply(cmd: str, result: dict[str, Any]) -> dict[str, Any]:
     if result.get("status") == "ok":
         return result
     category, message = result.get("category"), result.get("message")
+    if category == "ACCESS_RESTRICTED":
+        raise AccessRestricted()
     unverified = category == "tab_session_unverified"
     if cmd in SELECTED_TAB_COMMANDS and (
         unverified or category == "stale_tab" or message == "unauthorized command token"
@@ -189,17 +212,9 @@ def send_controller_command(
                     if cmd == SELECTABLE_TABS:
                         raise ProfileRunningError("Browser session is stopped or closing.", stopped=True)
                     raise ProfileRunningError(f"profile '{profile_id}' is not running in the same session")
-                scope = tab_scope(
-                    "direct",
-                    str(Path(data_dir).resolve()),
-                    str(path.resolve()),
-                    state["pid"],
-                    state["process_create_time"],
-                    state["started_at"],
-                    cdp_port,
-                )
+                scope = direct_scope(data_dir, path, state)
                 marker = path.with_name("pending-dialog.json")
-                blocked = marker.is_file() and (_read_state(marker) or {}).get("scope") == scope
+                blocked = dialog_blocked(path, scope)
                 if (guarded or blocked) and _cdp_port_from_active_port_file(data_dir) != cdp_port:
                     if cmd in SELECTED_TAB_COMMANDS:
                         raise StaleTabError
@@ -231,7 +246,7 @@ def send_controller_command(
             if guarded:
                 raise TabCommandError(message + " Wait for the browser to finish and try again.") from None
             raise BrowserLaunchError(message) from None
-        except TabCommandError:
+        except (TabCommandError, AccessRestricted):
             raise
         except ImportError:
             if guarded:
