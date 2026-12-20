@@ -61,11 +61,16 @@ def test_custom_flags_rejected(manager, flag):
 
 def test_manual_conflicting_presets_require_explicit_clear(manager):
     profile = manager.create("Local", engine="manual")
-    profile = manager.update_launch_config(profile, locale="en-US")
+    # Simulate previously persisted settings without going through the new write guard.
+    from dataclasses import replace
+
+    from profiledock.models import LaunchConfig
+
+    profile = replace(profile, launch_config=LaunchConfig(locale="en-US"))
     with pytest.raises(ValueError, match="native"):
         build_launch_plan(profile, tabs=1)
     assert direct_launch_options(build_launch_plan(profile, tabs=1, locale="")) == {"manual": True}
-    assert manager.get(profile.id).launch_config.locale == "en-US"
+    assert profile.launch_config.locale == "en-US"
 
 
 @pytest.mark.browser

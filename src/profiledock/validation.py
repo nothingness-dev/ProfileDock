@@ -23,6 +23,46 @@ _LOCALE_RE = re.compile(r"^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$")
 MAX_START_URLS = 64
 
 
+def validate_manual_settings(
+    engine: str, proxy: str | None, user_agent: str | None, locale: str | None, timezone: str | None
+) -> None:
+    if engine != "manual":
+        return
+    conflicts = [
+        key
+        for key, value in (
+            ("proxy", proxy),
+            ("user-agent", user_agent),
+            ("locale", locale),
+            ("timezone", timezone),
+        )
+        if value
+    ]
+    if conflicts:
+        raise ValidationError(
+            "Manual uses native browser settings. Explicitly clear "
+            + ", ".join(conflicts)
+            + " before switching or use a compatible engine."
+        )
+
+
+def validate_launch_change(previous: Profile, target: Profile) -> Profile:
+    """Check under the metadata lock. Allow incremental removal of legacy conflicts."""
+    from .engine import resolve_engine_strict
+
+    cfg = target.launch_config
+    if cfg and resolve_engine_strict(None, target) == "manual":
+        old = previous.launch_config
+        fields = ("proxy", "user_agent", "locale", "timezone")
+        if old and resolve_engine_strict(None, previous) == "manual":
+            before = {(key, getattr(old, key)) for key in fields if getattr(old, key)}
+            after = {(key, getattr(cfg, key)) for key in fields if getattr(cfg, key)}
+            if after < before:
+                return target
+        validate_manual_settings("manual", cfg.proxy, cfg.user_agent, cfg.locale, cfg.timezone)
+    return target
+
+
 def normalize_browser_choice(value: str) -> str:
     clean = value.strip()
     candidate = Path(clean).expanduser()

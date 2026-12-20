@@ -20,7 +20,7 @@ from .models import (
     ProfileIdentity,
     migrate_metadata_value,
 )
-from .validation import ValidationError, validate_metadata_document
+from .validation import ValidationError, validate_launch_change, validate_metadata_document
 
 
 class StorageError(Exception):
@@ -457,7 +457,12 @@ def set_engine_atomic(
     expected: ProfileIdentity | None = None,
 ) -> MetadataDocument:
     return _mutate_profile_atomic(
-        profile_id, lambda p: replace(p, engine=engine), path, profile_root, backup_path, expected=expected
+        profile_id,
+        lambda p: validate_launch_change(p, replace(p, engine=engine)),
+        path,
+        profile_root,
+        backup_path,
+        expected=expected,
     )
 
 
@@ -498,7 +503,7 @@ def update_launch_config_atomic(
 ) -> MetadataDocument:
     return _mutate_profile_atomic(
         profile_id,
-        lambda profile: replace(profile, launch_config=update(profile)),
+        lambda profile: validate_launch_change(profile, replace(profile, launch_config=update(profile))),
         path,
         profile_root,
         backup_path,

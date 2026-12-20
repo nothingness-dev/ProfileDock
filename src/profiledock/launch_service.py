@@ -12,6 +12,7 @@ from .validation import (
     normalize_browser_choice,
     validate_browser,
     validate_locale,
+    validate_manual_settings,
     validate_proxy,
     validate_time_zone,
     validate_url,
@@ -132,12 +133,12 @@ def build_launch_plan(
     if not Path(profile.data_dir).is_dir():
         raise LaunchPlanError("profile data directory is missing")
 
-    if active_engine == "manual" and any((target_proxy, target_user_agent, target_locale, target_timezone)):
-        raise LaunchPlanError(
-            "Manual uses native browser settings. Explicitly clear proxy, user-agent, locale and timezone "
-            "overrides before launching.",
-            setting="manual",
+    try:
+        validate_manual_settings(
+            active_engine, target_proxy, target_user_agent, target_locale, target_timezone
         )
+    except ValidationError as exc:
+        raise LaunchPlanError(str(exc), setting="manual") from exc
     return LaunchPlan(
         engine=active_engine,
         tabs=tabs,
