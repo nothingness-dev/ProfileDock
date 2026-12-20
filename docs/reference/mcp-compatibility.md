@@ -41,7 +41,7 @@ distinguish read-only operations from operations that may change their
 environment; `destructiveHint: false` promises only additive updates when the
 tool is not read-only. ProfileDock classifies the complete supported behavior,
 including automatic metadata migration, auto-start, optional navigation, and
-runtime cleanup. All 20 current tools use `readOnlyHint: false` and
+runtime cleanup. All 26 current tools use `readOnlyHint: false` and
 `destructiveHint: true`.
 
 | Tools | `readOnlyHint` | `destructiveHint` | Reason |
