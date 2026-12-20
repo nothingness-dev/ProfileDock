@@ -164,7 +164,7 @@ def direct_launch_options(plan: LaunchPlan, extra_args: list[str] | None = None)
     identity_args: list[str] = []
     if plan.browser is not None:
         browser_path = Path(plan.browser).expanduser()
-        if browser_path.is_file():
+        if browser_path.is_absolute():
             options["executable_path"] = browser_path
         else:
             options["browser"] = plan.browser
@@ -243,6 +243,11 @@ def execute_launch(
     """Single dispatch point for CLI, TUI, batches and MCP."""
     if headless and plan.engine != "playwright":
         raise LaunchPlanError("--headless requires the Playwright engine")
+    if plan.browser and Path(plan.browser).is_absolute():
+        from .browser_detection import executable_candidate
+
+        if executable_candidate(Path(plan.browser)) is False:
+            raise LaunchPlanError("Configured browser is not an executable file", setting="browser")
     if plan.engine in ("direct", "manual"):
         return start_direct(
             profile.data_dir, plan.tabs, runtime_dir=runtime, **direct_launch_options(plan, flags)

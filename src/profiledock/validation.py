@@ -65,8 +65,10 @@ def validate_launch_change(previous: Profile, target: Profile) -> Profile:
 
 def normalize_browser_choice(value: str) -> str:
     clean = value.strip()
+    if clean.lower() in _ALLOWED_DIRECT_BROWSERS | _ALLOWED_PLAYWRIGHT_CHANNELS:
+        return clean.lower()
     candidate = Path(clean).expanduser()
-    return str(candidate.resolve()) if candidate.is_file() else clean.lower()
+    return str(candidate.resolve()) if candidate.is_file() else clean
 
 
 def validate_url(url: str) -> None:

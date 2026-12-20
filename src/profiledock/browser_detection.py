@@ -74,6 +74,24 @@ def _candidate_paths(group: str) -> list[Path]:
     return candidates
 
 
+def executable_candidate(path: Path | None) -> bool | None:
+    """False for invalid files, None for unverified launch scripts. Never execute a candidate."""
+    if not path or not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        with path.open("rb") as stream:
+            magic = stream.read(4)
+    except OSError:
+        return None
+    if sys.platform == "win32":
+        return path.suffix.lower() == ".exe" and magic.startswith(b"MZ")
+    if magic.startswith(b"#!"):
+        return None
+    if sys.platform == "darwin":
+        return magic.hex() in {"cffaedfe", "feedfacf", "cafebabe", "cafebabf", "bebafeca", "bfbafeca"}
+    return magic == b"\x7fELF"
+
+
 def system_browser_executable(preferred: str | None = None) -> Path | None:
 
     group = _PREFERRED_GROUP.get(preferred.lower()) if preferred else None

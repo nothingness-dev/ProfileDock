@@ -279,7 +279,7 @@ def test_doctor_path_comparison(platform, case_insensitive):
 
 
 def test_check_direct_chrome():
-    with patch("profiledock.doctor._system_browser_executable", return_value=Path("/usr/bin/google-chrome")):
+    with patch("profiledock.doctor._system_browser_executable", return_value=Path(sys.executable)):
         chk = check_direct_chrome()
         assert chk.id == "system_chrome_executable"
         assert chk.status == STATUS_OK

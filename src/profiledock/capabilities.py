@@ -7,7 +7,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from .browser_detection import system_browser_executable
+from .browser_detection import executable_candidate, system_browser_executable
 from .engine import resolve_engine_strict, session_engine
 from .launch_service import LaunchPlan, direct_launch_options, launch_warnings
 from .models import Profile
@@ -42,14 +42,34 @@ def supported_features(engine: str) -> dict[str, bool]:
     }
 
 
+def _playwright_candidate(browser: str | None, headless: bool) -> bool | None:
+    if find_spec("playwright") is None:
+        return False
+    if browser == "chrome":
+        return executable_candidate(system_browser_executable("chrome"))
+    if browser and Path(browser).is_absolute():
+        return executable_candidate(Path(browser))
+    if headless and browser is None:
+        # The default headless shell can be installed independently of Chromium.
+        return None
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as driver:
+            return executable_candidate(Path(driver.chromium.executable_path))
+    except Exception:
+        return None
+
+
 def preview_launch(plan: LaunchPlan, *, headless: bool = False) -> dict[str, Any]:
     if headless and plan.engine != "playwright":
         raise ValueError("--headless requires the Playwright engine")
-    installed = None
-    if plan.engine != "playwright":
+    if plan.engine == "playwright":
+        installed = _playwright_candidate(plan.browser, headless)
+    else:
         options = direct_launch_options(plan)
         path = options.get("executable_path") or system_browser_executable(plan.browser)
-        installed = bool(path and path.is_file())
+        installed = executable_candidate(path)
     return {
         "engine": plan.engine,
         "tabs": plan.tabs,

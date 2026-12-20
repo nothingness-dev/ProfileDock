@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from .browser_detection import executable_candidate
 from .data_root import (
     DataPaths,
     DataRootError,
@@ -354,7 +355,7 @@ def check_playwright_chromium() -> DiagnosticCheck:
 
         with sync_playwright() as p:
             exec_path = p.chromium.executable_path
-            if exec_path and Path(exec_path).exists():
+            if exec_path and executable_candidate(Path(exec_path)):
                 return DiagnosticCheck(
                     id=check_id,
                     status=STATUS_OK,
@@ -378,16 +379,16 @@ def check_playwright_chromium() -> DiagnosticCheck:
 def check_direct_chrome() -> DiagnosticCheck:
     check_id = "system_chrome_executable"
     executable = _system_browser_executable()
-    if executable is not None:
+    if executable_candidate(executable):
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary=f"Direct browser executable found at {executable}.",
+            summary=f"Direct browser candidate found at {executable}.",
         )
     return DiagnosticCheck(
         id=check_id,
         status=STATUS_WARNING,
-        summary="No Chrome or Chromium executable found for direct mode.",
+        summary="No verified Chrome or Chromium executable found for direct mode.",
         action="Install Google Chrome or Chromium for direct engine support.",
     )
 
@@ -412,7 +413,7 @@ def check_system_chrome() -> DiagnosticCheck:
         logger.debug("Playwright was unavailable for the system Chrome check.", exc_info=exc)
 
     executable = _system_browser_executable()
-    if executable is not None:
+    if executable is not None and executable_candidate(executable) is not False:
         try:
             from playwright.sync_api import sync_playwright
 
@@ -780,7 +781,7 @@ def check_proxy_timezone_consistency(root: Path) -> DiagnosticCheck:
 def check_profile_engines(paths: DataPaths) -> list[DiagnosticCheck]:
     """Inspect saved plans and live control endpoints without starting browsers."""
     from .capabilities import preview_launch, runtime_report
-    from .launch_service import build_launch_plan, resolve_launch_tabs
+    from .launch_service import build_launch_plan, preview_tabs
 
     if not paths.profiles_file.exists():
         return []
@@ -792,11 +793,13 @@ def check_profile_engines(paths: DataPaths) -> list[DiagnosticCheck]:
     for profile in profiles:
         check_id = f"engine_configuration.{profile.id}"
         try:
-            plan = build_launch_plan(profile, tabs=resolve_launch_tabs(profile, None) or 1)
+            plan = build_launch_plan(profile, tabs=preview_tabs(profile, None))
             preview = preview_launch(plan)
             notes = list(preview["warnings"])
             if preview["browser_found"] is False:
                 notes.append("Browser executable unavailable.")
+            elif preview["browser_found"] is None:
+                notes.append("Browser executable could not be verified.")
             report = runtime_report(profile, paths.runtime_dir / profile.id)
             if report["browser_available"] and report["automation_state"] == "unavailable":
                 notes.append("Browser running but control endpoint unavailable.")

@@ -881,7 +881,7 @@ def _launch_context(
         kwargs["timezone_id"] = timezone
 
     if channel_override:
-        if Path(channel_override).is_file():
+        if Path(channel_override).is_absolute():
             return playwright.chromium.launch_persistent_context(
                 data_dir, executable_path=channel_override, **kwargs
             ), channel_override
