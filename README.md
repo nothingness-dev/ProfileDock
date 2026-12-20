@@ -1,23 +1,13 @@
 # ProfileDock
 
-Persistent, auditable browser identities for humans and AI agents — local-first.
+Manage persistent Chrome and Chromium profiles locally from a CLI, terminal UI or MCP client.
 
-The only browser profile platform with a published threat model, anti-PID-recycling
-process guarantees, and a machine-stable contract. Every profile has its own browser
-user-data directory, preserving cookies, sessions, local storage, cache, history, and
-login state independently. It also automates through each profile's authenticated
-session (read, screenshot, PDF, JavaScript, live cookie surgery), pins per-profile
-identity presets (proxy, user agent, locale, timezone), serves an MCP interface for
-LLM agents (Claude Code, Cursor, AutoGen), and monitors live resource usage.
+- **Manual** opens an installed browser for interactive use with an isolated data directory. Page control is disabled.
+- **Direct** starts an installed browser with local automation support. It remains the default for existing workflows.
+- **Playwright** runs a persistent controlled session with visible or headless execution.
 
-- **Machine-stable contract**: versioned CLI exit codes and frozen JSON schemas backed
-  by golden fixtures (`docs/reference/cli-contract.md`).
-- **Auditable process identity**: zero PID-recycling hazards via Win32 kernel32
-  process times, Linux `/proc` boot epochs, and BSD macOS start times.
-- **In-memory session integrity**: live CDP cookie surgery and session extraction
-  resilient against Windows DPAPI App-Bound Encryption — no browser restart required.
-- **Published threat model**: transparent security boundaries documenting exact
-  containment rules (`docs/reference/threat-model.md`).
+Each profile has its own browser data. The browser and its policies determine which cookies, logins and preferences persist.
+Review the [engine comparison and migration guide](docs/guides/manual-mode.md) before changing an existing profile.
 
 ## Installation
 
@@ -52,7 +42,7 @@ Manual setup, per-platform commands, and troubleshooting: [Installation guide](d
 ## Quick start
 
 ```bash
-profiledock create "Personal" --engine direct
+profiledock create "Personal" --engine manual
 profiledock create "Work" --engine playwright
 profiledock launch Personal --tabs 3
 profiledock close Personal
