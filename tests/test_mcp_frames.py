@@ -314,6 +314,9 @@ def test_frame_timeouts_dialogs_and_safe_pending_recovery(frame_env):
     assert caught.value.dialog_report["page_closed"] is False
     assert caught.value.dialog_report["pending"] is True
     assert caught.value.dialog_report["error"] == "limit_exceeded"
+    report = env.dispatcher.call_tool("profile_capabilities", {"profile_id": env.profile.id})
+    assert report["automation_state"] == "blocked" and not report["automation_available"]
+    assert report["browser_available"] and "reopen" in report["recovery"]
     assert len(env.dispatcher.call_tool("profile_tabs", {"profile_id": env.profile.id})["tabs"]) == 2
     with pytest.raises(BrowserLaunchError):
         env.dispatcher.call_tool("profile_frames", {**env.args, "tab_index": 99})

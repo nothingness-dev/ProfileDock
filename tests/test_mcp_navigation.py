@@ -38,7 +38,12 @@ def navigation_env(request, tmp_path, monkeypatch):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path.startswith("/denied"):
-                self.send_response(403)
+                status = {"/denied429": 429, "/denied451": 451, "/deniedchallenge": 200}.get(
+                    self.path.split("?")[0], 403
+                )
+                self.send_response(status)
+                if status == 200:
+                    self.send_header("cf-mitigated", "challenge")
                 self.end_headers()
                 self.wfile.write(b"<title>Restricted</title>private")
                 return
@@ -96,7 +101,12 @@ def navigation_env(request, tmp_path, monkeypatch):
             )
             MCPToolDispatcher().call_tool("profile_open_tab", {"profile_id": profile.id})
         yield SimpleNamespace(
-            dispatcher=MCPToolDispatcher(), profile=profile, runtime=runtime, url=url, engine=request.param
+            manager=manager,
+            dispatcher=MCPToolDispatcher(),
+            profile=profile,
+            runtime=runtime,
+            url=url,
+            engine=request.param,
         )
     finally:
         try:
@@ -260,3 +270,54 @@ def test_restricted_navigation_stops_before_wait(navigation_env):
             },
         )
     assert "private" not in str(error.value)
+
+
+@pytest.mark.browser
+def test_runtime_and_restricted_startup(navigation_env):
+    from profiledock.process.errors import AccessRestricted
+
+    env = navigation_env
+    call = env.dispatcher.call_tool
+    args = {"profile_id": env.profile.id}
+    if env.engine == "playwright":
+        env.manager.update_launch_config(
+            env.profile, start_urls=[env.url + "/denied?SECRET", env.url + "/ready"]
+        )
+        call("profile_launch", {**args, "headless": True})
+        with pytest.raises(AccessRestricted):
+            call("profile_read_state", args)
+        assert call("profile_read_state", {**args, "tab_index": 1})["title"] == "Navigation test"
+    report = call("profile_capabilities", args)
+    assert report["automation_available"]
+    assert "SECRET" not in str(report)
+    if env.engine == "playwright":
+        assert report["startup_failures"] == [{"index": 0, "category": "ACCESS_RESTRICTED"}]
+    attached = call("profile_launch", {**args, "tabs": 4, "headless": True})
+    assert attached["ignored_options"] == ["headless", "tabs"]
+
+
+@pytest.mark.browser
+def test_retained_denial_generation(navigation_env):
+    from profiledock.process.errors import AccessRestricted
+
+    env = navigation_env
+    call = env.dispatcher.call_tool
+    args = {"profile_id": env.profile.id}
+    if env.engine == "playwright":
+        call("profile_launch", {**args, "headless": True})
+    for suffix in ("429", "451", "challenge"):
+        before = call("profile_tabs", args)
+        with pytest.raises(AccessRestricted) as caught:
+            call("profile_open_tab", {**args, "url": env.url + "/denied" + suffix + "?SECRET"})
+        assert "SECRET" not in str(caught.value)
+        after = call("profile_tabs", args)
+        assert len(after["tabs"]) == len(before["tabs"]) + 1
+        assert after["tabs_generation"] != before["tabs_generation"]
+        with pytest.raises(BrowserLaunchError, match=r"stale|changed"):
+            send_controller_command(
+                env.profile.data_dir,
+                "close_tab",
+                {"index": 0, "generation": before["tabs_generation"]},
+                runtime_dir=env.runtime,
+            )
+        assert len(call("profile_tabs", args)["tabs"]) == len(after["tabs"])

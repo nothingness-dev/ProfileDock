@@ -542,3 +542,38 @@ def test_real_mcp_large_cookie_import_passes_through_controller(real_mcp_env, tr
     assert response["result"]["isError"] is False, response
     result = env.dispatcher.call_tool("profile_cookies_get", {"profile_id": env.profile.id})
     assert {cookie["name"] for cookie in result["cookies"]} == {cookie["name"] for cookie in cookies}
+
+
+@pytest.mark.browser
+def test_saved_storage_after_controller_failure(real_mcp_env):
+    from profiledock.process_manager import get_status, state_path
+    from test_controller import _terminate_owned_tree
+
+    env = real_mcp_env
+    call = env.dispatcher.call_tool
+    args = {"profile_id": env.profile.id}
+    call("profile_read_state", args)
+    call(
+        "profile_eval",
+        {
+            **args,
+            "script": "localStorage.setItem('saved','yes');document.cookie='fixture=ok; Max-Age=3600; Path=/';true",
+        },
+    )
+    call("profile_close", args)
+    for attempt in range(2):
+        call("profile_read_state", args)
+        result = call(
+            "profile_eval",
+            {
+                **args,
+                "script": "localStorage.getItem('saved')==='yes' && document.cookie.includes('fixture=ok')",
+            },
+        )
+        assert result["result"] is True
+        if attempt == 0:
+            runtime = state_path(env.profile.data_dir, env.runtime)
+            state = json.loads(runtime.read_text())
+            assert state["profile_id"] == env.profile.id and state["controller_pid"] > 0
+            _terminate_owned_tree(state["controller_pid"])
+            assert get_status(env.profile.data_dir, runtime_dir=env.runtime) in {"crashed", "stopped"}
