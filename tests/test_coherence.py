@@ -357,3 +357,47 @@ def test_unobserved_egress_has_no_verified_score():
     socks = check_coherence("socks5://127.0.0.1:1080", None, None).to_dict()
     assert socks["verification_status"] == "unknown"
     assert socks["verified_score"] is None
+
+
+@pytest.mark.parametrize("zone", [None, "Invalid/Zone"])
+def test_partial_observation(data_root, monkeypatch, zone):
+    import profiledock.coherence as module
+
+    manager = ProfileManager(data_root)
+    profile = manager.create("Partial")
+    manager.update_launch_config(profile.id, proxy="http://127.0.0.1:18080")
+    payload = {"ip": "192.0.2.1", "timezone": zone}
+    monkeypatch.setattr(
+        module,
+        "_default_opener",
+        lambda _: FakeOpener({e: _payload_response(payload) for e in module.GEO_ENDPOINTS}),
+    )
+    result = runner.invoke(app, ["coherence", profile.id, "--json"])
+    data = json.loads(result.output)["data"]
+    assert data["verified_score"] is None
+    assert data["score"] == 100
+    text = runner.invoke(app, ["coherence", profile.id])
+    assert "IP only" in text.output
+
+
+def test_invalid_observation(data_root, monkeypatch):
+    import profiledock.coherence as module
+    from profiledock.commands.mcp import MCPToolDispatcher
+
+    manager = ProfileManager(data_root)
+    profile = manager.create("InvalidIP")
+    manager.update_launch_config(profile.id, proxy="http://127.0.0.1:18080")
+    payload = dict(DE_PAYLOAD, ip="invalid-address")
+    monkeypatch.setattr(
+        module,
+        "_default_opener",
+        lambda _: FakeOpener({e: _payload_response(payload) for e in module.GEO_ENDPOINTS}),
+    )
+    result = runner.invoke(app, ["coherence", profile.id, "--fix", "--json"])
+    data = json.loads(result.output)["data"]
+    assert data["verification_status"] == "unknown"
+    assert not data["fix_applied"]
+    assert manager.get_launch_config(profile.id).timezone is None
+    dispatcher = MCPToolDispatcher()
+    assert dispatcher.call_tool("profile_coherence", {"profile_id": profile.id}) == data
+    assert dispatcher.read_resource(profile.id, "coherence-report") == data

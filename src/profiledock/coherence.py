@@ -31,6 +31,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlparse
 
@@ -144,7 +145,17 @@ def resolve_egress(
         if not isinstance(exit_ip, str) or not exit_ip.strip():
             last_error = "geo response did not contain an exit IP"
             continue
+        try:
+            ip_address(exit_ip.strip())
+        except ValueError:
+            last_error = "invalid exit IP"
+            continue
         timezone = payload.get("timezone") or payload.get("tz")
+        if isinstance(timezone, str):
+            try:
+                validate_time_zone(timezone)
+            except ValueError:
+                timezone = None
         country = payload.get("country_code") or payload.get("country")
         languages = payload.get("languages") or payload.get("loc_language") or ""
         locale = None

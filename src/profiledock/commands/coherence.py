@@ -135,7 +135,8 @@ def coherence_command(
     typer.echo(f"preset timezone: {report.configured_timezone or '(unset)'}")
     typer.echo(f"preset locale: {report.configured_locale or '(unset)'}")
     typer.echo(f"detected country: {report.detected_country or '(unknown)'}")
-    typer.echo(f"egress verification: {report.verification_status.upper()}")
+    scope = " (IP only; timezone unknown)" if report.egress_ip and not report.detected_timezone else ""
+    typer.echo(f"egress verification: {report.verification_status.upper()}{scope}")
     if report.egress_ip and report.detected_timezone:
         typer.echo(f"preset comparison: {report.score}/100")
     if fix_applied:
