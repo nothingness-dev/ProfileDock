@@ -104,3 +104,29 @@ change settings and manage local data. Review permissions before connecting it.
 - `doctor` inspects saved plans and local availability. `coherence` can contact external providers through a configured proxy when explicitly requested. It compares preset fields against observed egress. It cannot determine website trust.
 
 See [engine architecture](../architecture/engines.md) and [security boundaries](../reference/threat-model.md).
+
+## Validate before launching
+
+The effective engine follows the one-shot flag, launch preset, profile engine,
+environment default, then Direct. Saving a Manual configuration with proxy,
+user-agent, locale or timezone overrides fails before the metadata write.
+A higher-priority Playwright preset can keep a Manual profile default dormant.
+To repair older profiles, clear only the conflicting fields, one at a time.
+For example, use `profiledock config set Personal locale ""` or send an empty
+value to MCP `profile_config_set`. A one-shot empty override leaves storage intact.
+
+CLI dry runs, MCP previews and Doctor use one tab if no count is supplied or
+saved. Actual interactive CLI launches still prompt. Non-interactive launches
+still require a count. A saved URL list longer than the chosen count is rejected.
+Playwright automation that starts a stopped profile can open saved startup
+URLs and uses the configured browser, window size and identity settings.
+
+In previews, `browser_found` reports a binary candidate, not a successful launch.
+False indicates a missing dependency or unsuitable candidate. Null means the
+check was inconclusive, for example a shell launcher or separate headless shell.
+No preview executes a configured browser file.
+
+Completed `launch --all` and `launch --tag` batches retain exit code 0 even if
+every launch failed. Check `data.failed` and `data.outcomes` in the version 1
+JSON response. A future strict exit policy should be opt-in first, with a
+deprecation period before any change to the default.
