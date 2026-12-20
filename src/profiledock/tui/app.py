@@ -27,7 +27,7 @@ from .actions import (
 )
 from .cookies import CookieDeletion, CookieScope
 from .preview import command_preview
-from .runtime import CONTROL_ACTIONS, control_blocker
+from .runtime import CONTROL_ACTIONS, control_blocker, session_report
 from .widgets import (
     CommandDeck,
     CommandPreview,
@@ -543,7 +543,9 @@ class ProfileDockApp(App[None]):
                     message if message is not None else "Cannot verify session. Check Doctor."
                 )
 
-        self._launch_worker(lambda: control_blocker(paths, row.profile, spec.id), deliver, group="control")
+        self._launch_worker(
+            lambda: control_blocker(session_report(paths, row.profile), spec.id), deliver, group="control"
+        )
 
     def _request_tag_choices(self, form: FormPanel) -> None:
         picker = form.query_one(TagPicker)

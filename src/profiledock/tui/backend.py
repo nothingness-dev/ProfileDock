@@ -11,7 +11,6 @@ from typing import Any
 from rich.table import Table
 from rich.text import Text
 
-from .. import capabilities
 from ..backup import BackupError, create_backup_archive
 from ..browser_detection import executable_candidate, system_browser_executable
 from ..cli_contract import EXIT_SUCCESS, EXIT_USER_ERROR, error_category
@@ -62,7 +61,7 @@ from . import tag_launch
 from .actions import ALL_PROFILES, DEFAULT_TAB, IDENTITY_FIELDS, TAB_PICKER_ACTIONS
 from .cookies import CookieDeletion, CookieScope
 from .launch import browser_note, form_plan
-from .runtime import control_blocker, session_entries
+from .runtime import control_blocker, session_entries, session_report
 
 _HINTS = {
     "not_found": "run 'list' to see existing profiles",
@@ -411,7 +410,7 @@ def profile_card(paths: DataPaths, row: ProfileRow) -> list[tuple[str, Text]]:
 
     profile = row.profile
     config = getattr(profile, "launch_config", None)
-    report = capabilities.runtime_report(profile, paths.runtime_dir / profile.id)
+    report = session_report(paths, profile)
     card: list[tuple[str, Text]] = [
         ("ID", Text(profile.id, style="cyan")),
         ("Status", _status_text(report["state"], row.pid if report["browser_available"] else None)),
@@ -725,7 +724,6 @@ def _dispatch(paths: DataPaths, action_id: str, values: dict[str, object]) -> Te
             if isinstance(values.get("tab"), TabChoice):
                 raise StaleTabError from None
             raise
-        _require_control(paths, profile, action_id)
         if action_id == "read":
             return _read_page(paths, profile, values)
         if action_id == "shot":
@@ -760,10 +758,13 @@ def _tab_runtime_dir(paths: DataPaths, profile: Profile) -> Path:
         raise TabCommandError("The profile runtime path is unsafe. Check the profile with doctor.") from None
 
 
-def _require_control(paths: DataPaths, profile: Profile, action: str) -> None:
-    blocker = control_blocker(paths, profile, action)
+def _require_control(paths: DataPaths, profile: Profile, action: str) -> bool:
+    """Only a stopped session can opt into automatic startup."""
+    report = session_report(paths, profile)
+    blocker = control_blocker(report, action)
     if blocker:
         raise BackendError(blocker, "automation_unavailable")
+    return report["state"] == "stopped" and allow_headless_start(profile, paths.runtime_dir / profile.id)
 
 
 def list_tab_choices(
@@ -773,7 +774,7 @@ def list_tab_choices(
         profile = resolve_profile(load_profiles_read_only(paths), profile_id, exact=True)
         if expected is not None and expected != profile.identity:
             raise ProfileNotFoundError
-        blocker = control_blocker(paths, profile, "close-tab")
+        blocker = control_blocker(session_report(paths, profile), "close-tab")
         if blocker:
             return TabListing(message=blocker)
         reply = send_controller_command(
@@ -830,6 +831,10 @@ def _send_tab_action(
     *,
     timeout: float,
 ) -> dict[str, Any]:
+    action = {READ_SELECTED_TAB: "read", SCREENSHOT_SELECTED_TAB: "shot", CLOSE_SELECTED_TAB: "close-tab"}[
+        selected_command
+    ]
+    auto_start = _require_control(paths, profile, action)
     choice = values.get("tab", DEFAULT_TAB)
     if isinstance(choice, TabChoice):
         if choice.profile_id != profile.id or choice.data_root != paths.root:
@@ -855,7 +860,7 @@ def _send_tab_action(
             cmd=SELECTED_TAB_COMMANDS[selected_command],
             args={**args, "tab": 0},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
+            auto_start_headless=auto_start,
             **_identity_preset_kwargs(profile),
             timeout=timeout,
         )
@@ -905,7 +910,7 @@ def _tabs(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) 
 
 def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, object]) -> Text:
     profile = _resolve_profile(manager, values)
-    _require_control(paths, profile, "open-tab")
+    auto_start = _require_control(paths, profile, "open-tab")
     url = str(values.get("url") or "about:blank").strip()
     if url != "about:blank":
         try:
@@ -918,7 +923,7 @@ def _open_tab(paths: DataPaths, manager: ProfileManager, values: dict[str, objec
             cmd="open_tab",
             args={"url": url},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
+            auto_start_headless=auto_start,
             **_identity_preset_kwargs(profile),
         )
     except AccessRestricted:
@@ -1001,13 +1006,14 @@ def _screenshot(paths: DataPaths, profile: Profile, values: dict[str, object]) -
 
 
 def _read_cookies(paths: DataPaths, profile: Profile) -> list[dict[str, Any]]:
+    auto_start = _require_control(paths, profile, "cookies")
     try:
         res = send_controller_command(
             profile.data_dir,
             cmd="cookies",
             args={},
             runtime_dir=paths.runtime_dir / profile.id,
-            auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
+            auto_start_headless=auto_start,
             **_identity_preset_kwargs(profile),
         )
         cookies = res["cookies"]
@@ -1034,7 +1040,6 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
     except ValueError as exc:
         raise BackendError(str(exc), "invalid_input") from exc
     profile = _resolve_profile(manager, values)
-    _require_control(paths, profile, "cookies")
     if scope.clear:
         approval = values.get("_approval")
         if approval != CookieDeletion.for_profile(paths.root, profile, scope):
@@ -1055,13 +1060,14 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
             set_cookies = _parse_cookie_file(source.read_text(encoding="utf-8"), source)
         except (ValueError, OSError):
             raise BackendError("Could not read cookie file. Check its format.", "invalid_input") from None
+        auto_start = _require_control(paths, profile, "cookies")
         try:
             res = send_controller_command(
                 profile.data_dir,
                 cmd="set_cookies",
                 args={"set_cookies": set_cookies},
                 runtime_dir=paths.runtime_dir / profile.id,
-                auto_start_headless=allow_headless_start(profile, paths.runtime_dir / profile.id),
+                auto_start_headless=auto_start,
                 **_identity_preset_kwargs(profile),
             )
             added = int(res.get("added", len(set_cookies)))

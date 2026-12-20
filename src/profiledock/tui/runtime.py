@@ -8,8 +8,9 @@ from typing import Any
 from rich.text import Text
 
 from .. import capabilities
-from ..data_root import DataPaths
+from ..data_root import DataPaths, ensure_within_root
 from ..models import Profile
+from ..process.state import state_path
 
 CONTROL_ACTIONS = {
     "tabs": "tab_management",
@@ -22,8 +23,13 @@ CONTROL_ACTIONS = {
 DIALOG_RECOVERY = "Unresolved dialog. Close and reopen the session."
 
 
-def control_blocker(paths: DataPaths, profile: Profile, action: str) -> str:
-    report = capabilities.runtime_report(profile, paths.runtime_dir / profile.id)
+def session_report(paths: DataPaths, profile: Profile) -> dict[str, Any]:
+    state = state_path(profile.data_dir, paths.runtime_dir / profile.id)
+    runtime = ensure_within_root(state, paths.root).parent
+    return capabilities.runtime_report(profile, runtime)
+
+
+def control_blocker(report: dict[str, Any], action: str) -> str:
     feature = CONTROL_ACTIONS[action]
     if not report["supported"][feature]:
         return "Manual disables page control. Use native browser controls."
