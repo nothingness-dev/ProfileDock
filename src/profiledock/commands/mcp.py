@@ -139,15 +139,19 @@ class MCPToolDispatcher:
             runtime = runtime_path(profile)
             status = get_status(profile.data_dir, runtime_dir=runtime)
             if status == "running":
+                attached: dict[str, Any] = {"profile_id": profile.id, "status": "attached"}
+                ignored = [key for key in ("headless", "tabs") if key in args]
+                if ignored:
+                    attached["ignored_options"] = ignored
                 if session_engine(profile, runtime) == "manual":
-                    return {"profile_id": profile.id, "status": "attached", "engine": "manual"}
+                    return {**attached, "engine": "manual"}
                 result = send_controller_command(
                     profile.data_dir,
                     cmd="tabs",
                     runtime_dir=runtime,
                     auto_start_headless=False,
                 )
-                return {"profile_id": profile.id, "status": "attached", "tabs": result["tabs"]}
+                return {**attached, "tabs": result["tabs"]}
             if status not in {"stopped", "crashed"}:
                 raise ValueError(f"profile is {status}; resolve its runtime state before launching")
             return _start_profile(profile, headless=args.get("headless", False), tabs=args.get("tabs"))
