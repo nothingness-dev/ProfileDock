@@ -61,7 +61,12 @@ profiledock mcp serve --http --port 8765
 
 ## What the agent gets
 
-20 tools: `profile_list`, `profile_launch`, `profile_frames`, `profile_read_state`, `profile_navigate`,
+The server exposes 26 tools. The six [management tools](manual-mode.md)
+are `profile_create`, `profile_capabilities`, `profile_launch_preview`,
+`profile_metrics`, `profile_backup` and `profile_restore`. Manual permits
+lifecycle and configuration management. Page calls return `AUTOMATION_DISABLED`.
+
+The other tools include `profile_list`, `profile_launch`, `profile_frames`, `profile_read_state`, `profile_navigate`,
 `profile_get_snapshot` (compact `@eN` accessibility refs the agent clicks
 through), `profile_interact`, `profile_eval`, `profile_close`, cookie surgery
 (`profile_cookies_get` — values redacted unless explicitly unredacted —

@@ -2,9 +2,15 @@
 
 ## Engine choices
 
+### Manual engine
+
+Use `profiledock create Personal --engine manual` for interactive browsing with
+a dedicated data directory. Review [Manual mode and migration](manual-mode.md)
+for supported options and how to clear incompatible saved overrides.
+
 ### Direct engine
 
-`direct` is the default. It launches an installed Google Chrome or Chromium executable directly and requires no Playwright package.
+`direct` is the default. It launches an installed Google Chrome or Chromium executable directly. Launch requires no Playwright package. Page commands require Playwright and a working local debugging endpoint. Direct uses the system timezone.
 
 ```bash
 profiledock create Work --engine direct
@@ -35,7 +41,7 @@ Launch engine resolution is:
 4. `PROFILEDOCK_DEFAULT_ENGINE`.
 5. `direct`.
 
-Only `direct` and `playwright` are valid. JSON profile output exposes the effective resolved engine.
+Valid engines are `manual`, `direct` and `playwright`. JSON profile output exposes the effective resolved engine.
 
 ## Profile engine commands
 
