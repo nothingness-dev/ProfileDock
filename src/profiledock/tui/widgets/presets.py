@@ -173,6 +173,8 @@ class LaunchPresetEditor(Vertical):
         for name, label in _FIELDS:
             value = getattr(draft, name)
             state = "saved" if value or name in baseline.saved else "inherited"
+            if name == "urls" and baseline.hidden_urls:
+                state = "saved, hidden"
             if value != getattr(self._baseline.draft, name):
                 state = "clear" if value == "-" and name in baseline.saved else "unsaved"
             self.query_one(f"#preset-label-{name}", Label).update(f"{label} ({state})")

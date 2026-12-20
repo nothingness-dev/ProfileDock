@@ -11,6 +11,7 @@ from ..launch_service import LaunchPlanError, build_launch_plan, resolve_launch_
 from ..models import LaunchConfig, Profile
 from ..profile_manager import ProfileManager, ProfileNotFoundError
 from ..profile_reader import load_profiles_read_only
+from ..redaction import display_url, redact_sensitive_data
 from ..storage import MetadataLockedError, StorageError
 from ..validation import (
     MAX_START_URLS,
@@ -56,6 +57,7 @@ class LaunchPreset:
     saved: tuple[str, ...] = ()
     preset_engine: str = ""
     inherited_engine: str = ""
+    hidden_urls: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,16 +127,24 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
     except (OSError, ValueError, RuntimeError):
         notice = "Check the profile's launch settings before launching."
     cfg = profile.launch_config or LaunchConfig()
+    hidden_urls = any(display_url(url) != url for url in cfg.start_urls)
+    draft = _draft(cfg)
+    if hidden_urls:
+        draft = replace(draft, urls="")
+        notice = (
+            notice + " Saved URLs hidden. Blank keeps the list, - clears it, new URLs replace it."
+        ).strip()
     return LaunchPreset(
         paths.root,
         profile.id,
         engine,
         preset_revision(profile),
-        _draft(profile.launch_config),
+        draft,
         notice,
         tuple(k for k in ("engine", "proxy", "user_agent", "locale", "timezone") if getattr(cfg, k)),
         cfg.engine or "",
         _engine(replace(profile, launch_config=None)),
+        hidden_urls,
     )
 
 
@@ -212,7 +222,7 @@ def _editable_settings(draft: PresetDraft, engine: str) -> LaunchConfig:
         browser=_browser(draft.browser, engine),
         window_width=width,
         window_height=height,
-        start_urls=_startup_urls(draft.urls),
+        start_urls=[] if draft.urls.strip() == "-" else _startup_urls(draft.urls),
     )
 
 
@@ -222,6 +232,8 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
     try:
         engine = baseline.inherited_engine if draft.engine == "-" else draft.engine or baseline.engine
         edited = _editable_settings(draft, engine) if draft != baseline.draft else None
+        if "@" in draft.proxy and redact_sensitive_data(draft.proxy) == draft.proxy:
+            raise PresetInputError("Enter the real proxy credentials or leave Proxy blank.")
         for key, validate in (
             ("proxy", validate_proxy),
             ("user_agent", validate_user_agent),
@@ -261,7 +273,9 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
             browser=edited.browser,
             window_width=edited.window_width,
             window_height=edited.window_height,
-            start_urls=edited.start_urls,
+            start_urls=base.start_urls
+            if baseline.hidden_urls and not draft.urls.strip()
+            else edited.start_urls,
         )
         return current.launch_config if updated == base else updated
 
