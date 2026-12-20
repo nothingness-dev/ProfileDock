@@ -132,9 +132,13 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             # keep-alive desyncs on non-200 semantics.
             self.send_header("Connection", "close")
             self.close_connection = True
-        self.end_headers()
-        if body is not None:
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if body is not None:
+                self.wfile.write(body)
+        except ConnectionError:
+            # A completed operation must never be replayed after a disconnect.
+            self.close_connection = True
 
     def _jsonrpc_body(self, payload: dict[str, Any]) -> bytes:
         return json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -231,7 +235,15 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
                 ),
             )
             return
-        raw = self.rfile.read(length) if length else b""
+        try:
+            raw = self.rfile.read(length) if length else b""
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+            return
+        if len(raw) != length:
+            # An interrupted body can still contain parseable JSON. Do not dispatch it.
+            self.close_connection = True
+            return
         try:
             request = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):

@@ -509,3 +509,21 @@ def test_ipv6_loopback_url():
         assert server.url("/mcp").startswith("http://[::1]:")
     finally:
         server.server_close()
+
+
+def test_disconnected_partial_request_never_dispatches(http_server):
+    import socket
+
+    payload = (
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"profile_list","arguments":{}}}'
+    )
+    with socket.create_connection(("127.0.0.1", http_server.server_port), timeout=5) as conn:
+        conn.sendall(
+            b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token-123\r\n"
+            b"Content-Type: application/json\r\nAccept: application/json\r\nContent-Length: 1000\r\n\r\n"
+            + payload
+        )
+        conn.shutdown(socket.SHUT_WR)
+        while conn.recv(4096):
+            pass
+    assert http_server.dispatcher.calls == []
