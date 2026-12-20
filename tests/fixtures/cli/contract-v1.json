@@ -150,6 +150,9 @@
         ],
         "timezone": [
           "--timezone"
+        ],
+        "dry_run": [
+          "--dry-run"
         ]
       }
     },
@@ -582,6 +585,24 @@
         "fix": [
           "--fix"
         ],
+        "json_output": [
+          "--json"
+        ]
+      }
+    },
+    "capabilities": {
+      "arguments": [
+        "profile_id"
+      ],
+      "options": {
+        "json_output": [
+          "--json"
+        ]
+      }
+    },
+    "browsers": {
+      "arguments": [],
+      "options": {
         "json_output": [
           "--json"
         ]
