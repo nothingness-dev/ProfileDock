@@ -248,3 +248,19 @@ def test_inline_data_not_used_as_a_tab_label():
     from profiledock.tui.backend import _tab_label_url
 
     check_clean(_tab_label_url(f"data:text/plain,{MARK}"))
+
+
+def test_nested_subprocess_error_diagnostics(tmp_path, capsys):
+    import subprocess
+
+    error = subprocess.CalledProcessError(1, ["example", "--token", MARK, "--passphrase", MARK])
+    message = f"worker failed: {error}"
+    dispatcher = Mock()
+    dispatcher.call_tool.side_effect = RuntimeError(message)
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "profile_list"}}
+    check_clean(_handle_request(dispatcher, request))
+    with pytest.raises(typer.Exit):
+        fail(message, category="network")
+    check_clean(capsys.readouterr().err)
+    write_log_entry(tmp_path, "ERROR", "failed", details={"nested": {"message": message}})
+    check_clean((tmp_path / "profiledock.log").read_text())
