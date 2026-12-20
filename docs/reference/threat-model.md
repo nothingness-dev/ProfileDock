@@ -235,3 +235,17 @@ Profile separation prevents normal Chromium state from being shared through the 
 Security behavior is covered by tests for malicious archive paths and member types, archive resource limits, metadata traversal, corrupted metadata, symlink and junction escapes, transactional rollback, stale and spoofed runtime state, PID reuse, controller command size and authentication, controller availability probing, and sensitive-data redaction.
 
 This threat model should be reviewed whenever archive formats, controller commands, process management, data-root layout, logging fields, or filesystem mutation behavior changes.
+
+## Manual sessions and local management
+
+Manual starts a native browser with its own data directory. There is no
+ProfileDock debugging endpoint, automation controller or page API for that
+session. Other software running as the same OS user can still access local
+files. A trusted MCP client can close a session, change supported settings,
+create profiles and write local backups. Protect the data root, archive
+directory, transport credentials and client permissions. Use separate OS
+accounts when the local processes should have different levels of trust.
+
+Before switching an existing Manual profile to an automation engine, review
+which agents could read its authenticated pages or cookies. A browser
+restriction requires the site's official support or verification flow.

@@ -24,7 +24,7 @@ Profile arguments shown as `<profile>` resolve by exact case-sensitive ID, uniqu
 ## `create`
 
 ```text
-profiledock create NAME [--engine direct|playwright]
+profiledock create NAME [--engine manual|direct|playwright]
 ```
 
 Creates profile metadata and `profiles/<id>/browser-data`. `--engine`/`-e` sets the profile engine; omitting it leaves the metadata value nullable and uses normal engine precedence.
@@ -61,7 +61,7 @@ Renames metadata without changing the profile ID, browser-data directory, or bro
 ## `set-engine`
 
 ```text
-profiledock set-engine PROFILE direct|playwright
+profiledock set-engine PROFILE manual|direct|playwright
 ```
 
 Updates the profile-level engine. A launch-config engine can still override it.
@@ -125,7 +125,7 @@ Supported settings:
 | Setting | Value |
 |---|---|
 | `default-tabs` | Positive integer. |
-| `engine` | `direct` or `playwright`. |
+| `engine` | `manual`, `direct` or `playwright`. |
 | `browser` | Supported browser name or executable path. |
 | `window-size` | `WIDTHxHEIGHT`, each at least 100. |
 | `proxy` | `http://`, `https://`, or `socks5://` URL; `user:pass@host:port` credentials are supported for http/https only (`none` clears it). |
@@ -238,7 +238,7 @@ close and relaunch those profiles after upgrading to use larger requests.
 `redact_values: false` returns values only in a text content block and excludes
 them from `structuredContent`; clients must treat that block as credential material.
 
-Tools: `profile_list`, `profile_launch`, `profile_read_state`, `profile_navigate`,
+See [MCP management](../guides/manual-mode.md) for the six new management tools. Existing tools include `profile_list`, `profile_launch`, `profile_read_state`, `profile_navigate`,
 `profile_get_snapshot` (deterministic `@eN` accessibility refs, pre-order
 numbering, 12-deep / 200-node caps), `profile_interact` (click/fill/press/
 select against a snapshot ref), `profile_eval` (deadline-wrapped like the CLI),
@@ -530,8 +530,8 @@ Options:
 | `--tabs N`, `-t N` | Number of tabs or pages, at least 1. |
 | `--tag TAG` | Launch every profile carrying this tag, one after another. |
 | `--all`, `-a` | Launch every profile, one after another. |
-| `--json` | Batch mode only: emit per-profile outcomes as JSON. |
-| `--engine VALUE`, `-e VALUE` | One-launch `direct` or `playwright` override. |
+| `--json` | Emit JSON for batch launches or a single launch preview. |
+| `--engine VALUE`, `-e VALUE` | One-launch `manual`, `direct` or `playwright` override. |
 | `--browser VALUE`, `-b VALUE` | Browser name or executable path. |
 | `--url URL`, `-u URL` | Start URL; repeat for multiple pages. |
 | `--headless` | Run a Playwright browser in the background without a visible window. |
@@ -545,11 +545,11 @@ Proxy strings with embedded credentials are accepted by the Playwright engine an
 
 Playwright launches open a visible Chromium window by default; pass `--headless` for a background Playwright launch. The Direct engine does not accept `--headless`. A Direct launch must record a valid browser process creation time before reporting success; it stops its owned child if that identity cannot be recorded. Runtime artifacts are removed after successful startup rollback, while a cleanup failure retains the runtime guard for manual review. When no tab count or preset exists, interactive mode prompts. Non-interactive mode requires `--tabs`. Start URLs cannot outnumber tabs. Duplicate launch is refused while the profile is starting or already running. Launch writes runtime state outside `browser-data` and records the launch timestamp after success.
 
-Batch mode (`--tag TAG` or `--all`) launches each matching profile in metadata order with the same per-launch overrides (`--tabs`, `--engine`, `--url`, identity presets apply to every profile). A per-profile failure is reported and never aborts the rest of the batch; the command prints one line per profile plus a `N started, M failed` summary, or a per-profile outcome array with `--json`. Specify exactly one profile selector: a profile, `--tag`, or `--all`. `--json` is available only for batch mode. Tag with `profiledock tags PROFILE TAG...`.
+Batch mode (`--tag TAG` or `--all`) launches each matching profile in metadata order with the same per-launch overrides (`--tabs`, `--engine`, `--url`, identity presets apply to every profile). A per-profile failure is reported and never aborts the rest of the batch; the command prints one line per profile plus a `N started, M failed` summary, or a per-profile outcome array with `--json`. Specify exactly one profile selector: a profile, `--tag`, or `--all`. For a single profile, use `--dry-run --json` for a redacted launch preview. Tag with `profiledock tags PROFILE TAG...`.
 
-Readiness means the browser and authenticated controller are available; start URLs may still be loading. Slow start URLs do not delay readiness probes. Automation commands that start a stopped profile reuse its saved proxy, user-agent, locale, and timezone in both the CLI and interactive interface.
+Manual only tracks the browser process. Direct endpoint readiness is separate. Playwright checks its controller and browser process. In all modes, start URLs may still be loading. Slow start URLs do not delay readiness probes. Automation commands that start a stopped profile reuse its saved proxy, user-agent, locale, and timezone in both the CLI and interactive interface.
 
-Automation commands (read, eval, screenshot, pdf, cookies, tabs) work against both engines. A direct-engine launch publishes an ephemeral loopback DevTools endpoint and records it in the runtime state; the automation commands connect over it on demand. A direct launch where Chromium does not publish the endpoint (older browser variants that refuse the flag) remains a valid running session, but its automation commands fail with a relaunch hint. Direct-engine profiles are never silently auto-started for automation; launch them explicitly first.
+Automation commands (read, eval, screenshot, pdf, cookies, tabs) are available on Direct and Playwright. Manual rejects page calls. A direct-engine launch publishes an ephemeral loopback DevTools endpoint and records it in the runtime state; the automation commands connect over it on demand. A direct launch where Chromium does not publish the endpoint (older browser variants that refuse the flag) remains a valid running session, but its automation commands fail with a relaunch hint. Direct-engine profiles are never silently auto-started for automation; launch them explicitly first.
 
 ## `close`
 
@@ -582,7 +582,7 @@ See the [preview contract](../guides/data-management.md#preview-changes).
 profiledock coherence PROFILE [--timeout SECONDS] [--fix] [--json]
 ```
 
-Audits a profile's egress/identity coherence: resolves the configured proxy exit IP through geolocation providers (ipapi.co, ipinfo.io, api.myip.com, with automatic fallback) and cross-checks the detected timezone and country against the profile's preset. Reports a deterministic 0-100 score with per-deduction reasons. Direct-egress profiles (no proxy) score 100 without network access.
+Audits a profile's egress/identity coherence: resolves the configured proxy exit IP through geolocation providers (ipapi.co, ipinfo.io, api.myip.com, with automatic fallback) and cross-checks the detected timezone and country against the profile's preset. Without a proxy the result is NOT_APPLICABLE. Check `verification_status` and `verified_score` in JSON. Legacy fields describe preset deductions only.
 
 Deductions and penalties: `egress_unreachable` -50 (all providers failed), `timezone_mismatch` -30 (egress timezone differs from the preset), `timezone_unset` -15 (proxy configured without a timezone), `locale_mismatch` -15 (preset locale region contradicts the egress country), `socks5_unverified` -10 (socks5 proxies are accepted at launch but cannot be probed live by this checker, so the exit IP is unverified). A provider that cannot report a timezone triggers no penalty — only the preset is judged. `is_coherent` is false when any of the first four deductions apply; `socks5_unverified` alone is advisory. Exits non-zero when the profile is incoherent.
 
@@ -807,3 +807,15 @@ Human and JSON success output use stdout. Operational errors use stderr. Errors 
 ## Terminal adaptation
 
 Interactive terminals receive color and Unicode status symbols (`✓`/`!`/`✗`) on doctor checks and results; consoles or pipes that cannot render them automatically fall back to plain ASCII markers (`[ok]`/`!`/`x`). Color is disabled by `NO_COLOR`, `TERM=dumb`, non-TTY output, or `PROFILEDOCK_COLOR=never`; it can be forced in scripts with `PROFILEDOCK_COLOR=always`. Machine JSON output never contains ANSI escapes or symbols.
+
+## `capabilities`
+
+Run `profiledock capabilities PROFILE [--json]` to compare the live engine and
+the next launch preset. The supported map lists engine features. The
+capabilities map gates page features on local endpoint readiness. A probe
+does not open a tab or guarantee that a particular page operation will work.
+
+## `browsers`
+
+Run `profiledock browsers [--json]` to list installed system browser paths.
+A missing path is null. Discovery does not execute the files.

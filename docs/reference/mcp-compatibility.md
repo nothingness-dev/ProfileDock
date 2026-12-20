@@ -21,7 +21,7 @@ new client or protocol version is verified.
 |---|---|---|
 | `initialize` negotiation | yes | yes |
 | `ping` | yes | yes |
-| `tools/list` (20 tools, schemas, annotations) | yes | yes |
+| `tools/list` (26 tools, schemas, annotations) | yes | yes |
 | `tools/call` with `structuredContent` | yes | yes |
 | Capture tools (image/resource content blocks) | yes | yes |
 | Notifications (no response, HTTP 202) | yes | yes |
@@ -46,6 +46,8 @@ runtime cleanup. All 20 current tools use `readOnlyHint: false` and
 
 | Tools | `readOnlyHint` | `destructiveHint` | Reason |
 | --- | --- | --- | --- |
+| `profile_capabilities`, `profile_launch_preview`, `profile_metrics` | `false` | `true` | Read local state. Profile lookup may migrate metadata. |
+| `profile_create`, `profile_backup`, `profile_restore` | `false` | `true` | Create profiles or write local archives and restored data. |
 | `profile_config_get` | `false` | `true` | Reads the redacted preset, but profile resolution can migrate legacy metadata and replace its backup. |
 | `profile_coherence` | `false` | `true` | Reports coherence without applying configuration fixes, but profile resolution can migrate legacy metadata and replace its backup. |
 | `profile_list` | `false` | `true` | Status checks can remove stale runtime records and terminate verified orphan browsers. |
@@ -173,3 +175,15 @@ and adopting one now would add a dependency without changing behavior. The
 conformance suite is the contract: if a future MCP spec change is
 significant enough to warrant the SDK, port against the suite, not from
 memory.
+
+## Manual capabilities and errors
+
+Both transports expose the same tools. See the [mode matrix](../guides/manual-mode.md).
+Use `profile_capabilities` before page commands. A Manual launch supports process
+management even though page control is always disabled. Repeating `profile_launch`
+on a running Manual profile returns the existing status without attaching to pages.
+
+A rejected Manual operation returns `isError: true`, a text fallback and
+`structuredContent.error` with code `AUTOMATION_DISABLED`, engine `manual`
+and `retryable: false`. Explicit navigation denials return `ACCESS_RESTRICTED`
+with `retryable: false`. Stop the workflow for official user verification.

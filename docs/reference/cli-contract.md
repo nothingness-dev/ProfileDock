@@ -4,7 +4,7 @@ This document freezes the command-line interface planned for ProfileDock 1.0. Th
 
 ## Command surface
 
-The top-level commands are `create`, `list`, `show`, `rename`, `set-engine`, `tags`, `proxy-test`, `coherence`, `status`, `launch`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `close`, `delete`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `config`, and `mcp`.
+The top-level commands are `capabilities`, `browsers`, `create`, `list`, `show`, `rename`, `set-engine`, `tags`, `proxy-test`, `coherence`, `status`, `launch`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `close`, `delete`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `config`, and `mcp`.
 
 `mcp serve` uses MCP JSON-RPC over stdio, independently of the CLI JSON envelope.
 Its lifecycle and tool results follow [MCP version 2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05/server/tools).
@@ -19,7 +19,7 @@ Human output is terminal-aware: color and Unicode status symbols appear only on 
 
 ## Engine contract
 
-The only engine values are `direct` and `playwright`.
+The supported engines are `manual`, `direct` and `playwright`.
 
 - `create --engine` and `launch --engine` support the `-e` alias.
 - `set-engine <profile> <engine>` updates profile metadata.
@@ -86,7 +86,7 @@ Commands supporting `--json` emit JSON output version 1 with exactly this envelo
 }
 ```
 
-The JSON commands are `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `coherence`, `delete` (only with `--dry-run`), and `launch --json` (batch, valid only with `--tag` or `--all`). Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
+The JSON commands are `capabilities`, `browsers`, `list`, `show`, `status`, `config show`, `doctor`, `migrate`, `backup`, `restore`, `verify`, `logs`, `tabs`, `open-tab`, `close-tab`, `read`, `shot`, `pdf`, `eval`, `cookies`, `top`, `coherence`, `delete` (only with `--dry-run`), and `launch --json` (batch or single-profile `--dry-run`). Consumers must reject unsupported `output_version` values. Golden output fixtures cover profile listing and profile detail, including effective-engine behavior.
 
 `delete`, `backup`, `restore`, and `migrate` accept `--dry-run`. Their preview
 JSON uses the existing version-1 envelope with `data.dry_run: true`, `ready`,

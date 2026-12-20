@@ -174,7 +174,9 @@ The `recoverable_profile_data` check warns when preserved restore or deletion en
 
 `command` is `coherence`. `data` contains:
 
-- `score` — integer 0-100; starts at 100 and subtracts fixed penalties
+- `verification_status` reports `verified` for an observed IP, `unknown` when unavailable and `not_applicable` without a proxy.
+- `verified_score` is null without an observed IP and timezone.
+- `score` is the legacy v1 preset comparison. It can be 100 with no verification. Prefer the observation fields.
 - `is_coherent` — boolean; false when any mismatch/unset/egress deduction applies
 - `egress_ip` — proxy exit IP, or null when unverified (socks5, unreachable, or direct egress)
 - `detected_timezone` / `configured_timezone` — egress IANA zone vs. preset value
