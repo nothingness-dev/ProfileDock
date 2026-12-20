@@ -68,9 +68,23 @@ profiledock config set Work engine playwright
 ### Edit presets in the TUI
 
 Open **Presets** with `v` and select a profile. Edit its default tab count,
-browser alias or executable path, window dimensions, and startup URLs. Blank
-fields inherit defaults. Clear both window dimensions together. Enter one URL
-per line, in the order you want tabs to open.
+browser alias or executable path, window dimensions, and startup URLs. Clear
+both dimensions together. Enter one URL per line in launch order. If a URL
+contains credentials, a sensitive query or a fragment, the editor hides the
+entire list. Leave that hidden list blank to keep it, enter `-` to clear it,
+or provide a complete replacement. An empty visible list clears the URLs.
+
+The lower fields edit the preset engine (`manual`, `direct` or `playwright`),
+proxy, User-Agent, locale and timezone. Their labels indicate saved settings.
+Leave any of those fields blank to keep the value. Type `-` to remove only
+that setting. A blank proxy input never reveals or replaces saved credentials.
+Enter real replacement credentials only in the masked input.
+
+Clearing the preset engine restores the profile or environment default.
+Check **Launch engine** before saving. A Playwright preset can override a
+Manual profile default. If removing it would activate Manual, clear conflicting
+identity settings in the same save. On an older profile already in Manual,
+you can clear conflicts one at a time. Rejected edits leave the preset intact.
 
 **Save** applies the fields together for future launches, including when the
 profile is running. If the preset or engine changed while you were editing,

@@ -49,8 +49,10 @@ profiledock close Testing
 ```
 
 In the terminal launch form, select the profile and engine. Manual disables
-custom flags and identity inputs. Clear incompatible saved settings explicitly
-before switching. A Direct timezone preset is stored for future Playwright use.
+headless mode, custom flags and identity overrides. For a one-time Manual
+launch, use `Ctrl+O` and enter `-` for each saved identity setting. The
+preset stays intact. For a permanent change, [edit the preset](configuration.md#edit-presets-in-the-tui).
+Direct uses system time and keeps a saved timezone for future Playwright use.
 
 ## Upgrade and rollback
 

@@ -92,7 +92,7 @@ profiledock eval Work "document.title"
 profiledock cookies Work --output work-cookies.json
 ```
 
-A stopped profile is auto-started headlessly with its saved identity presets and stays active until explicitly closed. Identity presets — proxy, user agent, locale, timezone — are stored per profile:
+A stopped Playwright profile can start headlessly with its saved identity presets and stays active until explicitly closed. Identity presets — proxy, user agent, locale, timezone — are stored per profile:
 
 ```bash
 profiledock config set Work proxy socks5://127.0.0.1:9050
@@ -135,15 +135,27 @@ The interface has two panes plus global bars:
 - **Inspector (right)** — a live profile rail with running/PID badges, details for the highlighted profile (tags, engine, data directory, disk usage, launch preset), and a preview of the highlighted command.
 - **Header** — title and live telemetry (running count, storage, engine). **Footer** — breadcrumb plus contextual key chips.
 
-Commands with parameters open interactive forms instead of text prompts: a fuzzy profile picker with status badges (clicking or pressing `Enter` on a row commits the selection), radio pickers for engines and auto-detected browsers (with versions), and a checkbox configurator for Chromium launch flags. The launch form keeps things simple — pick a profile, optionally set a tab count, done. Engine, browser, flags, and start URLs are tucked behind `Ctrl+O` (Advanced). Pressing `Enter` on a profile in the rail launches it. Destructive actions (`delete`, `restore`) require an explicit confirmation modal with Confirm and Cancel buttons; deleting a profile demands re-typing its name. Running commands show elapsed time in the output pane.
+Commands with parameters open interactive forms instead of text prompts: a fuzzy profile picker with status badges (clicking or pressing `Enter` on a row commits the selection), radio pickers for engines and detected browser candidates, and a checkbox configurator for Chromium launch flags. The launch form keeps things simple — pick a profile, optionally set a tab count, done. Engine, browser, flags, and start URLs are tucked behind `Ctrl+O` (Advanced). Pressing `Enter` on a profile in the rail opens its launch form. Destructive actions (`delete`, `restore`) require an explicit confirmation modal with Confirm and Cancel buttons; deleting a profile demands re-typing its name. Running commands show elapsed time in the output pane.
 
 The form and result show a copyable command with the active data root. On
 Windows, paste it into PowerShell. Use the TUI's working directory for relative
 file paths. Direct launches with custom Chromium flags show a TUI-only notice.
 Entering proxy credentials in the launch form hides the command preview.
 
-Open **Presets** with `v` to edit the tab count, browser, window size, and
-startup URLs for future launches. [Edit launch presets](configuration.md#edit-presets-in-the-tui).
+Use **Preview** in Launch to check the effective engine, window, tabs,
+startup URL count and identity settings before committing to a launch.
+**Continue** checks the plan again. A candidate has a recognized executable
+format. A launcher script or a separate Playwright headless shell can remain
+unverified. Neither result guarantees startup. Run Doctor for installation issues.
+
+A single launch inherits the saved tab count or uses one, like CLI dry runs
+and MCP previews. Blank startup URLs inherit the preset. The CLI can instead
+prompt for tabs on execution. Advanced settings apply once. Enter `-` to
+ignore an individual saved identity setting for this run. Only Playwright
+offers headless launch. Only Direct accepts the listed Chromium flags.
+
+Open **Presets** with `v` to edit the engine, identity settings, tab count,
+browser, window size and startup URLs for future launches. [Edit launch presets](configuration.md#edit-presets-in-the-tui).
 
 Press `F3` to filter the profile rail by name, ID, or tag. Press `Enter` in
 the filter to focus the matching profiles and `Esc` to clear the filter. Profile
@@ -182,7 +194,23 @@ which profiles can start. **Back** preserves the form. **Launch Batch**
 rechecks the group and requests a fresh review if membership, launch settings,
 or launch eligibility changed. Once a batch begins, an approved profile that changes
 before its turn is skipped. The result shows which profiles started, were
-skipped, or failed.
+skipped, failed or were cancelled. A missing explicit path blocks that target.
+For automatic or alias selection, review installation warnings before proceeding.
+The browser resolves availability at launch. Press `Esc` during a batch to stop
+remaining launches. Wait for the current result. Started sessions stay open.
+
+The inspector distinguishes the profile default, next launch and active session.
+Automation is `disabled` by design in Manual. A stopped profile can show
+`not_initialized`. Wait during startup or shutdown. Only `ready` indicates
+verified control. For `unavailable` or stale state, check Doctor. For `blocked`,
+inspect Tabs if needed, resolve the dialog yourself and close and reopen the
+session. ProfileDock leaves the dialog untouched.
+
+Playwright can finish loading startup pages after the process starts. Check
+the inspector or Show for failed tab indexes and categories. Manual and Direct
+do not report these page results. After `ACCESS_RESTRICTED`, stop automation
+and follow the site's official recovery process. A retained tab can still be
+present. Refresh the list before choosing another target.
 
 Open **Cookies** with `f`. Leave both deletion options off to list cookies
 without confirmation. Choose **Redact values** to hide cookie values. Enter
@@ -215,10 +243,13 @@ to an earlier session, the form refreshes the list and asks you to choose
 again. Close Tab shows the profile and tab in the confirmation.
 
 Read and Screenshot offer **Default tab (0)** for the CLI's first-tab
-behavior, including headless startup when needed. Selecting a specific tab
+behavior, including headless startup for stopped Playwright profiles. Selecting a specific tab
 uses the TUI's session and target checks, so the command preview shows a
 TUI-only notice. If a running controller predates tab selection support,
 close and relaunch the profile. Direct tab actions use the Playwright extra.
+An explicit choice is bound to the session and browser target. A matching title,
+URL or numeric index alone cannot restore a stale choice. Tab revisions are
+opaque. The terminal does not rely on an unverified Direct revision.
 
 Keys: `j`/`k` or `↑`/`↓` navigate, `Enter` runs, `Tab`/`Shift+Tab` switch panes and form fields, `Esc` steps back, `/` filters commands, `t` toggles the dark and light themes, and single letters run commands instantly (`l` list, `s` status, `i` show, `d` doctor, `g` logs, `c` create, `o` launch, `w` close, `r` rename, `e` set-engine, `a` tabs, `p` open-tab, `z` close-tab, `m` read, `K` shot, `f` cookies, `b` backup, `u` restore, `x` delete, `q` quit). `Enter` runs the highlighted command or submits the focused form.
 
@@ -229,7 +260,7 @@ Without the extra (or in scripts/pipes), bare `profiledock` prints the usage sum
 ### Background work and cancellation
 
 - Press `Esc` to dismiss a list, diagnostic result or tab read. For
-  Backup, Restore, Delete and Launch by Tag, use **Back** or `Esc` to leave
+  Launch, Backup, Restore, Delete and Launch by Tag, use **Back** or `Esc` to leave
   a preview without running the operation. Cancel a confirmation to return
   to the form or preview.
 - Once you submit a command, `Esc` can withdraw it while it is still queued.
