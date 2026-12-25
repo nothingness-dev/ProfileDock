@@ -469,3 +469,201 @@ def test_verify_corrupted_archive_raises_backup_error(tmp_path):
 
     with pytest.raises(BackupError, match="corrupted"):
         verify_backup_archive(truncated)
+
+
+def _unreadable_walk(unreadable_names):
+    """Mimic os.walk semantics when listing a directory raises PermissionError.
+
+    Real os.walk calls onerror (if given) and otherwise silently skips the
+    branch. The test environment runs as root, so real permission bits are
+    not reliable; this injects the same error through the same path.
+    """
+    import os as _os
+
+    real_walk = _os.walk
+
+    def fake_walk(top, topdown=True, onerror=None, followlinks=False):
+        if Path(top).name in unreadable_names:
+            error = PermissionError(13, "Permission denied", str(top))
+            if onerror is not None:
+                onerror(error)
+            return
+        for root_dir, directory_names, filenames in real_walk(
+            top, topdown=topdown, onerror=onerror, followlinks=followlinks
+        ):
+            yield root_dir, directory_names, filenames
+            # After the caller had a chance to prune, any unreadable branch
+            # that remains fails to list exactly like real os.walk.
+            for name in list(directory_names):
+                if name in unreadable_names:
+                    directory_names.remove(name)
+                    if onerror is not None:
+                        onerror(PermissionError(13, "Permission denied", str(Path(root_dir) / name)))
+
+    return fake_walk
+
+
+def _profile_with_secret(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "secret").mkdir(parents=True)
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+    return paths, p_data, profile
+
+
+def test_backup_rejects_unreadable_nested_directory(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_failure_preserves_previous_archive_with_force(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    create_backup_archive([profile], paths, out_archive)
+    previous = out_archive.read_bytes()
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive, force=True)
+
+    assert out_archive.read_bytes() == previous
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_encrypted_rejects_unreadable_directory(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive, passphrase="synthetic-passphrase")
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_exclude_cache_skips_unreadable_cache_but_not_other_data(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "Default" / "Cache").mkdir(parents=True)
+    (p_data / "Default" / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "Default" / "Cache" / "data_0").write_text("cache", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        report = create_backup_archive([profile], paths, out_archive, exclude_cache=True)
+    assert report.total_files == 1
+
+    # The same unreadable cache is required data without --exclude-cache.
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        with pytest.raises(BackupError, match="Cache"):
+            create_backup_archive([profile], paths, tmp_path / "out2.tar.gz")
+
+    # Excluding cache never excuses unreadable non-cache data.
+    (p_data / "Default" / "secret").mkdir()
+    (p_data / "Default" / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache", "secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, tmp_path / "out3.tar.gz", exclude_cache=True)
+    assert not (tmp_path / "out3.tar.gz").exists()
+
+
+def test_backup_exclude_cache_skips_unreadable_root_cache(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "Cache").mkdir(parents=True)
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "Cache" / "data_0").write_text("cache", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        report = create_backup_archive([profile], paths, tmp_path / "out.tar.gz", exclude_cache=True)
+    assert report.total_files == 1
+
+
+def test_backup_rejects_file_changed_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def mutating_addfile(self, tarinfo, fileobj=None):
+        result = real_addfile(self, tarinfo, fileobj)
+        if tarinfo.name.endswith("keep.txt"):
+            with (p_data / "keep.txt").open("a", encoding="utf-8") as handle:
+                handle.write("-changed")
+        return result
+
+    with patch.object(tarfile.TarFile, "addfile", mutating_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_rejects_file_deleted_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def deleting_addfile(self, tarinfo, fileobj=None):
+        result = real_addfile(self, tarinfo, fileobj)
+        if tarinfo.name.endswith("keep.txt"):
+            (p_data / "keep.txt").unlink()
+        return result
+
+    with patch.object(tarfile.TarFile, "addfile", deleting_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+
+
+def test_backup_rejects_file_shrinking_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    (p_data / "keep.txt").write_text("x" * 4096, encoding="utf-8")
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def truncating_addfile(self, tarinfo, fileobj=None):
+        if tarinfo.name.endswith("keep.txt"):
+            (p_data / "keep.txt").write_text("x", encoding="utf-8")
+        return real_addfile(self, tarinfo, fileobj)
+
+    with patch.object(tarfile.TarFile, "addfile", truncating_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+
+
+def test_cli_backup_rejects_unreadable_directory(tmp_path):
+    runner.invoke(app, ["--data-root", str(tmp_path), "create", "Work", "--engine", "direct"])
+    paths = DataPaths.from_root(tmp_path)
+    profile_dirs = list(paths.profiles_dir.iterdir())
+    assert len(profile_dirs) == 1
+    p_data = profile_dirs[0] / "browser-data"
+    (p_data / "secret").mkdir(parents=True, exist_ok=True)
+    (p_data / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    out_archive = tmp_path / "cli_out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        result = runner.invoke(
+            app,
+            ["--data-root", str(tmp_path), "backup", "Work", "--output", str(out_archive)],
+        )
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "secret" in result.output
+    assert not out_archive.exists()

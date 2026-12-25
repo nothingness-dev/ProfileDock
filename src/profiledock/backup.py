@@ -144,18 +144,72 @@ def _is_cache_file(rel_path_str: str) -> bool:
     return False
 
 
-def _scan_directory_branch(sub_dir: Path, data_dir: Path, exclude_cache: bool = False) -> list[str]:
+def _stat_identity(stat_result: os.stat_result) -> tuple[int, int, int, int]:
+    return (
+        stat_result.st_dev,
+        stat_result.st_ino,
+        stat_result.st_size,
+        stat_result.st_mtime_ns,
+    )
+
+
+def _profile_context(profile_label: str) -> str:
+    return f" in profile {profile_label}" if profile_label else ""
+
+
+def _scan_directory_branch(
+    sub_dir: Path,
+    data_dir: Path,
+    exclude_cache: bool = False,
+    profile_label: str = "",
+) -> list[str]:
+    # An explicitly excluded cache branch is never entered, so an unreadable
+    # cache cannot fail the backup; every other branch must be fully readable.
+    if exclude_cache and _is_cache_file(sub_dir.relative_to(data_dir).as_posix()):
+        return []
+
+    def _on_walk_error(error: OSError) -> None:
+        failed_path = Path(error.filename) if error.filename else sub_dir
+        raise BackupError(
+            f"could not read profile data directory '{failed_path}'"
+            f"{_profile_context(profile_label)}: {error}. "
+            "Backup stopped so that no incomplete archive is published; "
+            "fix the permissions or close applications using the profile, then retry."
+        ) from error
 
     branch_files: list[str] = []
-    for root_dir, directory_names, filenames in os.walk(sub_dir, followlinks=False):
+    for root_dir, directory_names, filenames in os.walk(sub_dir, followlinks=False, onerror=_on_walk_error):
         root_path = Path(root_dir)
-        for directory_name in list(directory_names):
+        kept_directories: list[str] = []
+        for directory_name in directory_names:
             directory = root_path / directory_name
-            if _is_link(directory) or not directory.is_dir():
+            rel_directory = directory.relative_to(data_dir).as_posix()
+            if exclude_cache and _is_cache_file(rel_directory):
+                continue
+            if _is_link(directory):
                 raise BackupError(f"profile data contains an unsafe directory: {directory}")
+            try:
+                is_directory = directory.is_dir()
+            except OSError as exc:
+                _on_walk_error(exc)
+            if not is_directory:
+                raise BackupError(f"profile data contains an unsafe directory: {directory}")
+            kept_directories.append(directory_name)
+        directory_names[:] = kept_directories
         for fname in sorted(filenames):
             fpath = root_path / fname
-            if _is_link(fpath) or not fpath.is_file():
+            if _is_link(fpath):
+                raise BackupError(f"profile data contains an unsafe file: {fpath}")
+            try:
+                is_file = fpath.is_file()
+            except OSError as exc:
+                raise BackupError(
+                    f"could not read profile data file '{fpath}'"
+                    f"{_profile_context(profile_label)}: {exc}. "
+                    "Backup stopped so that no incomplete archive is published; "
+                    "fix the permissions or close applications using the profile, then retry."
+                ) from exc
+            if not is_file:
                 raise BackupError(f"profile data contains an unsafe file: {fpath}")
             rel_path = fpath.relative_to(data_dir).as_posix()
             if _is_runtime_or_log_file(rel_path):
@@ -166,7 +220,7 @@ def _scan_directory_branch(sub_dir: Path, data_dir: Path, exclude_cache: bool = 
     return branch_files
 
 
-def _collect_profile_files(data_dir: Path, exclude_cache: bool = False) -> list[str]:
+def _collect_profile_files(data_dir: Path, exclude_cache: bool = False, profile_label: str = "") -> list[str]:
     if not data_dir.is_dir() or _is_link(data_dir):
         raise BackupError(f"profile data directory is missing or unsafe: {data_dir}")
 
@@ -186,19 +240,26 @@ def _collect_profile_files(data_dir: Path, exclude_cache: bool = False) -> list[
                     root_files.append(rel_path)
             else:
                 raise BackupError(f"profile data contains an unsafe file: {entry_path}")
+    except BackupError:
+        raise
     except OSError as exc:
-        raise BackupError(f"could not scan profile data directory '{data_dir}': {exc}") from exc
+        raise BackupError(
+            f"could not scan profile data directory '{data_dir}'"
+            f"{_profile_context(profile_label)}: {exc}. "
+            "Backup stopped so that no incomplete archive is published; "
+            "fix the permissions or close applications using the profile, then retry."
+        ) from exc
 
     relative_files = list(root_files)
 
     if len(sub_directories) <= 1:
         for sub_dir in sub_directories:
-            relative_files.extend(_scan_directory_branch(sub_dir, data_dir, exclude_cache))
+            relative_files.extend(_scan_directory_branch(sub_dir, data_dir, exclude_cache, profile_label))
     else:
         max_workers = min(8, len(sub_directories))
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [
-                executor.submit(_scan_directory_branch, sub_dir, data_dir, exclude_cache)
+                executor.submit(_scan_directory_branch, sub_dir, data_dir, exclude_cache, profile_label)
                 for sub_dir in sub_directories
             ]
             for future in as_completed(futures):
@@ -215,7 +276,8 @@ def _archive_profile(
 ) -> tuple[dict[str, Any], BackupProfileResult]:
     p_data_dir = Path(profile.data_dir)
     resolved_data_dir = p_data_dir.resolve()
-    rel_paths = _collect_profile_files(p_data_dir, exclude_cache=exclude_cache)
+    profile_label = f"'{profile.name}' ({profile.id})"
+    rel_paths = _collect_profile_files(p_data_dir, exclude_cache=exclude_cache, profile_label=profile_label)
     files_manifest: dict[str, tuple[int, str]] = {}
     p_bytes = 0
 
@@ -228,7 +290,15 @@ def _archive_profile(
         except ValueError as exc:
             raise BackupError(f"profile data escaped during backup: {fpath}") from exc
         arcname = f"profiles/{profile.id}/browser-data/{rel_path}"
-        tarinfo = tar.gettarinfo(str(fpath), arcname=arcname)
+        try:
+            before = fpath.stat()
+            tarinfo = tar.gettarinfo(str(fpath), arcname=arcname)
+        except OSError as exc:
+            raise BackupError(
+                f"could not read profile data file '{fpath}' in profile {profile_label}: {exc}. "
+                "Backup stopped so that no incomplete archive is published; "
+                "fix the permissions or close applications using the profile, then retry."
+            ) from exc
         if not tarinfo.isreg():
             raise BackupError(f"profile data contains an unsafe file: {fpath}")
         if tarinfo.size > MAX_MEMBER_SIZE_BYTES:
@@ -239,14 +309,36 @@ def _archive_profile(
                 "--exclude-cache or remove the file before backing up."
             )
 
+        changed_message = (
+            f"profile data file '{rel_path}' in profile {profile_label} "
+            f"changed during backup ({fpath}); close the browser and any "
+            "application using the profile, then retry the backup."
+        )
+
         try:
             with fpath.open("rb") as handle:
+                if _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before):
+                    raise BackupError(changed_message)
                 reader = _HashingFileReader(handle)
                 tar.addfile(tarinfo, reader)
                 checksum = reader.hexdigest
                 size = reader.bytes_read
+                try:
+                    after = fpath.stat()
+                except OSError as exc:
+                    raise BackupError(changed_message) from exc
+                if (
+                    size != tarinfo.size
+                    or _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before)
+                    or _stat_identity(after) != _stat_identity(before)
+                ):
+                    raise BackupError(changed_message)
+                # The manifest entry is recorded only after a complete,
+                # stable read of the file.
                 files_manifest[rel_path] = (size, checksum)
                 p_bytes += size
+        except BackupError:
+            raise
         except PermissionError as exc:
             raise FileLockedError(
                 f"cannot read locked file '{fpath}': {exc}. "
@@ -254,6 +346,12 @@ def _archive_profile(
                 "Please ensure all browser processes and background apps are completely closed."
             ) from exc
         except OSError as exc:
+            try:
+                unchanged = _stat_identity(fpath.stat()) == _stat_identity(before)
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                raise BackupError(changed_message) from exc
             raise BackupError(f"cannot read profile data file '{fpath}': {exc}") from exc
 
         if committed_bytes + p_bytes > MAX_TOTAL_EXTRACT_BYTES:

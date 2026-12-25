@@ -121,8 +121,17 @@ def plan_backup(
     for profile in profiles:
         plan.targets[profile.id] = (profile.identity, profile.name)
         _active(plan, paths, profile)
-        files = _collect_profile_files(Path(profile.data_dir), exclude_cache)
-        sizes = [(Path(profile.data_dir) / relative).stat().st_size for relative in files]
+        try:
+            files = _collect_profile_files(
+                Path(profile.data_dir),
+                exclude_cache,
+                profile_label=f"'{profile.name}' ({profile.id})",
+            )
+            sizes = [(Path(profile.data_dir) / relative).stat().st_size for relative in files]
+        except Exception as exc:  # unreadable or changing profile data blocks the plan
+            plan.blockers.append(str(exc))
+            files = []
+            sizes = []
         if any(size > MAX_MEMBER_SIZE_BYTES for size in sizes):
             plan.blockers.append(f"profile '{profile.id}' exceeds the per-file restore size limit")
         total += sum(sizes)

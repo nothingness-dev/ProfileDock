@@ -88,6 +88,7 @@ Backup guarantees:
 - Includes every accepted browser-data file with size and SHA-256 checksum.
 - Excludes runtime state, controller errors, logs, and temporary files.
 - Rejects symlinks, junctions, reparse points, unsafe output locations, and changing source trees.
+- Fails closed when profile data cannot be read: an unreadable directory or file, or a file deleted or changed during backup, stops the operation with an actionable error and no incomplete archive is published; an existing destination archive is preserved, including with `--force`. Directories explicitly excluded with `--exclude-cache` are not scanned, so an unreadable excluded cache does not fail the backup.
 - Writes to a temporary archive, reopens and verifies it, then publishes the complete archive. Without `--force`, a destination created during archiving is never replaced; `--force` permits atomic replacement.
 
 Unforced publication uses a rename that refuses replacement on Windows and
@@ -126,7 +127,7 @@ encrypted archives in memory when needed. Migration previews compare existing
 data before reporting a skip and include the exact source directories and
 metadata selected by `--remove-source`. Backup previews inventory file counts
 and uncompressed sizes, honoring `--exclude-cache`, rather than building an
-archive; they do not establish file readability or compressed/encrypted size.
+archive; an unreadable profile directory is reported as a blocker, but previews do not establish per-file readability or compressed/encrypted size.
 
 A preview does not acquire locks or reserve IDs, paths, or runtime state.
 `ready: true` describes the inspected preconditions, not a guarantee that a
