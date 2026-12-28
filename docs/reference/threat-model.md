@@ -75,6 +75,7 @@ Protections:
 - Malformed or ambiguous runtime state fails closed for destructive mutation.
 - Direct and Playwright active-state checks use engine-specific verification instead of trusting a generic PID field.
 - Runtime state is excluded from profile backup archives.
+- [Backup source checks](../guides/data-management.md#source-consistency-and-recovery) compare two inventories and re-read required content after archive preparation. The metadata lock coordinates publication with metadata writers. It cannot freeze browser files or prevent an external writer from changing a path after its last check.
 - Direct-engine DevTools endpoints bind to loopback, use an ephemeral port, and are only consulted when the runtime state records that port for a live, identity-verified profile process.
 
 Residual risks:

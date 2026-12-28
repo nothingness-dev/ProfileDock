@@ -96,7 +96,8 @@ def plan_backup(
     *,
     exact: bool = False,
 ) -> OperationPlan:
-    from .backup import _collect_profile_files, validate_backup_output
+    from .backup import BackupError, _collect_profile_files, validate_backup_output
+    from .redaction import redact_sensitive_data
     from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES
 
     if all_profiles == (identifier is not None):
@@ -121,8 +122,16 @@ def plan_backup(
     for profile in profiles:
         plan.targets[profile.id] = (profile.identity, profile.name)
         _active(plan, paths, profile)
-        files = _collect_profile_files(Path(profile.data_dir), exclude_cache)
-        sizes = [(Path(profile.data_dir) / relative).stat().st_size for relative in files]
+        try:
+            inventory = _collect_profile_files(
+                Path(profile.data_dir),
+                exclude_cache,
+                profile_label=f"'{profile.name}' ({profile.id})",
+            )
+            sizes = [stamp.size for stamp in inventory.files.values()]
+        except (BackupError, OSError) as exc:
+            plan.blockers.append(redact_sensitive_data(str(exc)))
+            sizes = []
         if any(size > MAX_MEMBER_SIZE_BYTES for size in sizes):
             plan.blockers.append(f"profile '{profile.id}' exceeds the per-file restore size limit")
         total += sum(sizes)
@@ -133,7 +142,7 @@ def plan_backup(
                 "name": profile.name,
                 "source": profile.data_dir,
                 "target": str(destination),
-                "files": len(files),
+                "files": len(sizes),
                 "bytes": sum(sizes),
                 "replace_output": destination.exists(),
                 "exclude_cache": exclude_cache,

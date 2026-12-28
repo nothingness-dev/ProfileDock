@@ -2,18 +2,18 @@ import gzip
 import io
 import json
 import os
+import stat
 import sys
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, NamedTuple
 from uuid import uuid4
 
 from .data_root import DataPaths, DataRootError, _is_link, ensure_within_root, validate_path_component
-from .fsops import sha256_file
 from .models import Profile, utc_now
 from .process_manager import is_active_for_mutation
 from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES, ArchiveProfileResult
@@ -94,17 +94,6 @@ class _HashingFileReader:
         return self._hasher.hexdigest()
 
 
-def _hash_file(path: Path) -> str:
-    try:
-        return sha256_file(path)
-    except PermissionError as exc:
-        raise FileLockedError(
-            f"cannot read locked file '{path}': {exc}. "
-            "A background browser process or application may still be holding the file open. "
-            "Please ensure all browser processes and background apps are completely closed."
-        ) from exc
-
-
 def _is_runtime_or_log_file(rel_path_str: str) -> bool:
     name = Path(rel_path_str).name
     if name in ("running.json", "controller.error", "profiles.lock"):
@@ -144,82 +133,159 @@ def _is_cache_file(rel_path_str: str) -> bool:
     return False
 
 
-def _scan_directory_branch(sub_dir: Path, data_dir: Path, exclude_cache: bool = False) -> list[str]:
+class _FileStamp(NamedTuple):
+    device: int
+    inode: int
+    mode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
 
-    branch_files: list[str] = []
-    for root_dir, directory_names, filenames in os.walk(sub_dir, followlinks=False):
-        root_path = Path(root_dir)
-        for directory_name in list(directory_names):
-            directory = root_path / directory_name
-            if _is_link(directory) or not directory.is_dir():
-                raise BackupError(f"profile data contains an unsafe directory: {directory}")
-        for fname in sorted(filenames):
-            fpath = root_path / fname
-            if _is_link(fpath) or not fpath.is_file():
-                raise BackupError(f"profile data contains an unsafe file: {fpath}")
-            rel_path = fpath.relative_to(data_dir).as_posix()
-            if _is_runtime_or_log_file(rel_path):
+
+def _stat_identity(info: os.stat_result) -> _FileStamp:
+    return _FileStamp(
+        info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    )
+
+
+@dataclass
+class _Inventory:
+    files: dict[str, _FileStamp] = field(default_factory=dict)
+    directories: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+
+    def directory(self, path: Path, relative: str) -> None:
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or _is_link(path):
+            raise BackupError(f"profile data contains an unsafe directory: {path}")
+        # Excluded children can legitimately change a parent's timestamps.
+        self.directories[relative] = (info.st_dev, info.st_ino, info.st_mode)
+
+    def file(self, path: Path, relative: str, exclude_cache: bool) -> None:
+        if _is_link(path):
+            raise BackupError(f"profile data contains an unsafe file: {path}")
+        if _is_runtime_or_log_file(relative) or (exclude_cache and _is_cache_file(relative)):
+            return
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise BackupError(f"profile data contains an unsafe file: {path}")
+        self.files[relative] = _stat_identity(info)
+
+    def merge(self, branch: "_Inventory") -> None:
+        self.files.update(branch.files)
+        self.directories.update(branch.directories)
+
+
+def _profile_context(profile_label: str) -> str:
+    return f" in profile {profile_label}" if profile_label else ""
+
+
+def _scan_directory_branch(sub_dir: Path, data_dir: Path, exclude_cache: bool) -> _Inventory:
+    def fail(error: OSError) -> None:
+        raise error
+
+    branch = _Inventory()
+    for root, directories, files in os.walk(sub_dir, followlinks=False, onerror=fail):
+        parent = Path(root)
+        kept = []
+        for name in directories:
+            child = parent / name
+            relative = child.relative_to(data_dir).as_posix()
+            if exclude_cache and _is_cache_file(relative):
                 continue
-            if exclude_cache and _is_cache_file(rel_path):
-                continue
-            branch_files.append(rel_path)
-    return branch_files
+            branch.directory(child, relative)
+            kept.append(name)
+        directories[:] = kept
+        for name in files:
+            path = parent / name
+            branch.file(path, path.relative_to(data_dir).as_posix(), exclude_cache)
+    return branch
 
 
-def _collect_profile_files(data_dir: Path, exclude_cache: bool = False) -> list[str]:
-    if not data_dir.is_dir() or _is_link(data_dir):
-        raise BackupError(f"profile data directory is missing or unsafe: {data_dir}")
-
-    sub_directories: list[Path] = []
-    root_files: list[str] = []
-
+def _collect_profile_files(
+    data_dir: Path, exclude_cache: bool = False, profile_label: str = ""
+) -> _Inventory:
+    inventory = _Inventory()
+    branches = []
     try:
-        for entry in os.scandir(data_dir):
-            entry_path = Path(entry.path)
-            if _is_link(entry_path):
-                raise BackupError(f"profile data contains an unsafe file: {entry_path}")
-            if entry.is_dir(follow_symlinks=False):
-                sub_directories.append(entry_path)
-            elif entry.is_file(follow_symlinks=False):
-                rel_path = entry_path.relative_to(data_dir).as_posix()
-                if not _is_runtime_or_log_file(rel_path) and not (exclude_cache and _is_cache_file(rel_path)):
-                    root_files.append(rel_path)
-            else:
-                raise BackupError(f"profile data contains an unsafe file: {entry_path}")
+        inventory.directory(data_dir, ".")
+        with os.scandir(data_dir) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if exclude_cache and _is_cache_file(entry.name):
+                    if _is_link(path):
+                        raise BackupError(f"profile data contains an unsafe file: {path}")
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    inventory.directory(path, entry.name)
+                    branches.append(path)
+                else:
+                    inventory.file(path, entry.name, exclude_cache)
+
+        if len(branches) <= 1:
+            for branch in branches:
+                inventory.merge(_scan_directory_branch(branch, data_dir, exclude_cache))
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(branches))) as executor:
+                futures = [
+                    executor.submit(_scan_directory_branch, branch, data_dir, exclude_cache)
+                    for branch in branches
+                ]
+                for future in as_completed(futures):
+                    inventory.merge(future.result())
     except OSError as exc:
-        raise BackupError(f"could not scan profile data directory '{data_dir}': {exc}") from exc
+        raise BackupError(
+            f"could not read profile data directory '{exc.filename or data_dir}'"
+            f"{_profile_context(profile_label)}. Check permissions and close applications using the profile."
+        ) from exc
+    return inventory
 
-    relative_files = list(root_files)
 
-    if len(sub_directories) <= 1:
-        for sub_dir in sub_directories:
-            relative_files.extend(_scan_directory_branch(sub_dir, data_dir, exclude_cache))
-    else:
-        max_workers = min(8, len(sub_directories))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(_scan_directory_branch, sub_dir, data_dir, exclude_cache)
-                for sub_dir in sub_directories
-            ]
-            for future in as_completed(futures):
-                relative_files.extend(future.result())
-
-    return sorted(relative_files)
+def _recheck_contents(profile: Profile, inventory: _Inventory, manifest: dict[str, Any]) -> None:
+    """Stream the sources once more, including on filesystems with coarse timestamps."""
+    root = Path(profile.data_dir)
+    message = (
+        f"Profile {profile.id} data changed or became unreadable during backup. "
+        "Close the browser, check permissions and retry."
+    )
+    try:
+        resolved = root.resolve(strict=True)
+        for relative, expected in inventory.files.items():
+            path = root / relative
+            if (
+                _stat_identity(path.lstat()) != expected
+                or _is_link(path)
+                or not path.resolve(strict=True).is_relative_to(resolved)
+            ):
+                raise BackupError(message)
+            with path.open("rb") as handle:
+                if _stat_identity(os.fstat(handle.fileno())) != expected:
+                    raise BackupError(message)
+                reader = _HashingFileReader(handle)
+                while reader.bytes_read < expected.size:
+                    if not reader.read(min(1024 * 1024, expected.size - reader.bytes_read)):
+                        raise BackupError(message)
+                if (
+                    _stat_identity(os.fstat(handle.fileno())) != expected
+                    or reader.hexdigest != manifest["files"][relative]["sha256"]
+                ):
+                    raise BackupError(message)
+    except OSError as exc:
+        raise BackupError(message) from exc
 
 
 def _archive_profile(
     tar: tarfile.TarFile,
     profile: Profile,
-    exclude_cache: bool,
+    inventory: _Inventory,
     committed_bytes: int,
 ) -> tuple[dict[str, Any], BackupProfileResult]:
     p_data_dir = Path(profile.data_dir)
     resolved_data_dir = p_data_dir.resolve()
-    rel_paths = _collect_profile_files(p_data_dir, exclude_cache=exclude_cache)
+    profile_label = f"'{profile.name}' ({profile.id})"
     files_manifest: dict[str, tuple[int, str]] = {}
     p_bytes = 0
 
-    for rel_path in rel_paths:
+    for rel_path in sorted(inventory.files):
         fpath = p_data_dir / rel_path
         if _is_link(fpath) or not fpath.is_file():
             raise BackupError(f"profile data changed to an unsafe file during backup: {fpath}")
@@ -228,7 +294,15 @@ def _archive_profile(
         except ValueError as exc:
             raise BackupError(f"profile data escaped during backup: {fpath}") from exc
         arcname = f"profiles/{profile.id}/browser-data/{rel_path}"
-        tarinfo = tar.gettarinfo(str(fpath), arcname=arcname)
+        try:
+            before = fpath.stat()
+            tarinfo = tar.gettarinfo(str(fpath), arcname=arcname)
+        except OSError as exc:
+            raise BackupError(
+                f"could not read profile data file '{fpath}' in profile {profile_label}. "
+                "Backup stopped so that no incomplete archive is published; "
+                "fix the permissions or close applications using the profile, then retry."
+            ) from exc
         if not tarinfo.isreg():
             raise BackupError(f"profile data contains an unsafe file: {fpath}")
         if tarinfo.size > MAX_MEMBER_SIZE_BYTES:
@@ -239,22 +313,54 @@ def _archive_profile(
                 "--exclude-cache or remove the file before backing up."
             )
 
+        changed_message = (
+            f"profile data file '{rel_path}' in profile {profile_label} "
+            f"changed during backup ({fpath}); close the browser and any "
+            "application using the profile, then retry the backup."
+        )
+
         try:
+            if _stat_identity(before) != inventory.files[rel_path]:
+                raise BackupError(changed_message)
             with fpath.open("rb") as handle:
+                if _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before):
+                    raise BackupError(changed_message)
                 reader = _HashingFileReader(handle)
                 tar.addfile(tarinfo, reader)
                 checksum = reader.hexdigest
                 size = reader.bytes_read
+                try:
+                    after = fpath.stat()
+                except OSError as exc:
+                    raise BackupError(changed_message) from exc
+                if (
+                    size != tarinfo.size
+                    or _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before)
+                    or _stat_identity(after) != _stat_identity(before)
+                ):
+                    raise BackupError(changed_message)
+                # The manifest entry is recorded only after a complete,
+                # stable read of the file.
                 files_manifest[rel_path] = (size, checksum)
                 p_bytes += size
+        except BackupError:
+            raise
         except PermissionError as exc:
             raise FileLockedError(
-                f"cannot read locked file '{fpath}': {exc}. "
+                f"cannot read locked file '{fpath}'. "
                 "A background browser process or application may still be holding the file open. "
                 "Please ensure all browser processes and background apps are completely closed."
             ) from exc
         except OSError as exc:
-            raise BackupError(f"cannot read profile data file '{fpath}': {exc}") from exc
+            try:
+                unchanged = _stat_identity(fpath.stat()) == _stat_identity(before)
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                raise BackupError(changed_message) from exc
+            raise BackupError(
+                f"cannot read profile data file '{fpath}'. Check permissions and disk space, then retry."
+            ) from exc
 
         if committed_bytes + p_bytes > MAX_TOTAL_EXTRACT_BYTES:
             raise BackupError(
@@ -572,7 +678,12 @@ def create_backup_archive(
                 "All profiles must be stopped before creating a backup."
             )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    def inventory_for(profile: Profile) -> _Inventory:
+        return _collect_profile_files(
+            Path(profile.data_dir), exclude_cache, f"'{profile.name}' ({profile.id})"
+        )
+
+    inventories = [inventory_for(profile) for profile in profiles]
     temp_archive = out_path.with_name(f".backup_tmp_{uuid4().hex[:12]}.tar.gz")
 
     created_timestamp = utc_now()
@@ -583,9 +694,10 @@ def create_backup_archive(
     grand_total_bytes = 0
 
     try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(temp_archive, "w:gz") as tar:
-            for p in profiles:
-                profile_info, result = _archive_profile(tar, p, exclude_cache, grand_total_bytes)
+            for p, inventory in zip(profiles, inventories, strict=True):
+                profile_info, result = _archive_profile(tar, p, inventory, grand_total_bytes)
                 manifest_profiles.append(profile_info)
                 grand_total_files += result.file_count
                 grand_total_bytes += result.total_bytes
@@ -607,12 +719,6 @@ def create_backup_archive(
             tar_info.mtime = int(time.time())
             tar.addfile(tar_info, io.BytesIO(manifest_bytes))
 
-        for p in profiles:
-            if is_active_for_mutation(p.data_dir, data_paths.runtime_dir / p.id):
-                raise ProfileNotStoppedError(
-                    f"cannot finalize backup because profile '{p.name}' ({p.id}) became active"
-                )
-
         _verify_archive_structure(temp_archive)
 
         resolved_passphrase = passphrase
@@ -632,6 +738,20 @@ def create_backup_archive(
                 )
             encrypted = encrypt_payload(temp_archive.read_bytes(), resolved_passphrase)
             temp_archive.write_bytes(encrypted)
+            del encrypted
+
+        # Finish expensive reads for every profile before the last metadata sweep.
+        for p, inventory, manifest in zip(profiles, inventories, manifest_profiles, strict=True):
+            _recheck_contents(p, inventory, manifest)
+        for p, inventory in zip(profiles, inventories, strict=True):
+            if inventory_for(p) != inventory:
+                raise BackupError(f"Profile {p.id} data changed during backup. Close the browser and retry.")
+
+        for p in profiles:
+            if is_active_for_mutation(p.data_dir, data_paths.runtime_dir / p.id):
+                raise ProfileNotStoppedError(
+                    f"cannot finalize backup because profile '{p.name}' ({p.id}) became active"
+                )
 
         if validate_backup_output(data_paths, out_path, force) != out_path:
             raise BackupError("backup output path changed during archive creation")
@@ -639,8 +759,8 @@ def create_backup_archive(
             from .storage import load_metadata, metadata_lock
 
             with metadata_lock(data_paths.profiles_file):
-                current = {p.id: p.identity for p in load_metadata(data_paths.profiles_file).profiles}
-                if any(current.get(p.id) != p.identity for p in profiles):
+                current = {p.id: p for p in load_metadata(data_paths.profiles_file).profiles}
+                if any(current.get(p.id) != p for p in profiles):
                     raise BackupError(
                         "Profile changed during backup. Review the selection again.", "conflict"
                     )
@@ -648,11 +768,15 @@ def create_backup_archive(
         else:
             _publish_backup_archive(temp_archive, out_path, force)
 
-    except Exception:
+    except Exception as exc:
         try:
             temp_archive.unlink(missing_ok=True)
         except OSError:
             pass
+        if isinstance(exc, (OSError, tarfile.TarError, EOFError)):
+            raise BackupError(
+                "Could not write or verify the backup. Check permissions and disk space."
+            ) from exc
         raise
 
     return BackupReport(

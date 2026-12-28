@@ -86,9 +86,33 @@ Backup guarantees:
 - Refuses active or starting profiles.
 - Preserves IDs, names, timestamps, engines, and launch configurations.
 - Includes every accepted browser-data file with size and SHA-256 checksum.
-- Excludes runtime state, controller errors, logs, and temporary files.
-- Rejects symlinks, junctions, reparse points, unsafe output locations, and changing source trees.
-- Writes to a temporary archive, reopens and verifies it, then publishes the complete archive. Without `--force`, a destination created during archiving is never replaced; `--force` permits atomic replacement.
+- Excludes files named `running.json`, `controller.error`, `profiles.lock` and files ending in `.tmp`. Ordinary browser files ending in `.log` can contain required data and are included. ProfileDock's own logs live outside the source tree.
+- Rejects unsafe links and inaccessible required directories or files. With `--exclude-cache`, excluded cache directories are pruned before traversal. Changes confined to excluded entries do not invalidate a backup.
+- Writes a temporary archive, verifies its structure and optionally encrypts it before final source checks. A detected source failure aborts the entire operation and preserves an existing destination even with `--force`.
+
+### Source consistency and recovery
+
+CLI, terminal and MCP backups inventory all selected profiles before writing the
+first member. The writer checks file identity, size and timestamps against that
+inventory and checks the open handle before and after reading. After archive
+verification and any encryption, it streams the required files a second time
+to compare their SHA-256 digests with the manifest. This costs another read of
+the included data and can catch same-size edits even with coarse timestamps.
+
+A second inventory compares required paths, file metadata and directory
+identities, including the root and empty directories. Directory timestamps
+are ignored because excluded files can change them. Empty directory identity
+is checked during backup but the archive still stores files only. Runtime
+activity and the destination are checked again. Selected profile metadata
+is compared under the metadata lock at publication. Changes to unrelated
+profiles do not invalidate the selection.
+
+These checks cannot provide a filesystem snapshot. Changes between checks
+or after the final check can escape detection, especially on network storage
+with cached metadata or weak file identities. Stop the browser and other
+writers, pause sync and check permissions before retrying a failed backup.
+Run `profiledock verify` on the resulting archive. Use a filesystem snapshot
+when a single point in time across all files is required.
 
 Unforced publication uses a rename that refuses replacement on Windows and
 exclusive hard-link creation on POSIX. A filesystem that cannot support the
@@ -126,7 +150,7 @@ encrypted archives in memory when needed. Migration previews compare existing
 data before reporting a skip and include the exact source directories and
 metadata selected by `--remove-source`. Backup previews inventory file counts
 and uncompressed sizes, honoring `--exclude-cache`, rather than building an
-archive; they do not establish file readability or compressed/encrypted size.
+archive; an unreadable profile directory is reported as a blocker, but previews do not establish per-file readability or compressed/encrypted size.
 
 A preview does not acquire locks or reserve IDs, paths, or runtime state.
 `ready: true` describes the inspected preconditions, not a guarantee that a

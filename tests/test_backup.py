@@ -469,3 +469,462 @@ def test_verify_corrupted_archive_raises_backup_error(tmp_path):
 
     with pytest.raises(BackupError, match="corrupted"):
         verify_backup_archive(truncated)
+
+
+def _unreadable_walk(unreadable_names):
+    """Mimic os.walk semantics when listing a directory raises PermissionError.
+
+    Real os.walk calls onerror (if given) and otherwise silently skips the
+    branch. The test environment runs as root, so real permission bits are
+    not reliable; this injects the same error through the same path.
+    """
+    import os as _os
+
+    real_walk = _os.walk
+
+    def fake_walk(top, topdown=True, onerror=None, followlinks=False):
+        if Path(top).name in unreadable_names:
+            error = PermissionError(13, "Permission denied", str(top))
+            if onerror is not None:
+                onerror(error)
+            return
+        for root_dir, directory_names, filenames in real_walk(
+            top, topdown=topdown, onerror=onerror, followlinks=followlinks
+        ):
+            yield root_dir, directory_names, filenames
+            # After the caller had a chance to prune, any unreadable branch
+            # that remains fails to list exactly like real os.walk.
+            for name in list(directory_names):
+                if name in unreadable_names:
+                    directory_names.remove(name)
+                    if onerror is not None:
+                        onerror(PermissionError(13, "Permission denied", str(Path(root_dir) / name)))
+
+    return fake_walk
+
+
+def _profile_with_secret(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "secret").mkdir(parents=True)
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+    return paths, p_data, profile
+
+
+def test_backup_rejects_unreadable_nested_directory(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_failure_preserves_previous_archive_with_force(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    create_backup_archive([profile], paths, out_archive)
+    previous = out_archive.read_bytes()
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive, force=True)
+
+    assert out_archive.read_bytes() == previous
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_encrypted_rejects_unreadable_directory(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, out_archive, passphrase="synthetic-passphrase")
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_exclude_cache_skips_unreadable_cache_but_not_other_data(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "Default" / "Cache").mkdir(parents=True)
+    (p_data / "Default" / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "Default" / "Cache" / "data_0").write_text("cache", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+    out_archive = tmp_path / "out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        report = create_backup_archive([profile], paths, out_archive, exclude_cache=True)
+    assert report.total_files == 1
+
+    # The same unreadable cache is required data without --exclude-cache.
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        with pytest.raises(BackupError, match="Cache"):
+            create_backup_archive([profile], paths, tmp_path / "out2.tar.gz")
+
+    # Excluding cache never excuses unreadable non-cache data.
+    (p_data / "Default" / "secret").mkdir()
+    (p_data / "Default" / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache", "secret"})):
+        with pytest.raises(BackupError, match="secret"):
+            create_backup_archive([profile], paths, tmp_path / "out3.tar.gz", exclude_cache=True)
+    assert not (tmp_path / "out3.tar.gz").exists()
+
+
+def test_backup_exclude_cache_skips_unreadable_root_cache(tmp_path):
+    paths = make_paths(tmp_path)
+    p_data = paths.profiles_dir / "p1" / "browser-data"
+    (p_data / "Cache").mkdir(parents=True)
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    (p_data / "Cache" / "data_0").write_text("cache", encoding="utf-8")
+    profile = Profile("p1", "Work", "2026-01-01T00:00:00+00:00", str(p_data), engine="direct")
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"Cache"})):
+        report = create_backup_archive([profile], paths, tmp_path / "out.tar.gz", exclude_cache=True)
+    assert report.total_files == 1
+
+
+def test_backup_rejects_file_changed_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def mutating_addfile(self, tarinfo, fileobj=None):
+        result = real_addfile(self, tarinfo, fileobj)
+        if tarinfo.name.endswith("keep.txt"):
+            with (p_data / "keep.txt").open("a", encoding="utf-8") as handle:
+                handle.write("-changed")
+        return result
+
+    with patch.object(tarfile.TarFile, "addfile", mutating_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+    assert list(tmp_path.glob(".backup_tmp_*")) == []
+
+
+def test_backup_rejects_file_deleted_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def deleting_addfile(self, tarinfo, fileobj=None):
+        result = real_addfile(self, tarinfo, fileobj)
+        if tarinfo.name.endswith("keep.txt"):
+            (p_data / "keep.txt").unlink()
+        return result
+
+    with patch.object(tarfile.TarFile, "addfile", deleting_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+
+
+def test_backup_rejects_file_shrinking_during_backup(tmp_path):
+    paths, p_data, profile = _profile_with_secret(tmp_path)
+    (p_data / "keep.txt").write_text("x" * 4096, encoding="utf-8")
+    out_archive = tmp_path / "out.tar.gz"
+    real_addfile = tarfile.TarFile.addfile
+
+    def truncating_addfile(self, tarinfo, fileobj=None):
+        if tarinfo.name.endswith("keep.txt"):
+            (p_data / "keep.txt").write_text("x", encoding="utf-8")
+        return real_addfile(self, tarinfo, fileobj)
+
+    with patch.object(tarfile.TarFile, "addfile", truncating_addfile):
+        with pytest.raises(BackupError, match="changed during backup"):
+            create_backup_archive([profile], paths, out_archive)
+
+    assert not out_archive.exists()
+
+
+def test_cli_backup_rejects_unreadable_directory(tmp_path):
+    runner.invoke(app, ["--data-root", str(tmp_path), "create", "Work", "--engine", "direct"])
+    paths = DataPaths.from_root(tmp_path)
+    profile_dirs = list(paths.profiles_dir.iterdir())
+    assert len(profile_dirs) == 1
+    p_data = profile_dirs[0] / "browser-data"
+    (p_data / "secret").mkdir(parents=True, exist_ok=True)
+    (p_data / "secret" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    (p_data / "keep.txt").write_text("keep", encoding="utf-8")
+    out_archive = tmp_path / "cli_out.tar.gz"
+
+    with patch("profiledock.backup.os.walk", _unreadable_walk({"secret"})):
+        result = runner.invoke(
+            app,
+            ["--data-root", str(tmp_path), "backup", "Work", "--output", str(out_archive)],
+        )
+
+    assert result.exit_code != EXIT_SUCCESS
+    assert "secret" in result.output
+    assert not out_archive.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "add",
+        "delete",
+        "rename",
+        "replace",
+        "same-size",
+        "truncate",
+        "extend",
+        "mkdir",
+        "rmdir",
+        "replace-dir",
+        "file-to-dir",
+        "dir-to-file",
+        "root",
+    ],
+)
+def test_late_source_changes_preserve_previous_backup(tmp_path, monkeypatch, change):
+    import os
+
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    empty = root / "secret" / "empty"
+    empty.mkdir()
+    src = root / "keep.txt"
+    out = tmp_path / "previous.tar.gz"
+    unrelated = tmp_path / ".backup_tmp_unrelated.tar.gz"
+    unrelated.write_bytes(b"unrelated")
+    create_backup_archive([profile], paths, out)
+    previous = out.read_bytes()
+    verify = backup._verify_archive_structure
+
+    def mutate(path):
+        verify(path)
+        if change == "add":
+            (root / "new").write_bytes(b"new")
+        elif change == "delete":
+            src.unlink()
+        elif change == "rename":
+            src.rename(root / "renamed")
+        elif change == "replace":
+            src.rename(tmp_path / "old")
+            src.write_bytes(b"keep")
+        elif change == "same-size":
+            stamp = src.stat()
+            src.write_bytes(b"edit")
+            os.utime(src, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        elif change == "truncate":
+            src.write_bytes(b"")
+        elif change == "extend":
+            src.write_bytes(b"extended")
+        elif change == "mkdir":
+            (empty / "new").mkdir()
+        elif change == "rmdir":
+            empty.rmdir()
+        elif change == "replace-dir":
+            empty.rename(tmp_path / "old")
+            empty.mkdir()
+        elif change == "file-to-dir":
+            src.unlink()
+            src.mkdir()
+        elif change == "dir-to-file":
+            empty.rmdir()
+            empty.touch()
+        else:
+            root.rename(tmp_path / "old")
+            root.mkdir()
+            for item in (tmp_path / "old").iterdir():
+                item.rename(root / item.name)
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", mutate)
+    with pytest.raises(BackupError):
+        create_backup_archive([profile], paths, out, force=True)
+    assert out.read_bytes() == previous
+    assert list(tmp_path.glob(".backup_tmp_*")) == [unrelated]
+    assert unrelated.read_bytes() == b"unrelated"
+    backup.verify_backup_archive(out)
+
+
+@pytest.mark.parametrize("phase", ["before-read", "after-read", "later-profile", "encryption", "active"])
+def test_backup_all_rejects_changed_sources(tmp_path, monkeypatch, phase):
+    from profiledock import backup, crypto
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    other = paths.profiles_dir / "p2" / "browser-data"
+    other.mkdir(parents=True)
+    (other / "last").touch()
+    second = Profile("p2", "Other", profile.created_at, str(other), engine="manual")
+    add = tarfile.TarFile.addfile
+    encrypt = crypto.encrypt_payload
+    out = tmp_path / "out.tar.gz"
+
+    def intercept(tar, info, *args, **kwargs):
+        add(tar, info, *args, **kwargs)
+        if phase == "before-read" and info.name.endswith("/keep.txt"):
+            (root / "secret" / "hidden.txt").write_bytes(b"updated")
+        if (phase == "after-read" and info.name.endswith("/hidden.txt")) or (
+            phase == "later-profile" and info.name.endswith("/last")
+        ):
+            (root / "keep.txt").unlink()
+
+    def late_encrypt(*args, **kwargs):
+        encrypted = encrypt(*args, **kwargs)
+        if phase == "active":
+            monkeypatch.setattr(backup, "is_active_for_mutation", lambda *_: True)
+        else:
+            (root / "late").touch()
+        return encrypted
+
+    monkeypatch.setattr(tarfile.TarFile, "addfile", intercept)
+    monkeypatch.setattr(crypto, "encrypt_payload", late_encrypt)
+    with pytest.raises(ProfileNotStoppedError if phase == "active" else BackupError):
+        create_backup_archive(
+            [profile, second],
+            paths,
+            out,
+            passphrase="synthetic" if phase in ("encryption", "active") else None,
+        )
+    assert not out.exists()
+    assert not list(tmp_path.glob(".backup_tmp_*"))
+
+
+def test_excluded_changes_do_not_invalidate_required_files(tmp_path, monkeypatch):
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    (root / "Cache").mkdir()
+    (root / "running.json").touch()
+    (root / "CacheNotes.log").write_text("required")
+    nested = root / "secret" / "Code Cache"
+    nested.mkdir()
+    verify = backup._verify_archive_structure
+
+    def mutate(path):
+        verify(path)
+        (root / "Cache").rmdir()
+        (root / "running.json").unlink()
+        (root / "controller.error").touch()
+        (nested / "new").touch()
+        (root / "secret" / "session.tmp").touch()
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", mutate)
+    out = tmp_path / "safe.tar.gz"
+    assert create_backup_archive([profile], paths, out, exclude_cache=True).total_files == 3
+    backup.verify_backup_archive(out)
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_backup_revalidates_metadata(tmp_path, monkeypatch, as_json):
+    from profiledock import backup
+    from profiledock.profile_manager import ProfileManager
+
+    paths = make_paths(tmp_path)
+    manager = ProfileManager(paths)
+    profile = manager.create("Work", engine="manual")
+    out = tmp_path / "archive.tar.gz"
+    verify = backup._verify_archive_structure
+
+    def rename(path):
+        verify(path)
+        manager.rename(profile.id, "New")
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", rename)
+    args = ["--data-root", str(tmp_path), "backup", "Work", "-o", str(out)]
+    result = runner.invoke(app, args + (["--json"] if as_json else []))
+    assert result.exit_code != 0 and "changed during backup" in result.output
+    assert result.exit_code == 1 and result.stderr.startswith("Error [storage_error]")
+    if as_json:
+        assert result.stdout == ""
+    assert manager.get(profile.id).name == "New" and not out.exists()
+
+
+def test_backup_preview_only_catches_expected_scan_errors(tmp_path):
+    from profiledock import backup
+    from profiledock.operation_plans import plan_backup
+    from profiledock.profile_manager import ProfileManager
+
+    paths = make_paths(tmp_path)
+    profile = ProfileManager(paths).create("Work", engine="direct")
+    out = tmp_path / "archive.tar.gz"
+    before = paths.profiles_file.read_bytes()
+    with patch.object(backup, "_collect_profile_files", side_effect=BackupError("Bearer synthetic-secret")):
+        plan = plan_backup(paths, profile.id, False, out)
+        assert plan.blockers and "synthetic-secret" not in str(plan.blockers)
+    with patch.object(backup, "_collect_profile_files", side_effect=TypeError("defect")):
+        with pytest.raises(TypeError, match="defect"):
+            plan_backup(paths, profile.id, False, out)
+    assert paths.profiles_file.read_bytes() == before and not out.exists()
+
+
+def test_final_checksum_rejects_changes_with_indistinguishable_stamps(tmp_path, monkeypatch):
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    verify = backup._verify_archive_structure
+    stamp = backup._stat_identity
+
+    def mutate(path):
+        verify(path)
+        (root / "keep.txt").write_bytes(b"edit")
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", mutate)
+    monkeypatch.setattr(backup, "_stat_identity", lambda info: stamp(info)._replace(mtime_ns=0, ctime_ns=0))
+    out = tmp_path / "out.tar.gz"
+    with pytest.raises(BackupError, match="changed"):
+        create_backup_archive([profile], paths, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("target", ["root", "nested", "required"])
+def test_backup_rejects_late_permissions_loss(tmp_path, monkeypatch, target):
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    (root / "parallel").mkdir()
+    blocked = {"root": root, "nested": root / "secret", "required": root / "keep.txt"}[target]
+    verify = backup._verify_archive_structure
+    original = blocked.stat().st_mode
+
+    def deny(path):
+        verify(path)
+        if backup.os.name == "nt":
+            # Windows chmod only controls the read-only bit.
+            real_lstat = Path.lstat
+
+            def deny_stat(item):
+                if item == blocked:
+                    raise PermissionError("inaccessible")
+                return real_lstat(item)
+
+            monkeypatch.setattr(Path, "lstat", deny_stat)
+        else:
+            blocked.chmod(0)
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", deny)
+    out = tmp_path / "out.tar.gz"
+    try:
+        with pytest.raises(BackupError):
+            create_backup_archive([profile], paths, out)
+    finally:
+        blocked.chmod(original)
+    assert not out.exists() and not list(tmp_path.glob(".backup_tmp_*"))
+
+
+def test_archive_write_failure_keeps_destination_and_hides_internal_error(tmp_path, monkeypatch):
+    paths, _, profile = _profile_with_secret(tmp_path)
+    out = tmp_path / "previous.tar.gz"
+    out.write_bytes(b"keep")
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic-private-content")
+
+    monkeypatch.setattr(tarfile.TarFile, "addfile", fail)
+    with pytest.raises(BackupError, match="disk space") as caught:
+        create_backup_archive([profile], paths, out, force=True)
+    assert "synthetic-private-content" not in str(caught.value)
+    assert out.read_bytes() == b"keep" and not list(tmp_path.glob(".backup_tmp_*"))

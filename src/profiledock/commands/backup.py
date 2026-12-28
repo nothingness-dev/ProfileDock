@@ -128,6 +128,7 @@ def backup_command(
             exclude_cache=exclude_cache,
             passphrase=passphrase,
             use_env_passphrase=passphrase is None,
+            verify_selection=True,
         )
     except (
         ProfileNotFoundError,
@@ -148,6 +149,8 @@ def backup_command(
             error_category=getattr(exc, "category", type(exc).__name__),
             details={"error": str(exc), "output": str(output)},
         )
+        if isinstance(exc, BackupError) and exc.category == "conflict":
+            fail(str(exc), category="storage_error")
         fail_exception(exc)
     write_log_entry(
         log_dir=paths.logs_dir,

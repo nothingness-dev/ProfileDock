@@ -550,3 +550,42 @@ async def test_restore_preflight_bound_to_form(ui, monkeypatch, tmp_path):
         form.submit()
         await until(pilot, lambda: "Archive unavailable" in str(form.query_one("#form-validation").content))
         assert not ui._pending and form.values()["archive"] == str(missing)
+
+
+@pytest.mark.asyncio
+async def test_backup_worker_rejects_late_changes_and_recovers(ui, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from profiledock import backup
+    from profiledock.tui.actions import ACTIONS_BY_ID
+    from profiledock.tui.backend import ALL_PROFILES
+
+    paths = ui._resolve_paths()
+    data = Path(ProfileManager(paths).list_profiles()[0].data_dir)
+    output = tmp_path / "work.tar.gz"
+    values = {"target": ALL_PROFILES, "output": str(output)}
+    verify = backup._verify_archive_structure
+    calls = []
+
+    def mutate(path):
+        verify(path)
+        calls.append(path)
+        if len(calls) == 1:
+            (data / "new").write_text("synthetic-secret")
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", mutate)
+    async with ui.run_test(size=(120, 36)) as pilot:
+        await until(pilot, lambda: ui._rows)
+        preview = backend.preview_action(paths, "backup", values)
+        assert not preview.plan.blockers and not output.exists()
+        values["_plan"] = preview.plan
+        ui._execute(ACTIONS_BY_ID["backup"], values)
+        ui._execute(ACTIONS_BY_ID["backup"], values)
+        await until(pilot, lambda: not ui._busy)
+        assert len(calls) == 1 and not output.exists()
+        assert "changed during backup" in body(ui) and "synthetic-secret" not in body(ui)
+        ui.action_step_back()
+        values["_plan"] = backend.preview_action(paths, "backup", values).plan
+        ui._execute(ACTIONS_BY_ID["backup"], values)
+        await until(pilot, lambda: not ui._busy)
+        assert output.exists() and "Backup created successfully" in body(ui)

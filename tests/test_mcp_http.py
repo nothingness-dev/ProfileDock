@@ -527,3 +527,53 @@ def test_disconnected_partial_request_never_dispatches(http_server):
         while conn.recv(4096):
             pass
     assert http_server.dispatcher.calls == []
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
+    import io
+    from pathlib import Path
+
+    from profiledock import backup
+    from profiledock.commands import mcp
+    from profiledock.data_root import resolve_data_root
+    from profiledock.mcp_server import serve_stdio
+    from profiledock.profile_manager import ProfileManager
+
+    manager = ProfileManager(resolve_data_root(tmp_path / "isolated"))
+    profile = manager.create("Synthetic", engine="manual")
+    monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
+    dispatcher = mcp.MCPToolDispatcher()
+    verify = backup._verify_archive_structure
+    source = Path(profile.data_dir) / "Cookies"
+
+    def change_once(path):
+        verify(path)
+        if not source.exists():
+            source.write_bytes(b"private-cookie-42")
+
+    monkeypatch.setattr(backup, "_verify_archive_structure", change_once)
+    params = {"name": "profile_backup", "arguments": {"profile_id": profile.id}}
+    calls = [
+        json.dumps({"jsonrpc": "2.0", "method": "tools/call", "params": params, "id": i}) for i in (1, 2)
+    ]
+    if transport == "stdio":
+        output = io.StringIO()
+        serve_stdio(dispatcher, io.StringIO("\n".join(calls) + "\n"), output)
+        results = [json.loads(line)["result"] for line in output.getvalue().splitlines()]
+    else:
+        server = request.getfixturevalue("http_server")
+        server.dispatcher = dispatcher
+        results = []
+        for call in calls:
+            status, payload, _ = _post(server.url("/mcp"), call, "secret-token-123")
+            assert status == 200
+            results.append(json.loads(payload)["result"])
+
+    failure, success = results
+    assert failure["isError"] and "changed during backup" in str(failure)
+    assert not success["isError"] and "archive_id" in str(success)
+    assert "private-cookie-42" not in str(results) and "secret-token-123" not in str(results)
+    archives = list(manager.paths.backups_dir.glob("*.tar.gz"))
+    assert len(archives) == 1
+    backup.verify_backup_archive(archives[0])
