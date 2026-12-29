@@ -186,14 +186,14 @@ def test_older_controller_rejects_guarded_commands_without_fallback(tmp_path, mo
     state_file = runtime / "running.json"
     state_file.write_text(json.dumps(state), encoding="utf-8")
     original = state_file.read_bytes()
-    monkeypatch.setattr(process_manager, "_controller_available", lambda state: True)
+    monkeypatch.setattr(process_manager, "_controller_available", lambda state, **kwargs: True)
     connect = MagicMock()
     connection = connect.return_value.__enter__.return_value
     connection.recv.return_value = (
         json.dumps({"status": "error", "message": f"unknown command '{command}'"}).encode() + b"\n"
     )
     restart = MagicMock()
-    monkeypatch.setattr(ipc.socket, "create_connection", connect)
+    monkeypatch.setattr(ipc.channel, "connect", connect)
     monkeypatch.setattr(ipc, "start_controller", restart)
 
     args = {"tab": 0, "tab_ref": "a" * 64} if command == CLOSE_SELECTED_TAB else {}

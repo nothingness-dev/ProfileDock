@@ -647,7 +647,10 @@ class ProfileDockApp(App[None]):
                     progress, lambda: request.cancel_remaining or self._paths is not paths or self._stopping
                 )
                 return backend.run_tag_launch(paths, batch, guard)
-            return backend.run_action(paths, spec.id, values)
+            from ..process.channel import cancellation
+
+            with cancellation(request.withdrawn):
+                return backend.run_action(paths, spec.id, values)
 
         def deliver(result: backend.ActionResult | None) -> None:
             if self._request is not request:

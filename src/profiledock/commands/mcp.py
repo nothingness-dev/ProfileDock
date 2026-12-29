@@ -12,6 +12,7 @@ from ..cli_contract import EXIT_USER_ERROR
 from ..cli_support import display_launch_config, redact_proxy
 from ..engine import session_engine
 from ..interaction import INTERACTION_OPTIONS, InteractionError
+from ..process.channel import operation
 from ..process.errors import AutomationDisabled
 from .mcp_management import MANAGEMENT_NAMES, manage
 
@@ -57,6 +58,7 @@ def _start_profile(profile: Any, *, headless: bool, tabs: int | None = None) -> 
     return result
 
 
+@operation(30)
 def _send_ipc(
     profile: Any, cmd: str, args: dict[str, Any] | None = None, *, auto_start_headless: bool = False
 ) -> dict[str, Any]:

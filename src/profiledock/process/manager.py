@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from ..data_root import _is_link
+from . import channel
 from .direct import _close_direct
 from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _terminate_matching_process
@@ -140,6 +141,11 @@ def get_status(
             return "stale"
         if not state or not _valid_state(state, Path(data_dir).parent.name):
             return "error"
+        if state.get("controller_cert") and (
+            state["controller_location"] != channel.location(path)
+            or state["controller_data"] != channel.location(Path(data_dir))
+        ):
+            return "error"
         pid = state["controller_pid"]
         if pid <= 0 and not state.get("closing"):
             if _launcher_starting(state):
@@ -175,6 +181,10 @@ def get_status(
                 _unlink_quietly(path)
                 return "stopped" if state.get("closing") else "crashed"
             return "stale"
+        if state.get("controller_cert") and not _is_matching_process_impl(
+            pid, state["controller_create_time"], require_verification=True
+        ):
+            return "error"
         if state.get("closing"):
             return "closing"
         port = int(state.get("port", 0))
@@ -303,6 +313,11 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
             raise ProfileRunningError(
                 "profile running state is invalid; refusing unauthenticated controller access"
             )
+        if initial_state.get("controller_cert") and (
+            initial_state["controller_location"] != channel.location(path)
+            or initial_state["controller_data"] != channel.location(Path(data_dir))
+        ):
+            raise ProfileRunningError("Controller location mismatch; runtime state was retained")
         raw_controller_pid = initial_state.get("controller_pid")
         raw_browser_pid = initial_state.get("browser_pid")
         controller_pid = raw_controller_pid if type(raw_controller_pid) is int else 0
@@ -337,4 +352,6 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
         raise ProfileRunningError(
             "profile running state is invalid; refusing unauthenticated controller access"
         )
+    if state != initial_state:
+        raise ProfileRunningError("Controller session changed; check the current profile")
     _close_playwright(path, state, timeout)

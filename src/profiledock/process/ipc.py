@@ -1,5 +1,4 @@
 import json
-import socket
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +7,7 @@ from ..frames import FRAME_COMMANDS
 from ..interaction import InteractionError, validate_dialog_command
 from ..models import Profile
 from ..request_limits import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, encode_request
+from . import channel
 from .errors import AccessRestricted, AutomationDisabled, BrowserLaunchError, ProfileRunningError
 from .playwright import start_controller
 from .state import (
@@ -98,16 +98,16 @@ def dialog_blocked(path: Path, scope: str) -> bool:
     return not valid_tab_ref(saved) or saved == scope
 
 
-def _controller_available(state: StateDict) -> bool:
+def _controller_available(state: StateDict, *, until: float | None = None, path: Path | None = None) -> bool:
     try:
         port = int(state.get("port", 0))
         token = state.get("token", "")
         if port < 1 or not isinstance(token, str) or not token:
             return False
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as connection:
-            if state.get("legacy_controller"):
-                return True
-            connection.settimeout(0.5)
+        deadline = channel.deadline_after(0.5)
+        if until is not None:
+            deadline = min(deadline, until)
+        with channel.connect(state, deadline, path) as connection:
             connection.sendall(("probe:" + token + "\n").encode("utf-8"))
             return connection.recv(16) == b"ok\n"
     except (OSError, TypeError, ValueError):
@@ -157,6 +157,7 @@ def send_controller_command(
     from profiledock.process_manager import _controller_available as _controller_available_impl
     from profiledock.process_manager import _is_matching_process as _is_matching_process_impl
 
+    deadline = channel.operation_end(timeout)
     _encode_controller_command(cmd, args)
     guarded = cmd in TAB_COMMANDS
     if guarded or cmd in FRAME_COMMANDS or cmd == "interact_dialog":
@@ -264,6 +265,16 @@ def send_controller_command(
             raise BrowserLaunchError(str(result.get("message", "unknown direct browser error")))
         return result
 
+    if (
+        state
+        and state.get("controller_cert")
+        and state.get("controller_data") != channel.location(Path(data_dir))
+    ):
+        if cmd in SELECTED_TAB_COMMANDS:
+            raise StaleTabError
+        if cmd == SELECTABLE_TABS:
+            raise TabCommandError(TAB_SESSION_UNVERIFIED)
+        raise BrowserLaunchError("Controller data directory mismatch.")
     if state:
         if guarded:
             state = _upgrade_legacy_state(path, state, profile_id, persist=False)
@@ -275,42 +286,56 @@ def send_controller_command(
         or not _valid_state(state, profile_id)
         or (guarded and (state.get("closing") or state.get("status") == "closing"))
         or not state.get("port")
-        or not _controller_available_impl(state)
+        or not _controller_available_impl(state, until=deadline, path=path)
     ):
-        if not auto_start_headless:
+        if not auto_start_headless or (
+            state
+            and state.get("port")
+            and state.get("controller_pid")
+            and _is_matching_process_impl(state["controller_pid"], None)
+        ):
             if cmd in SELECTED_TAB_COMMANDS:
                 raise StaleTabError
             if cmd == SELECTABLE_TABS:
                 raise ProfileRunningError("Browser session is stopped or unavailable.", stopped=True)
+            if state and state.get("port"):
+                raise ProfileRunningError(
+                    "Playwright controller unavailable or unverified. Close and relaunch the profile."
+                )
             raise ProfileRunningError(f"profile '{profile_id}' is not running with Playwright controller")
-        if launch_profile is not None:
-            from ..launch_service import build_launch_plan, execute_launch, preview_tabs
-            from .direct import start_direct_chrome
+        try:
+            channel.check_cancelled()
+            budget = channel.remaining(deadline)
+        except OSError:
+            raise BrowserLaunchError("Controller request expired or withdrawn before startup.") from None
+        with channel.operation(budget):
+            if launch_profile is not None:
+                from ..launch_service import build_launch_plan, execute_launch, preview_tabs
+                from .direct import start_direct_chrome
 
-            if launch_profile.data_dir != data_dir:
-                raise BrowserLaunchError("Profile data directory mismatch")
-            plan = build_launch_plan(launch_profile, tabs=preview_tabs(launch_profile))
-            state = execute_launch(
-                launch_profile,
-                plan,
-                path.parent,
-                start_direct=start_direct_chrome,
-                start_playwright=start_controller,
-                headless=True,
-            )
-        else:
-            state = start_controller(
-                data_dir,
-                tabs=1,
-                headless=True,
-                runtime_dir=runtime_dir,
-                proxy=proxy,
-                user_agent=user_agent,
-                locale=locale,
-                timezone=timezone,
-            )
+                if launch_profile.data_dir != data_dir:
+                    raise BrowserLaunchError("Profile data directory mismatch")
+                plan = build_launch_plan(launch_profile, tabs=preview_tabs(launch_profile))
+                state = execute_launch(
+                    launch_profile,
+                    plan,
+                    path.parent,
+                    start_direct=start_direct_chrome,
+                    start_playwright=start_controller,
+                    headless=True,
+                )
+            else:
+                state = start_controller(
+                    data_dir,
+                    tabs=1,
+                    headless=True,
+                    runtime_dir=runtime_dir,
+                    proxy=proxy,
+                    user_agent=user_agent,
+                    locale=locale,
+                    timezone=timezone,
+                )
 
-    port = int(state.get("port", 0))
     token = str(state.get("token", ""))
     if guarded:
         args = {**(args or {}), "session_scope": playwright_tab_scope(data_dir, token)}
@@ -318,13 +343,14 @@ def send_controller_command(
 
     sent = False
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as connection:
-            connection.settimeout(timeout)
+        with channel.connect(state, deadline, path) as connection:
+            channel.check_cancelled()
+            connection.settimeout(channel.remaining(deadline))
             sent = True
             connection.sendall(encoded_payload)
             response_raw = bytearray()
             while True:
-                chunk = connection.recv(65536)
+                chunk = channel.receive(connection, deadline)
                 if not chunk:
                     break
                 response_raw.extend(chunk)
@@ -332,8 +358,10 @@ def send_controller_command(
                     raise BrowserLaunchError("profile controller response exceeds the maximum size")
                 if b"\n" in chunk:
                     break
-            if not response_raw:
-                raise BrowserLaunchError("empty response from profile controller")
+            if not response_raw or not response_raw.endswith(b"\n"):
+                raise BrowserLaunchError(
+                    "empty response from profile controller; outcome unknown, inspect before retrying"
+                )
             response_line = response_raw.split(b"\n", 1)[0]
             if response_line == b"error":
                 if guarded:
@@ -343,7 +371,9 @@ def send_controller_command(
                     "to refresh controller limits"
                 )
             decoded = json.loads(response_line.decode("utf-8"))
-            if not isinstance(decoded, dict):
+            if state.get("controller_cert") and path.exists() and not channel.current(path, state):
+                raise OSError("Session changed during operation")
+            if not isinstance(decoded, dict) or decoded.get("status") not in ("ok", "error"):
                 raise BrowserLaunchError("invalid response from profile controller")
             res_obj: dict[str, Any] = decoded
             if guarded:
@@ -398,7 +428,7 @@ def send_controller_command(
             return res_obj
     except (InteractionError, TabCommandError):
         raise
-    except (OSError, ValueError, BrowserLaunchError) as exc:
+    except (OSError, ValueError, RecursionError, BrowserLaunchError) as exc:
         if guarded:
             if cmd in SELECTED_TAB_COMMANDS and not sent:
                 raise StaleTabError from None
@@ -412,6 +442,10 @@ def send_controller_command(
                 "transport" if sent else "pre_action",
                 None if sent else False,
             ) from None
-        if not isinstance(exc, (OSError, json.JSONDecodeError)):
+        if isinstance(exc, BrowserLaunchError):
             raise
-        raise BrowserLaunchError(f"failed to communicate with controller: {exc}") from exc
+        raise BrowserLaunchError(
+            "Controller response lost; outcome unknown. Inspect before retrying."
+            if sent
+            else "Cannot verify controller. Quit the browser and relaunch the profile."
+        ) from None

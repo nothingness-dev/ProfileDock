@@ -4,8 +4,10 @@ import json
 import os
 import queue
 import socket
+import ssl
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,6 +17,7 @@ from ..frames import FRAME_COMMANDS, FrameError, run_frame_command
 from ..interaction import InteractionError, interact_and_wait, validate_dialog_command
 from ..navigation import checked_goto, navigate_and_wait, validate_navigation_options
 from ..request_limits import REQUEST_TOO_LARGE, request_line_body
+from . import channel as transport
 from .errors import AccessRestricted
 from .identity import _find_browser_pid
 from .ipc import _IPC_COMMANDS
@@ -691,11 +694,17 @@ def _wait_for_close(
     token: str,
     startup: Callable[[threading.Event], list[dict[str, Any]]] | None = None,
     data_dir: str | None = None,
+    *,
+    tls: ssl.SSLContext | None = None,
+    active: Callable[[], bool] = lambda: True,
 ) -> None:
 
     from profiledock.process_manager import _MAX_COMMAND_BYTES as max_command_bytes
 
-    command_queue: queue.Queue[tuple[socket.socket, str] | None] = queue.Queue()
+    if tls is None:
+        tls, _ = transport.server_context()
+    command_queue: queue.Queue[tuple[socket.socket, str, float] | None] = queue.Queue()
+    admission = threading.Lock()
     shutdown = threading.Event()
     started = threading.Event()
     failures: list[dict[str, Any]] = []
@@ -703,9 +712,11 @@ def _wait_for_close(
 
     def serve(connection: socket.socket) -> None:
         try:
-            connection.settimeout(30.0)
+            connection, deadline = transport.accept(connection, tls)
+            read_limit = min(deadline, transport.deadline_after(30))
             command_raw = bytearray()
             while len(command_raw) < max_command_bytes + 3:
+                connection.settimeout(transport.remaining(read_limit))
                 chunk = connection.recv(min(65536, max_command_bytes + 3 - len(command_raw)))
                 if not chunk:
                     break
@@ -716,6 +727,9 @@ def _wait_for_close(
             _close_quietly(connection)
             return
         line, delimiter, _ = bytes(command_raw).partition(b"\n")
+        if not delimiter or not active() or shutdown.is_set() or time.monotonic() >= deadline:
+            _close_quietly(connection)
+            return
         body = request_line_body(line + delimiter)
         if len(body) > max_command_bytes:
             _send_line(connection, _encode_ipc_response({"status": "error", "message": REQUEST_TOO_LARGE}))
@@ -732,18 +746,25 @@ def _wait_for_close(
         if supplied.startswith("{") and supplied.endswith("}"):
             try:
                 cmd_obj = json.loads(supplied)
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError):
                 _send_line(
                     connection,
-                    _encode_ipc_response({"status": "error", "message": str(exc)}),
+                    _encode_ipc_response(
+                        {"status": "error", "message": "Controller command failed; outcome unknown."}
+                    ),
                 )
                 return
             cmd = cmd_obj.get("cmd")
             req_token = cmd_obj.get("token")
-            if not isinstance(req_token, str) or not hmac.compare_digest(
-                req_token.encode("utf-8"), token.encode("utf-8")
+            if (
+                not isinstance(req_token, str)
+                or not req_token.isascii()
+                or not hmac.compare_digest(req_token, token)
             ):
                 _send_line(connection, b'{"status":"error","message":"unauthorized command token"}\n')
+                return
+            if not isinstance(cmd, str) or not isinstance(cmd_obj.get("args", {}), dict):
+                _send_line(connection, b'{"status":"error","message":"Invalid controller request"}\n')
                 return
             if cmd == "probe":
                 if cmd_obj.get("args") == {"health": True}:
@@ -766,12 +787,19 @@ def _wait_for_close(
                 _send_line(connection, b'{"status":"ok"}\n')
                 return
             if cmd == "close":
+                if time.monotonic() >= deadline or not active():
+                    _close_quietly(connection)
+                    return
                 _send_line(connection, b'{"status":"ok"}\n')
                 shutdown.set()
                 command_queue.put(None)
                 return
 
-            command_queue.put((connection, supplied))
+            with admission:
+                if shutdown.is_set() or command_queue.qsize() >= 32:
+                    _close_quietly(connection)
+                else:
+                    command_queue.put((connection, supplied, deadline))
             return
 
         matched = None
@@ -784,6 +812,8 @@ def _wait_for_close(
                 continue
         if matched is None:
             _send_line(connection, b"error\n")
+        elif not active() or time.monotonic() >= deadline:
+            _close_quietly(connection)
         elif matched.startswith("probe:"):
             _send_line(connection, b"ok\n")
         else:
@@ -840,20 +870,40 @@ def _wait_for_close(
                 continue
             if item is None:
                 return
-            connection, supplied = item
+            connection, supplied, deadline = item
             try:
                 cmd_obj = json.loads(supplied)
+                if (
+                    shutdown.is_set()
+                    or not active()
+                    or (isinstance(connection, socket.socket) and transport.withdrawn(connection))
+                ):
+                    _close_quietly(connection)
+                    continue
+                try:
+                    connection.settimeout(transport.remaining(deadline))
+                except OSError:
+                    _close_quietly(connection)
+                    continue
                 resp, should_exit = _execute_ipc_command(cmd_obj, context, token, data_dir=data_dir)
-                _send_line(connection, _encode_ipc_response(resp))
+                if time.monotonic() >= deadline:
+                    _close_quietly(connection)
+                    continue
+                payload = _encode_ipc_response(resp)
+                connection.settimeout(min(5, transport.remaining(deadline)))
+                _send_line(connection, payload)
                 if should_exit:
                     return
-            except Exception as exc:
+            except Exception:
                 _send_line(
                     connection,
-                    _encode_ipc_response({"status": "error", "message": str(exc)}),
+                    _encode_ipc_response(
+                        {"status": "error", "message": "Controller command failed; outcome unknown."}
+                    ),
                 )
     finally:
-        shutdown.set()
+        with admission:
+            shutdown.set()
         try:
             server.close()
         except (OSError, AttributeError):
@@ -1013,6 +1063,10 @@ def _controller(
     channel = browser_channel or "chromium"
     server = None
     try:
+        tls, pin = transport.server_context()
+        stamp = _get_process_create_time_impl(os.getpid())
+        if not stamp:
+            raise OSError("Cannot verify controller creation time")
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if sys.platform == "win32":
             server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -1041,28 +1095,32 @@ def _controller(
                     context.new_page()
 
                 browser_pid = _find_browser_pid(os.getpid())
-                _atomic_private_json_impl(
-                    path,
-                    {
-                        "protocol_version": RUNNING_STATE_PROTOCOL_VERSION,
-                        "engine": "playwright",
-                        "profile_id": Path(data_dir).parent.name,
-                        "controller_pid": os.getpid(),
-                        "pid": os.getpid(),
-                        "controller_started_at": _utc_now(),
-                        "port": port,
-                        "token": token,
-                        "tabs": len(context.pages),
-                        "page_count": len(context.pages),
-                        "channel": channel,
-                        "status": "running",
-                        "browser_pid": browser_pid,
-                        "browser_create_time": _get_process_create_time_impl(browser_pid)
-                        if browser_pid > 0
-                        else None,
-                        "headless": bool(headless),
-                    },
-                )
+                published = {
+                    "protocol_version": RUNNING_STATE_PROTOCOL_VERSION,
+                    "engine": "playwright",
+                    "profile_id": Path(data_dir).parent.name,
+                    "controller_pid": os.getpid(),
+                    "controller_create_time": stamp,
+                    "controller_cert": pin,
+                    "controller_location": transport.location(path),
+                    "controller_data": transport.location(Path(data_dir)),
+                    "pid": os.getpid(),
+                    "controller_started_at": _utc_now(),
+                    "port": port,
+                    "token": token,
+                    "tabs": len(context.pages),
+                    "page_count": len(context.pages),
+                    "channel": channel,
+                    "status": "running",
+                    "browser_pid": browser_pid,
+                    "browser_create_time": _get_process_create_time_impl(browser_pid)
+                    if browser_pid > 0
+                    else None,
+                    "headless": bool(headless),
+                }
+                if initial_state.get("token") != token or not transport.current(path, initial_state):
+                    raise OSError("Startup session replaced")
+                _atomic_private_json_impl(path, published)
 
                 pages = list(context.pages)
 
@@ -1080,7 +1138,12 @@ def _controller(
                 def startup(shutdown: threading.Event) -> list[dict[str, Any]]:
                     return _navigate_start_urls(pages, urls, shutdown)
 
-                _wait_for_close(server, context, token, startup=startup, data_dir=data_dir)
+                def active() -> bool:
+                    return transport.current(path, published)
+
+                _wait_for_close(
+                    server, context, token, startup=startup, data_dir=data_dir, tls=tls, active=active
+                )
             finally:
                 try:
                     context.close()
@@ -1109,7 +1172,8 @@ def _controller(
     finally:
         if server is not None:
             server.close()
-        _unlink_quietly(path)
+        if (_read_state(path) or {}).get("token") == token:
+            _unlink_quietly(path)
 
 
 def main() -> None:
@@ -1124,7 +1188,7 @@ def main() -> None:
     parser.add_argument("--timezone", type=str, default=None)
     args = parser.parse_args()
 
-    token = os.environ.get("PROFILEDOCK_CONTROLLER_TOKEN", "")
+    token = os.environ.pop("PROFILEDOCK_CONTROLLER_TOKEN", "")
     if not token:
         parser.error("PROFILEDOCK_CONTROLLER_TOKEN environment variable is required")
     proxy = os.environ.get("PROFILEDOCK_CONTROLLER_PROXY") or args.proxy

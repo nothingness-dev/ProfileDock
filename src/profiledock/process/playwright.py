@@ -1,6 +1,5 @@
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -9,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from . import channel as transport
 from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _terminate_matching_process
 from .launch import prepare_runtime_dir, validate_launch_request
@@ -88,6 +88,12 @@ def start_controller(
     from profiledock.process_manager import _stop_process as _stop_process_impl
     from profiledock.process_manager import is_running as _is_running_impl
 
+    deadline = transport.operation_end(startup_timeout)
+    try:
+        transport.check_cancelled()
+        transport.remaining(deadline)
+    except OSError:
+        raise BrowserLaunchError("Controller request expired or withdrawn before startup.") from None
     validate_launch_request(data_dir, tabs, window_width, window_height, start_urls)
 
     path = state_path(data_dir, runtime_dir)
@@ -128,6 +134,10 @@ def start_controller(
             os.fsync(handle.fileno())
     except FileExistsError as exc:
         raise ProfileRunningError("profile is already running") from exc
+
+    def discard_startup() -> None:
+        if (_read_state(path) or {}).get("token") == token:
+            _unlink_quietly(path)
 
     command = [
         sys.executable,
@@ -170,7 +180,7 @@ def start_controller(
         else:
             popen_kwargs["start_new_session"] = True
         process = subprocess.Popen(command, **popen_kwargs)
-        deadline = time.monotonic() + startup_timeout
+
         poll_interval = 0.02
 
         stderr_capture = _StderrCapture(process)
@@ -183,7 +193,8 @@ def start_controller(
                     state
                     and _valid_state(state, str(profile_id_value))
                     and state.get("port")
-                    and _controller_available_impl(state)
+                    and state.get("token") == token
+                    and _controller_available_impl(state, until=deadline, path=path)
                 ):
                     _unlink_quietly(err)
                     stderr_capture.stop()
@@ -194,18 +205,18 @@ def start_controller(
                 poll_interval = min(poll_interval * 1.5, 0.1)
         except BaseException:
             _stop_process_impl(process)
-            _unlink_quietly(path)
+            discard_startup()
             raise
     except OSError as exc:
-        _unlink_quietly(path)
+        discard_startup()
         _write_error(err, "controller_spawn_failed", str(exc), redactions=(token,))
         raise BrowserLaunchError(str(exc), "controller_spawn_failed") from exc
-    _unlink_quietly(path)
+    discard_startup()
     error_info = _read_error(err)
     if error_info:
         _stop_process_impl(process)
         stderr_capture.stop()
-        _unlink_quietly(path)
+        discard_startup()
         raise BrowserLaunchError(
             error_info["message"],
             str(error_info["error_type"]),
@@ -218,13 +229,13 @@ def start_controller(
             message = f"{message}: {stderr}"
         _write_error(err, "controller_exited", message, redactions=(token,))
         stderr_capture.stop()
-        _unlink_quietly(path)
+        discard_startup()
         raise BrowserLaunchError(
             message,
             "controller_exited",
         )
     _stop_process_impl(process)
-    _unlink_quietly(path)
+    discard_startup()
     message = f"Controller startup timed out after {startup_timeout:g} seconds"
     _write_error(err, "controller_timeout", message, redactions=(token,))
     stderr_capture.stop()
@@ -238,9 +249,6 @@ def _close_playwright(path: Path, state: StateDict, timeout: float) -> None:
 
     from profiledock.process_manager import _alive as _alive_impl
     from profiledock.process_manager import (
-        _atomic_private_json as _atomic_private_json_impl,
-    )
-    from profiledock.process_manager import (
         _is_matching_process as _is_matching_process_impl,
     )
 
@@ -248,28 +256,22 @@ def _close_playwright(path: Path, state: StateDict, timeout: float) -> None:
     if not port:
         raise BrowserLaunchError("profile controller is not ready")
     token = state.get("token", "")
-    state["closing"] = True
-    state["status"] = "closing"
+    deadline = transport.deadline_after(timeout)
     try:
-        _atomic_private_json_impl(path, state)
+        with transport.connect(state, min(deadline, transport.deadline_after(3)), path) as connection:
+            connection.sendall(("close:" + token + "\n").encode("utf-8"))
+            close_sent = connection.recv(16) == b"ok\n"
     except OSError:
-        pass
-    close_sent = False
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
-            if state.get("legacy_controller"):
-                connection.sendall(("close:" + token).encode("utf-8"))
-                close_sent = True
-            else:
-                connection.sendall(("close:" + token + "\n").encode("utf-8"))
-                response = connection.recv(16)
-                close_sent = response == b"ok\n"
-    except OSError:
-        pass
-    deadline = time.monotonic() + timeout
+        # The last tab can close between inspection and transport setup.
+        # Observe exit without retrying, signalling, or assuming a successful close.
+        close_sent = False
     poll_interval = 0.02
     controller_pid = int(state.get("controller_pid", -1))
     while path.exists() and time.monotonic() < deadline:
+        if not transport.current(path, state):
+            if not path.exists():
+                break
+            raise BrowserLaunchError("Controller session changed. Check the current profile.")
         if controller_pid > 0 and not _alive_impl(controller_pid):
             browser_pid = int(state.get("browser_pid", 0) or 0)
             if browser_pid > 0:
@@ -282,26 +284,27 @@ def _close_playwright(path: Path, state: StateDict, timeout: float) -> None:
                     raise BrowserLaunchError(
                         "browser process could not be stopped or verified; runtime state was retained"
                     )
-            _unlink_quietly(path)
+            if transport.current(path, state):
+                _unlink_quietly(path)
             if close_sent:
                 return
             raise ProfileRunningError("profile is not running", stopped=True)
         time.sleep(poll_interval)
         poll_interval = min(poll_interval * 1.5, 0.1)
-    if path.exists():
+    # Preserve the explicit close grace period for a controller stuck in
+    # startup navigation. Only an authenticated acknowledgement permits it.
+    if close_sent and path.exists() and transport.current(path, state):
         browser_pid = int(state.get("browser_pid", 0) or 0)
-        if browser_pid > 0:
-            _terminate_matching_process(
-                browser_pid, state.get("browser_create_time"), min(max(timeout, 0.1), 5)
-            )
-            grace_deadline = time.monotonic() + min(max(timeout, 0.1), 5)
-            while path.exists() and time.monotonic() < grace_deadline:
+        if browser_pid > 0 and _is_matching_process_impl(
+            controller_pid, state.get("controller_create_time"), require_verification=True
+        ):
+            grace = min(timeout, 5)
+            _terminate_matching_process(browser_pid, state.get("browser_create_time"), grace)
+            grace_end = time.monotonic() + grace
+            while path.exists() and time.monotonic() < grace_end:
                 time.sleep(0.05)
-        if path.exists():
-            if not _alive_impl(int(state.get("controller_pid", -1))):
-                _unlink_quietly(path)
-                raise ProfileRunningError("profile is not running", stopped=True)
-            raise BrowserLaunchError("profile did not close within the timeout")
+    if path.exists():
+        raise BrowserLaunchError("Controller close unconfirmed. Inspect the browser before retrying.")
     if not close_sent:
         raise ProfileRunningError("profile is not running", stopped=True)
 
@@ -309,7 +312,7 @@ def _close_playwright(path: Path, state: StateDict, timeout: float) -> None:
         while _alive_impl(controller_pid) and time.monotonic() < deadline:
             time.sleep(0.05)
     browser_pid = int(state.get("browser_pid", 0) or 0)
-    if browser_pid > 0 and _alive_impl(browser_pid):
+    if browser_pid > 0 and _alive_impl(browser_pid) and time.monotonic() < deadline and not path.exists():
         if not _is_matching_process_impl(
             browser_pid, state.get("browser_create_time"), require_verification=True
         ):

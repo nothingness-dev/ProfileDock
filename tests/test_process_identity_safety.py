@@ -308,7 +308,7 @@ def test_close_preserves_unverified_playwright_orphan_state(tmp_path, closing, r
         patch("profiledock.process_manager._get_process_create_time", return_value=actual),
         patch("profiledock.process_manager.subprocess.run") as signal,
         patch("profiledock.process.identity._signal_posix_process_group") as signal_group,
-        patch("profiledock.process.playwright.socket.create_connection", side_effect=ConnectionRefusedError),
+        patch("profiledock.process.playwright.transport.connect", side_effect=ConnectionRefusedError),
     ):
         assert get_status(str(data_dir), clean_stale=True) == "error"
         with pytest.raises(BrowserLaunchError, match="runtime state was retained"):

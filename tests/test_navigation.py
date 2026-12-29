@@ -195,8 +195,8 @@ def test_old_controller_wait_rejection_requests_relaunch_without_restart(command
     monkeypatch.setattr(ipc, "_read_state", lambda path: state)
     monkeypatch.setattr(ipc, "_upgrade_legacy_state", lambda *args: state)
     monkeypatch.setattr(ipc, "_valid_state", lambda *args: True)
-    monkeypatch.setattr(process_manager, "_controller_available", lambda state: True)
-    monkeypatch.setattr(ipc.socket, "create_connection", lambda *args, **kwargs: connection)
+    monkeypatch.setattr(process_manager, "_controller_available", lambda state, **kwargs: True)
+    monkeypatch.setattr(ipc.channel, "connect", lambda *args, **kwargs: connection)
     start = MagicMock()
     monkeypatch.setattr(ipc, "start_controller", start)
     with pytest.raises(BrowserLaunchError, match="close and relaunch"):

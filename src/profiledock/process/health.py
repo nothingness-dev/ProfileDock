@@ -6,15 +6,22 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import channel
 from .ipc import _encode_controller_command, dialog_blocked, direct_scope
 from .state import StateDict
 
 Health = tuple[str, list[dict[str, Any]]]
 
 
-def _query(port: int, request: bytes, *, http: bool = False) -> dict[str, Any]:
+def _query(
+    port: int, request: bytes, *, http: bool = False, state: StateDict | None = None, path: Path | None = None
+) -> dict[str, Any]:
     deadline = time.monotonic() + 0.5
-    with socket.create_connection(("127.0.0.1", port), timeout=0.5) as conn:
+    with (
+        socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        if http
+        else channel.connect(state or {}, deadline, path)
+    ) as conn:
         conn.settimeout(max(0, deadline - time.monotonic()))
         conn.sendall(request)
         raw = bytearray()
@@ -84,7 +91,7 @@ def control_health(data_dir: str, path: Path, state: StateDict) -> Health:
             return _direct_health(data_dir, path, state), []
         if state["engine"] == "playwright" and not state.get("legacy_controller"):
             request = _encode_controller_command("probe", {"health": True}, state["token"])
-            response = _query(state["port"], request)
+            response = _query(state["port"], request, state=state, path=path)
             health = response.get("health")
             if response.get("status") == "ok" and health in ("ready", "starting", "blocked", "closing"):
                 failures = []

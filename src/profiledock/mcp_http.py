@@ -20,6 +20,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import secrets
+import select
 import socket
 import threading
 from contextvars import copy_context
@@ -252,7 +253,18 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             )
             self._send(400, body)
             return
-        response = self.server.request_context.copy().run(_handle_request, self.server.dispatcher, request)
+
+        def dispatch() -> dict[str, Any] | None:
+            from .process.channel import cancellation
+
+            def disconnected() -> bool:
+                readable, _, _ = select.select([self.connection], [], [], 0)
+                return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
+
+            with cancellation(disconnected):
+                return _handle_request(self.server.dispatcher, request)
+
+        response = self.server.request_context.copy().run(dispatch)
         if response is None:
             self._send(202, b"")
             return

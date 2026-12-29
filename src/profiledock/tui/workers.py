@@ -38,6 +38,10 @@ class ActionRequest:
         with self._lock:
             return self._cancel_remaining
 
+    def withdrawn(self) -> bool:
+        with self._lock:
+            return self._dismissed
+
     def dismiss(self) -> bool:
         with self._lock:
             if self._started and not self._dismissible:

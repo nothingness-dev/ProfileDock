@@ -36,6 +36,10 @@ _PLAYWRIGHT_STATE_FIELDS = frozenset(
         "profile_id",
         "controller_pid",
         "controller_started_at",
+        "controller_create_time",
+        "controller_cert",
+        "controller_location",
+        "controller_data",
         "launcher_pid",
         "launcher_create_time",
         "port",
@@ -143,6 +147,22 @@ def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
         return False
     if not isinstance(value.get("token"), str) or len(value["token"]) < 32:
         return False
+    if any(
+        k in value
+        for k in ("controller_cert", "controller_create_time", "controller_location", "controller_data")
+    ):
+        for key in ("controller_location", "controller_data"):
+            location = value.get(key)
+            if not isinstance(location, str) or len(location) != 64:
+                return False
+        pin = value.get("controller_cert")
+        if (
+            not isinstance(pin, str)
+            or len(pin) != 64
+            or any(c not in "0123456789abcdef" for c in pin)
+            or not _valid_process_create_time(value.get("controller_create_time"))
+        ):
+            return False
     if type(value.get("controller_pid")) is not int or value["controller_pid"] < 0:
         return False
     if type(value.get("port")) is not int or not 0 <= value["port"] <= 65535:

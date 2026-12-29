@@ -247,8 +247,8 @@ def mock_connection(monkeypatch, response):
     monkeypatch.setattr(ipc, "_read_state", lambda path: state)
     monkeypatch.setattr(ipc, "_upgrade_legacy_state", lambda *args: state)
     monkeypatch.setattr(ipc, "_valid_state", lambda *args: True)
-    monkeypatch.setattr(process_manager, "_controller_available", lambda state: True)
-    monkeypatch.setattr(ipc.socket, "create_connection", lambda *args, **kw: connection)
+    monkeypatch.setattr(process_manager, "_controller_available", lambda state, **kwargs: True)
+    monkeypatch.setattr(ipc.channel, "connect", lambda *args, **kw: connection)
     return connection
 
 

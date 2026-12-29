@@ -118,11 +118,19 @@ class Server:
         return next(self.connections), None
 
 
+def _serve_framed(server, context, token):
+    from profiledock.process import channel
+
+    # In-memory protocol doubles already supply decoded application frames.
+    with patch.object(channel, "accept", side_effect=lambda conn, ctx: (conn, channel.deadline_after(3))):
+        _wait_for_close(server, context, token)
+
+
 def test_close_protocol_rejects_oversized_commands():
     oversized = Connection(b"close:" + b"x" * 1000 + b"\n")
     correct = Connection(b"close:secret\n")
     context = type("Context", (), {"pages": [object()]})()
-    _wait_for_close(Server([oversized, correct]), context, "secret")
+    _serve_framed(Server([oversized, correct]), context, "secret")
     assert oversized.response == b"error\n"
     assert correct.response == b"ok\n"
 
@@ -131,7 +139,7 @@ def test_close_protocol_rejects_malformed_non_token_commands():
     malformed = Connection(b"kill:12345\n")
     correct = Connection(b"close:secret\n")
     context = type("Context", (), {"pages": [object()]})()
-    _wait_for_close(Server([malformed, correct]), context, "secret")
+    _serve_framed(Server([malformed, correct]), context, "secret")
     assert malformed.response == b"error\n"
     assert correct.response == b"ok\n"
 
@@ -140,7 +148,7 @@ def test_close_protocol_authenticates_availability_probe():
     probe = Connection(b"probe:secret\n")
     close = Connection(b"close:secret\n")
     context = type("Context", (), {"pages": [object()]})()
-    _wait_for_close(Server([probe, close]), context, "secret")
+    _serve_framed(Server([probe, close]), context, "secret")
     assert probe.response == b"ok\n"
     assert close.response == b"ok\n"
 
@@ -151,7 +159,7 @@ def test_json_protocol_rejects_unauthenticated_commands(command, token):
     request = Connection((json.dumps({"cmd": command, "token": token}) + "\n").encode())
     close = Connection(b"close:secret\n")
     context = type("Context", (), {"pages": [object()]})()
-    _wait_for_close(Server([request, close]), context, "secret")
+    _serve_framed(Server([request, close]), context, "secret")
     assert json.loads(request.response)["status"] == "error"
     assert "unauthorized" in json.loads(request.response)["message"]
 
@@ -188,7 +196,7 @@ def test_close_protocol_survives_non_ascii_command_without_crashing():
     non_ascii = Connection(b"\x80\n")
     correct = Connection(b"close:secret\n")
     context = type("Context", (), {"pages": [object()]})()
-    _wait_for_close(Server([non_ascii, correct]), context, "secret")
+    _serve_framed(Server([non_ascii, correct]), context, "secret")
     assert non_ascii.response == b"error\n"
     assert correct.response == b"ok\n"
 
@@ -1081,7 +1089,7 @@ def test_automation_autostart_forwards_identity():
             def recv(self, size):
                 return fake_response
 
-        with patch("profiledock.process.ipc.socket.create_connection", return_value=FakeSock()):
+        with patch("profiledock.process.ipc.channel.connect", return_value=FakeSock()):
             send_controller_command(
                 str(data_dir),
                 "probe",

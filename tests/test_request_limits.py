@@ -253,7 +253,7 @@ def test_old_controller_rejection_gives_relaunch_hint_without_restarting():
         patch("profiledock.process.ipc._upgrade_legacy_state", return_value=state),
         patch("profiledock.process.ipc._valid_state", return_value=True),
         patch("profiledock.process_manager._controller_available", return_value=True),
-        patch("profiledock.process.ipc.socket.create_connection", return_value=connection),
+        patch("profiledock.process.ipc.channel.connect", return_value=connection),
         patch("profiledock.process.ipc.start_controller") as start,
     ):
         with pytest.raises(BrowserLaunchError, match="close and relaunch"):
@@ -277,12 +277,25 @@ def test_controller_receiver_enforces_document_limit_before_dispatch(monkeypatch
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     listener.settimeout(0.1)
-    address = listener.getsockname()
+    import os
+
+    from profiledock.process import channel
+    from profiledock.process.identity import _get_process_create_time
+
+    tls, pin = channel.server_context()
+    state = dict(
+        port=listener.getsockname()[1],
+        controller_pid=os.getpid(),
+        controller_cert=pin,
+        controller_create_time=_get_process_create_time(os.getpid()),
+    )
     context = SimpleNamespace(pages=[object()])
-    thread = threading.Thread(target=controller._wait_for_close, args=(listener, context, token), daemon=True)
+    thread = threading.Thread(
+        target=controller._wait_for_close, args=(listener, context, token), kwargs={"tls": tls}, daemon=True
+    )
     thread.start()
     try:
-        with socket.create_connection(address, timeout=3) as connection:
+        with channel.connect(state, channel.deadline_after(3)) as connection:
             connection.settimeout(3)
             for index in range(0, len(packet), 7):
                 connection.sendall(packet[index : index + 7])
@@ -293,11 +306,11 @@ def test_controller_receiver_enforces_document_limit_before_dispatch(monkeypatch
         else:
             assert response == {"status": "ok"}
             assert execute.call_args.args[0]["args"] == arguments
-        with socket.create_connection(address, timeout=3) as connection:
+        with channel.connect(state, channel.deadline_after(3)) as connection:
             connection.sendall(f"probe:{token}\n".encode())
             assert connection.recv(16) == b"ok\n"
     finally:
-        with socket.create_connection(address, timeout=3) as connection:
+        with channel.connect(state, channel.deadline_after(3)) as connection:
             connection.sendall(f"close:{token}\n".encode())
             assert connection.recv(16) == b"ok\n"
         thread.join(timeout=3)
