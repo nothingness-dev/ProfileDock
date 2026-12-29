@@ -1350,7 +1350,10 @@ def _backup(paths: DataPaths, manager: ProfileManager, values: dict[str, object]
     target, output, force, exclude_cache = _backup_inputs(values)
     profiles = _selected_profiles(manager, target, values)
     plan = values.get("_plan")
-    if isinstance(plan, OperationPlan) and plan.targets != {p.id: (p.identity, p.name) for p in profiles}:
+    if isinstance(plan, OperationPlan) and (
+        plan.targets != {p.id: (p.identity, p.name) for p in profiles}
+        or plan.target_tags != {p.id: tuple(p.tags) for p in profiles}
+    ):
         raise BackendError("Backup selection changed. Preview the backup again.", "conflict")
     try:
         report = create_backup_archive(
@@ -1393,6 +1396,7 @@ def _restore(paths: DataPaths, values: dict[str, object]) -> Text:
             overwrite=force,
             expected_targets=plan.targets if isinstance(plan, OperationPlan) else None,
             expected_digest=plan.archive_digest if isinstance(plan, OperationPlan) else None,
+            expected_tags=plan.target_tags if isinstance(plan, OperationPlan) else None,
         )
     except Exception as exc:
         category = getattr(exc, "category", None) or error_category(str(exc))

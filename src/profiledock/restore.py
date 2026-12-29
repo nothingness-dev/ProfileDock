@@ -38,8 +38,15 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
-from .validation import ValidationError, validate_metadata_document, validate_required_fields
+from .validation import (
+    ValidationError,
+    validate_metadata_document,
+    validate_required_fields,
+    validate_stored_tags,
+)
 
+LEGACY_ARCHIVE_VERSION = 1
+TAGGED_ARCHIVE_VERSION = 2
 MAX_MEMBER_SIZE_BYTES = 5 * 1024 * 1024 * 1024
 MAX_TOTAL_EXTRACT_BYTES = 20 * 1024 * 1024 * 1024
 MAX_MANIFEST_SIZE_BYTES = 16 * 1024 * 1024
@@ -180,7 +187,7 @@ def _validate_safe_member_path(member_name: str) -> Path:
     return candidate
 
 
-def _validated_archive_profile(value: Any) -> dict[str, Any]:
+def _validated_archive_profile(value: Any, version: int) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise InvalidArchiveError("manifest profile entries must be JSON objects")
     expected_fields = {
@@ -194,8 +201,15 @@ def _validated_archive_profile(value: Any) -> dict[str, Any]:
         "total_bytes",
         "files",
     }
+    if version == TAGGED_ARCHIVE_VERSION:
+        expected_fields.add("tags")
     if set(value) != expected_fields:
-        raise InvalidArchiveError("manifest profile fields do not match backup format version 1")
+        raise InvalidArchiveError(f"manifest profile fields do not match backup format version {version}")
+    if version == TAGGED_ARCHIVE_VERSION:
+        try:
+            validate_stored_tags(value["tags"])
+        except ValidationError:
+            raise InvalidArchiveError("invalid profile tags in manifest") from None
     launch_config = value.get("launch_config")
     if launch_config is not None:
         try:
@@ -207,6 +221,7 @@ def _validated_archive_profile(value: Any) -> dict[str, Any]:
         "name": value.get("name"),
         "created_at": value.get("created_at"),
         "data_dir": "archive-placeholder",
+        "tags": value.get("tags", []),
         "last_launched_at": value.get("last_launched_at"),
         "engine": value.get("engine"),
         "launch_config": launch_config,
@@ -240,6 +255,8 @@ def _validated_archive_profile(value: Any) -> dict[str, Any]:
     if calculated_bytes != value["total_bytes"]:
         raise InvalidArchiveError(f"manifest byte total for profile '{profile.id}' does not match files")
     normalized = dict(value)
+    if "tags" in value:
+        normalized["tags"] = list(profile.tags)
     normalized["id"] = profile.id
     normalized["name"] = profile.name
     normalized["created_at"] = profile.created_at
@@ -263,12 +280,24 @@ def _restore_name_conflict(by_name: dict[str, set[str]], name: str, profile_id: 
     return min(conflicts) if conflicts else None
 
 
+def _restore_tags(item: dict[str, Any], existing: Profile | None) -> list[str]:
+    # Only a legacy manifest can omit tags. An explicit empty list clears them.
+    if "tags" in item:
+        return list(item["tags"])
+    if existing is None or not existing.tags:
+        return []
+    if existing.id != item["id"] or existing.created_at != item["created_at"]:
+        raise RestoreConflictError("Cannot preserve local tags across different profile identities.")
+    return list(existing.tags)
+
+
 def _existing_profile_matches_archive(profile: Profile, archive_profile: dict[str, Any]) -> bool:
     launch_config = profile.launch_config.to_dict() if profile.launch_config is not None else None
     if (
         profile.name != archive_profile["name"]
         or profile.created_at != archive_profile["created_at"]
         or profile.last_launched_at != archive_profile.get("last_launched_at")
+        or ("tags" in archive_profile and profile.tags != archive_profile["tags"])
         or profile.engine != archive_profile.get("engine")
         or launch_config != archive_profile.get("launch_config")
     ):
@@ -357,10 +386,17 @@ def restore_backup_archive(
     *,
     expected_targets: dict[str, tuple[ProfileIdentity, str] | None] | None = None,
     expected_digest: str | None = None,
+    expected_tags: dict[str, tuple[str, ...]] | None = None,
 ) -> RestoreReport:
     with _open_restore_archive(archive_path, passphrase) as tar:
         return _restore_stream(
-            tar, Path(archive_path).resolve(), data_paths, overwrite, expected_targets, expected_digest
+            tar,
+            Path(archive_path).resolve(),
+            data_paths,
+            overwrite,
+            expected_targets,
+            expected_digest,
+            expected_tags,
         )
 
 
@@ -435,9 +471,12 @@ def _read_restore_profiles(
         "profiles",
     }
     if set(manifest) != expected_manifest_fields:
-        raise InvalidArchiveError("manifest fields do not match backup format version 1")
+        raise InvalidArchiveError("manifest fields do not match backup format")
     format_version = manifest.get("format_version")
-    if type(format_version) is not int or format_version != 1:
+    if type(format_version) is not int or format_version not in (
+        LEGACY_ARCHIVE_VERSION,
+        TAGGED_ARCHIVE_VERSION,
+    ):
         raise InvalidArchiveError("unsupported backup archive format version")
     if not isinstance(manifest["profiledock_version"], str) or not isinstance(manifest["created_at"], str):
         raise InvalidArchiveError("manifest version and creation time must be strings")
@@ -447,7 +486,7 @@ def _read_restore_profiles(
     profiles_data = manifest.get("profiles", [])
     if not isinstance(profiles_data, list):
         raise InvalidArchiveError("manifest profiles must be a list")
-    profiles_data = [_validated_archive_profile(profile) for profile in profiles_data]
+    profiles_data = [_validated_archive_profile(profile, format_version) for profile in profiles_data]
     if manifest["total_profiles"] != len(profiles_data):
         raise InvalidArchiveError("manifest profile total does not match profile entries")
     if manifest["total_files"] != sum(profile["file_count"] for profile in profiles_data):
@@ -515,6 +554,7 @@ def _restore_stream(
     overwrite: bool,
     expected_targets: dict[str, tuple[ProfileIdentity, str] | None] | None = None,
     expected_digest: str | None = None,
+    expected_tags: dict[str, tuple[str, ...]] | None = None,
 ) -> RestoreReport:
     manifest, profiles_data, members = _read_restore_profiles(tar)
     if (
@@ -537,6 +577,13 @@ def _restore_stream(
                 targets[item["id"]] = (current.identity, current.name) if current else None
             if targets != expected_targets:
                 raise RestoreConflictError("Destination profiles changed. Preview the restore again.")
+
+        if expected_tags is not None and expected_tags != {
+            item["id"]: tuple(current_id_map[item["id"]].tags)
+            for item in profiles_data
+            if item["id"] in current_id_map
+        }:
+            raise RestoreConflictError("Destination tags changed. Preview the restore again.")
 
         to_restore: list[dict[str, Any]] = []
         skipped: list[RestoreProfileResult] = []
@@ -591,7 +638,7 @@ def _restore_stream(
                     f"conflict: profile name '{pname}' is already used by profile ID '{conflicting_id}' in destination"
                 )
 
-            to_restore.append(prof)
+            to_restore.append({**prof, "tags": _restore_tags(prof, current_id_map.get(pid))})
 
         temp_restore_root = ensure_within_root(
             dst_profiles_dir / f".temp_restore_{uuid4().hex[:12]}", data_paths.root
@@ -686,6 +733,7 @@ def _restore_stream(
                         last_launched_at=plaunched,
                         engine=pengine,
                         launch_config=launch_cfg,
+                        tags=prof["tags"],
                     )
 
                     new_profiles_map[pid] = new_p
@@ -702,17 +750,18 @@ def _restore_stream(
                         )
                     )
 
-                new_doc = MetadataDocument(
-                    schema_version=METADATA_SCHEMA_VERSION,
-                    profiles=list(new_profiles_map.values()),
-                )
-                validate_metadata_document(new_doc.profiles, dst_profiles_dir)
-                _backup_metadata(dst_metadata, dst_backup, data_paths.root)
-                _atomic_write(
-                    dst_metadata,
-                    json.dumps(new_doc.to_dict(), indent=2) + "\n",
-                    data_paths.root,
-                )
+                if to_restore:
+                    new_doc = MetadataDocument(
+                        schema_version=METADATA_SCHEMA_VERSION,
+                        profiles=list(new_profiles_map.values()),
+                    )
+                    validate_metadata_document(new_doc.profiles, dst_profiles_dir)
+                    _backup_metadata(dst_metadata, dst_backup, data_paths.root)
+                    _atomic_write(
+                        dst_metadata,
+                        json.dumps(new_doc.to_dict(), indent=2) + "\n",
+                        data_paths.root,
+                    )
 
                 for q_dir, _ in quarantined_existing:
                     try:

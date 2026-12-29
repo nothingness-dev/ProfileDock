@@ -541,6 +541,7 @@ def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
 
     manager = ProfileManager(resolve_data_root(tmp_path / "isolated"))
     profile = manager.create("Synthetic", engine="manual")
+    profile = manager.set_tags(profile.id, ["private-tag-42", "نمونه"])
     monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
     dispatcher = mcp.MCPToolDispatcher()
     verify = backup._verify_archive_structure
@@ -567,7 +568,19 @@ def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
     assert ".backup_tmp_" not in str(results)
     if os.name == "posix":
         assert not archives[0].stat().st_mode & 0o077
-    backup.verify_backup_archive(archives[0])
+    assert "private-tag-42" not in str(results)
+    assert backup.verify_backup_archive(archives[0]).format_version == 2
+
+    from shutil import copyfile
+
+    target = ProfileManager(resolve_data_root(tmp_path / "restored"))
+    monkeypatch.setattr(mcp, "_get_manager", lambda: target)
+    copyfile(archives[0], target.paths.backups_dir / archives[0].name)
+    restore_params = {"name": "profile_restore", "arguments": {"archive_id": archives[0].name.split(".")[0]}}
+    call = json.dumps({"jsonrpc": "2.0", "method": "tools/call", "params": restore_params, "id": 3})
+    (restored,) = _archive_requests(transport, request, dispatcher, [call])
+    assert not restored["isError"] and "private-tag-42" not in str(restored)
+    assert ProfileManager(target.paths).get_tags(profile.id) == profile.tags
 
 
 def _archive_requests(transport, request, dispatcher, calls):

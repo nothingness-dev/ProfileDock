@@ -46,7 +46,11 @@ def test_backup_output_shows_elapsed_seconds(monkeypatch: pytest.MonkeyPatch, tm
     async def scenario() -> None:
         tmp = _fresh_env(monkeypatch, tmp_path)
         paths = resolve_data_root(prepare=True)
-        _make_profile_with_data(paths)
+        from profiledock.profile_manager import ProfileManager
+        from profiledock.restore import inspect_restore_archive
+
+        profile = _make_profile_with_data(paths)
+        ProfileManager(paths).set_tags(profile.id, ["Work", "نمونه"])
         output = tmp / "out.tar.gz"
 
         app = ProfileDockApp()
@@ -69,6 +73,7 @@ def test_backup_output_shows_elapsed_seconds(monkeypatch: pytest.MonkeyPatch, tm
                     break
             assert app._busy is False
             assert output.exists()
+            assert inspect_restore_archive(output)[0]["tags"] == ["Work", "نمونه"]
 
             output_pane = app.query_one("#output-pane", OutputPane)
             output_pane.set_busy("running profiledock backup …")
@@ -125,8 +130,13 @@ def test_restore_modal_has_clickable_confirm_button(monkeypatch: pytest.MonkeyPa
             form.query_one("#field-archive", Input).value = str(archive)
             await pilot.pause()
             form.query_one("#form-submit").press()
-            await pilot.pause(0.1)
-            modal = app.screen if isinstance(app.screen, ConfirmModal) else app.screen.query_one(ConfirmModal)
+            # A pushed screen can be visible before its buttons are mounted.
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, ConfirmModal) and app.screen.query("#confirm-cancel"):
+                    break
+            assert isinstance(app.screen, ConfirmModal)
+            modal = app.screen
             confirm = modal.query_one("#confirm-ok", Button)
             cancel = modal.query_one("#confirm-cancel", Button)
             assert cancel is not None
@@ -174,8 +184,13 @@ def test_restore_modal_cancel_button_returns_to_form(monkeypatch: pytest.MonkeyP
             form.query_one("#field-archive", Input).value = str(archive)
             await pilot.pause()
             form.query_one("#form-submit").press()
-            await pilot.pause(0.1)
-            modal = app.screen if isinstance(app.screen, ConfirmModal) else app.screen.query_one(ConfirmModal)
+            # A pushed screen can be visible before its buttons are mounted.
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, ConfirmModal) and app.screen.query("#confirm-cancel"):
+                    break
+            assert isinstance(app.screen, ConfirmModal)
+            modal = app.screen
             modal.query_one("#confirm-cancel", Button).press()
             await pilot.pause(0.2)
             assert app._pending is None

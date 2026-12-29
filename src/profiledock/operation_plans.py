@@ -27,6 +27,7 @@ class OperationPlan:
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     archive_digest: str = field(default="", repr=False)
+    target_tags: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False, kw_only=True)
     targets: dict[str, tuple[ProfileIdentity, str] | None] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,6 +129,7 @@ def plan_backup(
     count = total = 0
     for profile in profiles:
         plan.targets[profile.id] = (profile.identity, profile.name)
+        plan.target_tags[profile.id] = tuple(profile.tags)
         _active(plan, paths, profile)
         try:
             inventory = _collect_profile_files(
@@ -176,9 +178,11 @@ def plan_restore(
     passphrase: str | None = None,
 ) -> OperationPlan:
     from .restore import (
+        RestoreConflictError,
         _existing_profile_matches_archive,
         _restore_name_conflict,
         _restore_name_index,
+        _restore_tags,
         inspect_restore_archive,
     )
 
@@ -198,6 +202,13 @@ def plan_restore(
             ensure_tree_safe(root, paths.root)
         existing = by_id.get(pid)
         plan.targets[pid] = (existing.identity, existing.name) if existing else None
+        if existing is not None:
+            plan.target_tags[pid] = tuple(existing.tags)
+            if force:
+                try:
+                    _restore_tags(item, existing)
+                except RestoreConflictError as exc:
+                    plan.blockers.append(str(exc))
         operation = "replace" if existing is not None or root.exists() else "restore"
         if existing is None and root.exists() and not force:
             plan.blockers.append(f"destination directory for '{pid}' exists without metadata; use --force")

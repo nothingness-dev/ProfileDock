@@ -209,6 +209,18 @@ def validate_tags(tags: list[str]) -> list[str]:
     return cleaned
 
 
+def validate_stored_tags(tags: list[str]) -> None:
+    """Reject lossy imports without including tag values in diagnostics."""
+    try:
+        cleaned = validate_tags(tags)
+        for tag in cleaned:
+            tag.encode("utf-8")
+    except (ValidationError, UnicodeEncodeError):
+        raise ValidationError("invalid profile tags") from None
+    if cleaned != tags:
+        raise ValidationError("noncanonical profile tags")
+
+
 def validate_launch_config(
     config: LaunchConfig,
     profile_engine: str | None = None,

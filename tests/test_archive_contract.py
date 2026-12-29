@@ -11,11 +11,13 @@ from profiledock.operation_plans import plan_backup
 from profiledock.profile_manager import ProfileManager
 
 
-@pytest.fixture
-def sample(tmp_path, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["legacy", "tagged"])
+def sample(tmp_path, monkeypatch, request):
     monkeypatch.setattr(backup, "utc_now", lambda: "2026-01-01T00:00:00+00:00")
     manager = ProfileManager(resolve_data_root(tmp_path / "root"))
     profile = manager.create("Sample", engine="manual")
+    if request.param:
+        profile = manager.set_tags(profile.id, ["Work", "نمونه"])
     (Path(profile.data_dir) / "نام.txt").write_bytes(b"abc")
     path = tmp_path / "valid.tar.gz"
     backup.create_backup_archive([profile], manager.paths, path)

@@ -22,7 +22,7 @@ from .process_manager import is_active_for_mutation
 from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES, ArchiveProfileResult
 from .version import __version__
 
-BACKUP_ARCHIVE_SCHEMA_VERSION = 1
+BACKUP_ARCHIVE_SCHEMA_VERSION = restore.LEGACY_ARCHIVE_VERSION  # Default for untagged selections.
 
 # Encrypted backups wrap the standard .tar.gz payload in a self-describing
 # envelope: a JSON header line (marked by this magic prefix) followed by
@@ -271,6 +271,7 @@ def _manifest_profile(
         "created_at": profile.created_at,
         "last_launched_at": profile.last_launched_at,
         "engine": profile.engine,
+        "tags": list(profile.tags),
         "launch_config": profile.launch_config.to_dict() if profile.launch_config else None,
         "file_count": len(files_manifest),
         "total_bytes": p_bytes,
@@ -286,9 +287,15 @@ def _manifest_bytes(
     created_timestamp: str,
     grand_total_files: int,
     grand_total_bytes: int,
-) -> bytes:
+) -> tuple[int, bytes]:
+    version = BACKUP_ARCHIVE_SCHEMA_VERSION
+    if any(item["tags"] for item in manifest_profiles):
+        version = restore.TAGGED_ARCHIVE_VERSION
+    else:
+        # Keep v1 strict without mutating the source verification records.
+        manifest_profiles = [{k: v for k, v in item.items() if k != "tags"} for item in manifest_profiles]
     manifest_document = {
-        "format_version": BACKUP_ARCHIVE_SCHEMA_VERSION,
+        "format_version": version,
         "profiledock_version": __version__,
         "created_at": created_timestamp,
         "total_profiles": len(manifest_profiles),
@@ -297,7 +304,7 @@ def _manifest_bytes(
         "profiles": manifest_profiles,
     }
 
-    return _serialize_manifest(manifest_document, grand_total_bytes)
+    return version, _serialize_manifest(manifest_document, grand_total_bytes)
 
 
 def _check_preview_manifest(entries: list[tuple[Profile, _Inventory]], count: int, total: int) -> None:
@@ -824,7 +831,7 @@ def create_backup_archive(
                     grand_total_bytes += result.total_bytes
                     profile_results.append(result)
 
-                manifest_bytes = _manifest_bytes(
+                format_version, manifest_bytes = _manifest_bytes(
                     manifest_profiles, created_timestamp, grand_total_files, grand_total_bytes
                 )
                 tar_info = tarfile.TarInfo(name="backup_manifest.json")
@@ -867,7 +874,7 @@ def create_backup_archive(
 
     return BackupReport(
         output_path=str(out_path),
-        format_version=BACKUP_ARCHIVE_SCHEMA_VERSION,
+        format_version=format_version,
         profiledock_version=__version__,
         created_at=created_timestamp,
         profiles=profile_results,
