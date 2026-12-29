@@ -88,7 +88,7 @@ Backup guarantees:
 - Includes every accepted browser-data file with size and SHA-256 checksum.
 - Excludes files named `running.json`, `controller.error`, `profiles.lock` and files ending in `.tmp`. Ordinary browser files ending in `.log` can contain required data and are included. ProfileDock's own logs live outside the source tree.
 - Rejects unsafe links and inaccessible required directories or files. With `--exclude-cache`, excluded cache directories are pruned before traversal. Changes confined to excluded entries do not invalidate a backup.
-- Writes a temporary archive, verifies its structure and optionally encrypts it before final source checks. A detected source failure aborts the entire operation and preserves an existing destination even with `--force`.
+- Checks the requested encryption mode before writing, verifies the compressed archive and finishes any encryption before final source checks. A detected source failure aborts the entire operation and preserves an existing destination even with `--force`.
 
 ### Source consistency and recovery
 
@@ -117,8 +117,34 @@ when a single point in time across all files is required.
 Unforced publication uses a rename that refuses replacement on Windows and
 exclusive hard-link creation on POSIX. A filesystem that cannot support the
 exclusive operation returns an error instead of falling back to replacement.
-If publication succeeds but staging cleanup fails, the error identifies the
-published archive and the remaining staging file.
+With `--force`, replacement happens only after the final checks. The writer
+flushes and syncs the file before publication. Atomic visibility does not
+guarantee that a directory change will survive power loss.
+
+### Backup privacy and interruptions
+
+Choose a trusted, private destination. The writer exclusively creates a sibling
+file and checks its identity before publication. On POSIX it requests mode
+`0600` for the file and `0700` for new directories, subject to stricter policy.
+Replacement publishes the new file with its own permissions. Existing
+directories are left alone. On Windows check the destination's inherited
+ACLs before writing. File mode bits cannot guarantee owner-only access there.
+
+- Plain backups stream directly into the sibling file. Both partial and
+  complete archives can contain cookies and other session data.
+- For encrypted backups the compressed plaintext stays in memory. Only
+  encrypted bytes are written to the sibling file. The complete envelope
+  must fit within 2 GiB and encryption can require several times the
+  compressed size in memory. Use `--exclude-cache` or split large selections.
+  Use the CLI for encryption. Terminal forms and MCP backup tools do not
+  automatically use the CLI passphrase environment variable.
+
+An interruption or failed cleanup can leave an empty, partial or complete
+`.backup_tmp_*` file. After publication it can be a second name for the
+finished archive. If cleanup fails after publication, check the reported
+destination with `profiledock verify` before retrying. Stop writers and
+confirm ownership independently before removing any leftover. Never delete
+by name alone. Preserve the last known good backup.
 
 Keep backups on storage protected from the same failure or account compromise as the primary data root.
 

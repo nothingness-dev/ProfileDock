@@ -6,7 +6,9 @@ import stat
 import sys
 import tarfile
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -467,9 +469,11 @@ def _archive_profile(
     return profile_info, result
 
 
-def _verify_archive_structure(archive: Path) -> None:
+def _verify_archive_structure(archive: IO[bytes]) -> None:
+    archive.flush()
+    archive.seek(0)
     try:
-        with tarfile.open(archive, "r:gz") as tar:
+        with tarfile.open(fileobj=archive, mode="r:gz") as tar:
             restore._read_restore_profiles(tar)
     except restore.RestoreError as exc:
         raise BackupError(f"backup archive verification failed: {exc}") from exc
@@ -611,28 +615,136 @@ def validate_backup_output(data_paths: DataPaths, output_file: Path, force: bool
     return out_path
 
 
-def _publish_backup_archive(temporary: Path, output: Path, force: bool) -> None:
-    try:
-        if force:
-            temporary.replace(output)
-        elif sys.platform == "win32":
-            temporary.rename(output)
-        else:
-            os.link(temporary, output)
-    except FileExistsError as exc:
-        raise TargetExistsError(
-            f"output backup archive already exists: {output} (use --force to overwrite)"
-        ) from exc
-    except OSError as exc:
-        raise BackupError(f"could not publish backup archive '{output}': {exc}") from exc
-    if not force and sys.platform != "win32":
+class _EncryptionBuffer(io.BytesIO):
+    """Bound the compressed input to the existing one-shot encryption API."""
+
+    def write(self, data: Any, /) -> int:
+        from .crypto import MAX_ENCRYPTED_PAYLOAD_BYTES
+
+        if self.tell() + memoryview(data).nbytes > MAX_ENCRYPTED_PAYLOAD_BYTES:
+            raise BackupError("Encrypted backup exceeds the payload limit. Exclude cache or split profiles.")
+        return super().write(data)
+
+
+@dataclass
+class _BackupStage:
+    path: Path
+    handle: IO[bytes]
+    identity: os.stat_result
+    sealed: _FileStamp | None = None
+    published: bool = False
+
+    def owns_path(self) -> bool:
+        return os.path.samestat(self.identity, self.path.lstat()) and not _is_link(self.path)
+
+    def seal(self) -> None:
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+        info = os.fstat(self.handle.fileno())
+        if info.st_nlink != 1 or (os.name == "posix" and info.st_mode & 0o077):
+            raise BackupError("Backup file permissions or links changed during creation.")
+        if os.name == "nt":
+            # Windows requires close before rename and can defer timestamp updates.
+            self.handle.close()
+            closed = self.path.lstat()
+            if not self.owns_path() or closed.st_size != info.st_size:
+                raise BackupError("Backup staging file changed during close.")
+            info = closed
+        self.sealed = _stat_identity(info)
+
+    def publish(self, output: Path, force: bool) -> None:
+        current = self.path.lstat()
+        if not self.owns_path() or current.st_nlink != 1 or self.sealed != _stat_identity(current):
+            raise BackupError("Backup staging file changed. Check the destination and retry.")
+        self.handle.close()
         try:
-            temporary.unlink()
-        except OSError as exc:
-            raise BackupError(
-                f"backup archive was published at '{output}', but staging file '{temporary}' "
-                f"could not be removed: {exc}"
+            if force:
+                self.path.replace(output)
+            elif sys.platform == "win32":
+                self.path.rename(output)
+            else:
+                os.link(self.path, output)
+        except FileExistsError as exc:
+            raise TargetExistsError(
+                f"output backup archive already exists: {output} (use --force to overwrite)"
             ) from exc
+        except OSError as exc:
+            raise BackupError("could not publish backup archive. Check destination permissions.") from exc
+
+        self.published = True
+        if not force and sys.platform != "win32":
+            try:
+                if not self.owns_path():
+                    raise OSError("staging identity changed")
+                self.path.unlink()
+            except OSError as exc:
+                raise BackupError(
+                    f"backup archive was published at '{output}', but staging cleanup failed. "
+                    "Check the destination before retrying."
+                ) from exc
+
+
+@contextmanager
+def _private_stage(output: Path) -> Iterator[_BackupStage]:
+    missing = []
+    for parent in output.parents:
+        if parent.exists():
+            break
+        missing.append(parent)
+    for parent in reversed(missing):
+        parent.mkdir(mode=0o700, exist_ok=True)
+    if output.parent.resolve(strict=True) != output.parent:
+        raise BackupError("Backup destination changed. Check the directory and retry.")
+    path = output.with_name(f".backup_tmp_{uuid4().hex}.tar.gz")
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    identity = None
+    stage = None
+    try:
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1 or not identity.st_ino:
+            raise BackupError("Cannot verify ownership of the backup staging file.")
+        if os.name == "posix" and (identity.st_uid != os.geteuid() or identity.st_mode & 0o077):
+            raise BackupError("Cannot create a private backup file on this filesystem.")
+        handle = os.fdopen(fd, "w+b")
+        fd = -1
+        stage = _BackupStage(path, handle, identity)
+        yield stage
+    finally:
+        # Never unlink a colliding or substituted name, or mask an earlier failure.
+        def cleanup() -> None:
+            if identity is not None and identity.st_ino and not (stage and stage.published):
+                with suppress(OSError):
+                    if os.path.samestat(identity, path.lstat()) and not _is_link(path):
+                        path.unlink()
+
+        # Keep the inode pinned through cleanup wherever open files can be removed.
+        if os.name != "nt":
+            cleanup()
+        with suppress(OSError):
+            if fd >= 0:
+                os.close(fd)
+            elif stage is not None:
+                stage.handle.close()
+        if os.name == "nt":
+            cleanup()
+
+
+@contextmanager
+def _archive_stream(stage: _BackupStage, passphrase: str | None) -> Iterator[IO[bytes]]:
+    if passphrase is None:
+        yield stage.handle
+        _verify_archive_structure(stage.handle)
+    else:
+        from .crypto import encrypt_payload
+
+        with _EncryptionBuffer() as plaintext:
+            yield plaintext
+            _verify_archive_structure(plaintext)
+            encrypted = encrypt_payload(plaintext.getvalue(), passphrase)
+        if stage.handle.write(encrypted) != len(encrypted):
+            raise BackupError("Incomplete encrypted archive write. Check disk space.")
+    stage.seal()
 
 
 def create_backup_archive(
@@ -647,6 +759,15 @@ def create_backup_archive(
     verify_selection: bool = False,
 ) -> BackupReport:
     out_path = validate_backup_output(data_paths, output_file, force)
+
+    if passphrase is None and use_env_passphrase:
+        passphrase = os.environ.get("PROFILEDOCK_BACKUP_PASSPHRASE")
+    if passphrase == "":
+        raise BackupError("passphrase must not be empty; omit --passphrase for an unencrypted archive")
+    if passphrase is not None:
+        from .crypto import _require_cryptography
+
+        _require_cryptography()
 
     for p in profiles:
         try:
@@ -682,7 +803,6 @@ def create_backup_archive(
         inventory = inventory_for(profile)
         count, total = _check_inventory(inventory, count, total)
         inventories.append(inventory)
-    temp_archive = out_path.with_name(f".backup_tmp_{uuid4().hex[:12]}.tar.gz")
 
     created_timestamp = utc_now()
     profile_results: list[BackupProfileResult] = []
@@ -692,82 +812,58 @@ def create_backup_archive(
     grand_total_bytes = 0
 
     try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(temp_archive, "w:gz") as tar:
+        with _private_stage(out_path) as stage:
+            with (
+                _archive_stream(stage, passphrase) as stream,
+                tarfile.open(fileobj=stream, mode="w:gz") as tar,
+            ):
+                for p, inventory in zip(profiles, inventories, strict=True):
+                    profile_info, result = _archive_profile(tar, p, inventory, grand_total_bytes)
+                    manifest_profiles.append(profile_info)
+                    grand_total_files += result.file_count
+                    grand_total_bytes += result.total_bytes
+                    profile_results.append(result)
+
+                manifest_bytes = _manifest_bytes(
+                    manifest_profiles, created_timestamp, grand_total_files, grand_total_bytes
+                )
+                tar_info = tarfile.TarInfo(name="backup_manifest.json")
+                tar_info.size = len(manifest_bytes)
+                tar_info.mtime = int(time.time())
+                tar.addfile(tar_info, io.BytesIO(manifest_bytes))
+
+            # Finish expensive reads for every profile before the last metadata sweep.
+            for p, inventory, manifest in zip(profiles, inventories, manifest_profiles, strict=True):
+                _recheck_contents(p, inventory, manifest)
             for p, inventory in zip(profiles, inventories, strict=True):
-                profile_info, result = _archive_profile(tar, p, inventory, grand_total_bytes)
-                manifest_profiles.append(profile_info)
-                grand_total_files += result.file_count
-                grand_total_bytes += result.total_bytes
-                profile_results.append(result)
-
-            manifest_bytes = _manifest_bytes(
-                manifest_profiles, created_timestamp, grand_total_files, grand_total_bytes
-            )
-            tar_info = tarfile.TarInfo(name="backup_manifest.json")
-            tar_info.size = len(manifest_bytes)
-            tar_info.mtime = int(time.time())
-            tar.addfile(tar_info, io.BytesIO(manifest_bytes))
-
-        _verify_archive_structure(temp_archive)
-
-        resolved_passphrase = passphrase
-        if resolved_passphrase is None and use_env_passphrase:
-            resolved_passphrase = os.environ.get("PROFILEDOCK_BACKUP_PASSPHRASE")
-        if resolved_passphrase == "":
-            raise BackupError("passphrase must not be empty; omit --passphrase for an unencrypted archive")
-        if resolved_passphrase is not None:
-            from .crypto import MAX_ENCRYPTED_PAYLOAD_BYTES, encrypt_payload
-
-            payload_size = temp_archive.stat().st_size
-            if payload_size > MAX_ENCRYPTED_PAYLOAD_BYTES:
-                raise BackupError(
-                    f"archive is {payload_size} bytes, exceeding the encrypted-backup limit of "
-                    f"{MAX_ENCRYPTED_PAYLOAD_BYTES} bytes; use --exclude-cache or split profiles "
-                    "across multiple backups."
-                )
-            encrypted = encrypt_payload(temp_archive.read_bytes(), resolved_passphrase)
-            temp_archive.write_bytes(encrypted)
-            del encrypted
-
-        # Finish expensive reads for every profile before the last metadata sweep.
-        for p, inventory, manifest in zip(profiles, inventories, manifest_profiles, strict=True):
-            _recheck_contents(p, inventory, manifest)
-        for p, inventory in zip(profiles, inventories, strict=True):
-            if inventory_for(p) != inventory:
-                raise BackupError(f"Profile {p.id} data changed during backup. Close the browser and retry.")
-
-        for p in profiles:
-            if is_active_for_mutation(p.data_dir, data_paths.runtime_dir / p.id):
-                raise ProfileNotStoppedError(
-                    f"cannot finalize backup because profile '{p.name}' ({p.id}) became active"
-                )
-
-        if validate_backup_output(data_paths, out_path, force) != out_path:
-            raise BackupError("backup output path changed during archive creation")
-        if verify_selection:
-            from .storage import load_metadata, metadata_lock
-
-            with metadata_lock(data_paths.profiles_file):
-                current = {p.id: p for p in load_metadata(data_paths.profiles_file).profiles}
-                if any(current.get(p.id) != p for p in profiles):
+                if inventory_for(p) != inventory:
                     raise BackupError(
-                        "Profile changed during backup. Review the selection again.", "conflict"
+                        f"Profile {p.id} data changed during backup. Close the browser and retry."
                     )
-                _publish_backup_archive(temp_archive, out_path, force)
-        else:
-            _publish_backup_archive(temp_archive, out_path, force)
 
-    except Exception as exc:
-        try:
-            temp_archive.unlink(missing_ok=True)
-        except OSError:
-            pass
-        if isinstance(exc, (OSError, tarfile.TarError, EOFError)):
-            raise BackupError(
-                "Could not write or verify the backup. Check permissions and disk space."
-            ) from exc
-        raise
+            for p in profiles:
+                if is_active_for_mutation(p.data_dir, data_paths.runtime_dir / p.id):
+                    raise ProfileNotStoppedError(
+                        f"cannot finalize backup because profile '{p.name}' ({p.id}) became active"
+                    )
+
+            if validate_backup_output(data_paths, out_path, force) != out_path:
+                raise BackupError("backup output path changed during archive creation")
+            if verify_selection:
+                from .storage import load_metadata, metadata_lock
+
+                with metadata_lock(data_paths.profiles_file):
+                    current = {p.id: p for p in load_metadata(data_paths.profiles_file).profiles}
+                    if any(current.get(p.id) != p for p in profiles):
+                        raise BackupError(
+                            "Profile changed during backup. Review the selection again.", "conflict"
+                        )
+                    stage.publish(out_path, force)
+            else:
+                stage.publish(out_path, force)
+
+    except (OSError, tarfile.TarError, EOFError) as exc:
+        raise BackupError("Could not write or verify the backup. Check permissions and disk space.") from exc
 
     return BackupReport(
         output_path=str(out_path),

@@ -8,6 +8,7 @@ loopback.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -563,6 +564,9 @@ def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
     assert "private-cookie-42" not in str(results) and "secret-token-123" not in str(results)
     archives = list(manager.paths.backups_dir.glob("*.tar.gz"))
     assert len(archives) == 1
+    assert ".backup_tmp_" not in str(results)
+    if os.name == "posix":
+        assert not archives[0].stat().st_mode & 0o077
     backup.verify_backup_archive(archives[0])
 
 
