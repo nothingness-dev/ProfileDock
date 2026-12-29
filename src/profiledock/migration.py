@@ -1,7 +1,7 @@
 import json
 import os
 import shutil
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -25,7 +25,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
-from .validation import ValidationError, validate_metadata_document
+from .validation import ValidationError, validate_metadata_document, validate_stored_tags
 
 
 def _ignore_runtime_files(directory: str, names: list[str]) -> set[str]:
@@ -150,6 +150,9 @@ def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[P
     for profile in profiles:
         try:
             validate_path_component(profile.id, "profile id")
+            validate_stored_tags(profile.tags)
+        except ValidationError:
+            raise MigrationError("source metadata contains invalid profile tags") from None
         except DataRootError as exc:
             raise MigrationError(f"invalid source profile id: {profile.id}") from exc
         source_path = Path(profile.data_dir)
@@ -164,17 +167,7 @@ def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[P
         if profile.name in names:
             raise ConflictError(f"conflict: duplicate source profile name '{profile.name}'")
         names.add(profile.name)
-        normalized.append(
-            Profile(
-                id=profile.id,
-                name=profile.name,
-                created_at=profile.created_at,
-                data_dir=str(source_path),
-                last_launched_at=profile.last_launched_at,
-                engine=profile.engine,
-                launch_config=profile.launch_config,
-            )
-        )
+        normalized.append(replace(profile, data_dir=str(source_path), tags=list(profile.tags)))
     try:
         validate_metadata_document(normalized, layout.profiles_dir)
     except ValidationError as exc:
@@ -263,6 +256,7 @@ def _identical_profile(source: Profile, destination: Profile) -> bool:
         and source.last_launched_at == destination.last_launched_at
         and source.engine == destination.engine
         and source.launch_config == destination.launch_config
+        and source.tags == destination.tags
     )
 
 
@@ -506,14 +500,10 @@ def migrate_project(
 
             new_profiles = list(existing_profiles)
             for profile in to_migrate:
-                new_profile = Profile(
-                    id=profile.id,
-                    name=profile.name,
-                    created_at=profile.created_at,
+                new_profile = replace(
+                    profile,
                     data_dir=str(destination_profiles / profile.id / "browser-data"),
-                    last_launched_at=profile.last_launched_at,
-                    engine=profile.engine,
-                    launch_config=profile.launch_config,
+                    tags=list(profile.tags),
                 )
                 new_profiles.append(new_profile)
                 migrated.append(
@@ -555,10 +545,19 @@ def migrate_project(
     if remove_source:
         try:
             _check_running_profiles(layout, source_profiles)
-            if layout.metadata_file.read_bytes() != metadata_snapshot:
-                raise MigrationError("source metadata changed before removal")
-            _remove_source(layout, source_profiles)
-            source_removed = True
+            # A writer can edit either root after the destination commit.
+            # Acquire both locks in stable order for the final destructive step.
+            first, second = sorted((layout.metadata_file, destination_metadata))
+            with metadata_lock(first), metadata_lock(second):
+                if layout.metadata_file.read_bytes() != metadata_snapshot:
+                    raise MigrationError("source metadata changed before removal")
+                current = {p.id: p for p in load_metadata(destination_metadata).profiles}
+                for profile in source_profiles:
+                    target = current.get(profile.id)
+                    if target is None or not _identical_profile(profile, target):
+                        raise ConflictError("Destination metadata changed. Source preserved.")
+                _remove_source(layout, source_profiles)
+                source_removed = True
         except MigrationError:
             raise
         except OSError as exc:
