@@ -100,13 +100,13 @@ def _send_ipc(
     return result
 
 
-def _metadata(profile: Any) -> dict[str, Any]:
+def _metadata(profile: Any, *, recover_orphan: bool = False) -> dict[str, Any]:
     from ..cli import runtime_path
     from ..engine import resolve_engine_strict
     from ..process_manager import get_status
 
     runtime = runtime_path(profile)
-    status = get_status(profile.data_dir, runtime_dir=runtime)
+    status = get_status(profile.data_dir, clean_stale=recover_orphan, effective=True, runtime_dir=runtime)
     return {
         "id": profile.id,
         "name": profile.name,
@@ -132,7 +132,7 @@ class MCPToolDispatcher:
         if name in MANAGEMENT_NAMES:
             return manage(manager, name, args)
         if name == "profile_list":
-            profiles = [_metadata(profile) for profile in manager.list_profiles()]
+            profiles = [_metadata(profile, recover_orphan=True) for profile in manager.list_profiles()]
             return {"profiles": profiles}
         if name == "profile_launch":
             profile = _resolve(manager, str(args.get("profile_id", "")))
@@ -432,7 +432,9 @@ class MCPToolDispatcher:
             from ..commands.automation import _apply_cookie_filters
             from ..process_manager import get_status
 
-            status = get_status(profile.data_dir, runtime_dir=runtime_path(profile))
+            status = get_status(
+                profile.data_dir, clean_stale=False, effective=True, runtime_dir=runtime_path(profile)
+            )
             if status != "running":
                 # Cookie names are only observable through a live session; a
                 # stopped profile has no active jar to summarize.

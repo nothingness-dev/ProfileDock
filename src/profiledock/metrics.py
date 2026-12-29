@@ -328,7 +328,9 @@ def get_profile_metrics(
 
     if status is None:
         try:
-            status = get_status(str(profile.data_dir), clean_stale=False, runtime_dir=runtime_dir)
+            status = get_status(
+                str(profile.data_dir), clean_stale=False, effective=True, runtime_dir=runtime_dir
+            )
         except Exception:
             status = "stopped"
     live: LiveResourceUsage | None = None
@@ -417,4 +419,4 @@ def collect_profiles_metrics(
 def _effective_status(profile: Any, runtime_dir: Path | None) -> str:
     from .process_manager import get_status
 
-    return get_status(str(profile.data_dir), clean_stale=False, runtime_dir=runtime_dir)
+    return get_status(str(profile.data_dir), clean_stale=False, effective=True, runtime_dir=runtime_dir)

@@ -64,7 +64,9 @@ def list_command(
     if json_output:
         items = []
         for profile in profiles:
-            status = get_status(profile.data_dir, runtime_dir=runtime_path(profile))
+            status = get_status(
+                profile.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(profile)
+            )
             items.append(safe_profile_dict(profile, status=status))
         emit_json("list", items)
         return
@@ -73,7 +75,9 @@ def list_command(
         return
     table = [["ID", "NAME", "ENGINE", "STATUS"]]
     for profile in profiles:
-        status = get_status(profile.data_dir, runtime_dir=runtime_path(profile))
+        status = get_status(
+            profile.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(profile)
+        )
         eng = resolve_engine(None, profile)
         table.append([profile.id, profile.name, eng, status])
     typer.echo(_render_table(table))
@@ -94,7 +98,9 @@ def show_command(
         profile = _get_manager().resolve(profile_id)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError) as exc:
         fail_exception(exc)
-    status = get_status(profile.data_dir, runtime_dir=runtime_path(profile))
+    status = get_status(
+        profile.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(profile)
+    )
     data = safe_profile_dict(profile, status=status)
     from ..metrics import get_profile_metrics
 

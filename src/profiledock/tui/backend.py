@@ -375,7 +375,9 @@ def read_runtime_state(paths: DataPaths, profile: Profile) -> dict[str, Any] | N
 
 
 def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
-    status = get_status(profile.data_dir, clean_stale=False, runtime_dir=paths.runtime_dir / profile.id)
+    status = get_status(
+        profile.data_dir, clean_stale=False, effective=True, runtime_dir=paths.runtime_dir / profile.id
+    )
     pid: int | None = None
     active = None
     if status in ("running", "starting", "closing"):

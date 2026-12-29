@@ -11,6 +11,38 @@ profiledock doctor
 
 Use `--json` on supported commands for automation. Human output may improve without notice; JSON follows the versioned contract.
 
+## Runtime status
+
+After closing a browser window, check whether another window or a background
+process is still using the profile. Quit the browser normally and wait for
+the next terminal refresh or run `profiledock status Work`.
+
+| State | Interpretation |
+| --- | --- |
+| Running | The managed session appears active. Check capabilities separately for browser control. |
+| Starting | Launch or controller initialization is in progress. Wait before launching again. |
+| Closing | Shutdown is in progress. Allow the processes to finish. |
+| Stopped | No active session is recorded, or the end of the recorded session was verified. This does not prove a graceful exit or that every write finished. |
+| Stale | A record remains without enough evidence for the current operation to confirm a live session or a completed exit. Inspect it with Doctor. |
+| Crashed | A lifecycle operation detected an unexpected loss of a process. Check logs before restarting. |
+| Error | An error was recorded or runtime information could not be validated. Check Doctor and permissions. |
+
+The TUI, CLI list/show/status and capability reports can show **Stopped**
+while Doctor still sees a stale `running.json`. Refresh preserves that file,
+dialog markers and controller diagnostics. It checks the current record,
+profile location and process evidence again before reporting an external
+exit. A reused PID, an older record or missing identity evidence may need
+manual review. Windows permissions and platform differences in process
+creation times can limit verification. Do not remove runtime files by hand.
+
+Manual and Direct track the browser process. Manual status never starts
+automation or opens a debugging connection. For Playwright, a leftover
+record requires evidence that both controller and browser exited. A failed
+connection or a blocked dialog alone cannot establish exit. MCP status
+reports use the same exit evidence. The explicit MCP `profile_list` tool
+retains its documented cleanup behavior for a verified orphan browser
+after controller loss. Use Doctor for inspection before requesting repairs.
+
 ## Doctor
 
 `profiledock doctor` checks Python compatibility, data-root writability, directory permissions, metadata and backup validity, profile paths, browser availability, runtime permissions and state, orphan directories, package-version consistency, free disk space on the data root, metadata-lock availability, and proxy/timezone coherence of profile presets.

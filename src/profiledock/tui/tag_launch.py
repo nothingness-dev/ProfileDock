@@ -105,7 +105,7 @@ def _inspect_target(
     availability = ""
     try:
         runtime = manager.runtime_path(profile.id)
-        status = get_status(profile.data_dir, clean_stale=False, runtime_dir=runtime)
+        status = get_status(profile.data_dir, clean_stale=False, effective=True, runtime_dir=runtime)
         if status in {"starting", "running", "closing"}:
             blocker = "Profile is active. Close it before launching."
         elif is_active_for_mutation(profile.data_dir, runtime, read_only=True):

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from ..data_root import _is_link
 from .direct import _close_direct
 from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _terminate_matching_process
@@ -52,7 +53,38 @@ def _launcher_starting(state: StateDict) -> bool:
     return abs(actual - float(recorded)) < 2.0
 
 
-def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None = None) -> str:
+def _confirmed_exit(data_dir: str, path: Path, state: StateDict, error: Path) -> bool:
+    """Only classify an intact, completed session whose recorded processes are gone."""
+    from profiledock.process_manager import _alive
+
+    if path != state_path(data_dir) or state["status"] not in ("running", "closing") or error.exists():
+        return False
+    pids: tuple[int, ...]
+    if state["engine"] == "playwright":
+        browser = state.get("browser_pid")
+        controller = state["controller_pid"]
+        if not browser or not controller or browser == controller:
+            return False
+        if not _valid_process_create_time(state.get("browser_create_time")):
+            return False
+        pids = (controller, browser)
+    else:
+        if state["pid"] == state["launcher_pid"]:
+            return False
+        pids = (state["pid"],)
+    # A nonmatching creation time can mean PID reuse, not an absent PID.
+    return (
+        not any(_alive(pid) for pid in pids)
+        and not _is_link(path)
+        and not _is_link(path.parent)
+        and _read_state(path) == state
+    )
+
+
+def get_status(
+    data_dir: str, clean_stale: bool = True, runtime_dir: Path | None = None, *, effective: bool = False
+) -> str:
+    """Keep raw stale evidence for Doctor. Effective status distinguishes confirmed exits."""
 
     from profiledock.process_manager import _alive as _alive_impl
     from profiledock.process_manager import (
@@ -62,13 +94,17 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
     path = state_path(data_dir, runtime_dir)
     err = error_path(data_dir, runtime_dir)
     if path.exists():
+        if effective and (_is_link(path) or _is_link(path.parent)):
+            return "error"
         state = _read_state(path)
         if not state or not isinstance(state, dict):
             return "error"
         state_version = state.get("protocol_version", 0)
         if type(state_version) is int and state_version > RUNNING_STATE_PROTOCOL_VERSION:
             return "error"
-        state = _upgrade_legacy_state(path, state, Path(data_dir).parent.name, persist=clean_stale)
+        state = _upgrade_legacy_state(
+            path, state, Path(data_dir).parent.name, persist=clean_stale and not effective
+        )
         if state.get("engine") in ("direct", "manual"):
             if not _valid_direct_state(state, Path(data_dir).parent.name):
                 return "error"
@@ -87,6 +123,12 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
                 return "starting"
             if pid == 0:
                 return "error"
+            if effective:
+                if state_version == RUNNING_STATE_PROTOCOL_VERSION and _confirmed_exit(
+                    data_dir, path, state, err
+                ):
+                    return "stopped"
+                return "stale"
             if state.get("closing"):
                 if clean_stale:
                     _unlink_quietly(path)
@@ -98,49 +140,56 @@ def get_status(data_dir: str, clean_stale: bool = True, runtime_dir: Path | None
             return "stale"
         if not state or not _valid_state(state, Path(data_dir).parent.name):
             return "error"
-        if state.get("closing"):
-            pid = int(state.get("controller_pid", -1))
-            if pid > 0 and _alive_impl(pid):
-                return "closing"
-            if clean_stale:
-                if not _reap_recorded_browser(state, timeout=1.0):
-                    return "error"
-                _unlink_quietly(path)
-                return "stopped"
-            return "stale"
-        pid = int(state.get("controller_pid", -1))
-        if pid <= 0:
+        pid = state["controller_pid"]
+        if pid <= 0 and not state.get("closing"):
             if _launcher_starting(state):
                 return "starting"
-            if clean_stale:
+            if clean_stale and not effective:
                 _unlink_quietly(path)
                 return "stopped"
             return "stale"
-        if not _alive_impl(pid):
-            if state.get("closing"):
-                if clean_stale:
-                    if not _reap_recorded_browser(state, timeout=1.0):
-                        return "error"
-                    _unlink_quietly(path)
-                    return "stopped"
-                return "stale"
+        if pid <= 0 or not _alive_impl(pid):
+            if (
+                effective
+                and state_version == RUNNING_STATE_PROTOCOL_VERSION
+                and _confirmed_exit(data_dir, path, state, err)
+            ):
+                return "stopped"
+            # Explicit MCP listing retains its documented orphan recovery only.
+            # Never fall through to general cleanup on ambiguous exit evidence.
+            if effective and clean_stale:
+                browser_pid = state.get("browser_pid")
+                if (
+                    state_version != RUNNING_STATE_PROTOCOL_VERSION
+                    or path != state_path(data_dir)
+                    or not browser_pid
+                    or not _alive_impl(browser_pid)
+                    or _read_state(path) != state
+                ):
+                    return "stale"
             if clean_stale:
                 if not _reap_recorded_browser(state, timeout=1.0):
                     return "error"
+                if effective and _read_state(path) != state:
+                    return "stale"
                 _unlink_quietly(path)
-                return "crashed"
+                return "stopped" if state.get("closing") else "crashed"
             return "stale"
+        if state.get("closing"):
+            return "closing"
         port = int(state.get("port", 0))
         if not port:
             return "starting"
 
         browser_pid = int(state.get("browser_pid", 0) or 0)
         if browser_pid > 0 and not _is_matching_process_impl(browser_pid, state.get("browser_create_time")):
-            if clean_stale:
+            if clean_stale and not effective:
                 _unlink_quietly(path)
                 return "crashed"
             return "stale"
         return "running"
+    if effective and path.is_symlink():
+        return "error"
     if err.exists():
         err_data = _read_error(err)
         if err_data:

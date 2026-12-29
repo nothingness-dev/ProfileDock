@@ -50,7 +50,7 @@ else:
 
 
 def _get_process_create_time(pid: int) -> float | None:
-    if pid < 1:
+    if pid < 1 or pid > 0xFFFFFFFF:
         return None
     if sys.platform == "win32":
         kernel32, filetime_type, _wintypes = _kernel32()
@@ -161,12 +161,15 @@ def _is_matching_process(
 def _alive(pid: int) -> bool:
     if pid < 1:
         return False
+    if pid > 0xFFFFFFFF:
+        return True  # Never truncate an untrusted PID to a different process.
     if sys.platform == "win32":
         kernel32, _, wintypes = _kernel32()
 
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
-            return ctypes.get_last_error() == 5
+            # Only ERROR_INVALID_PARAMETER establishes that the PID does not exist.
+            return ctypes.get_last_error() != 87
         exit_code = wintypes.DWORD()
         try:
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
@@ -179,6 +182,8 @@ def _alive(pid: int) -> bool:
             wpid, _ = os.waitpid(pid, os.WNOHANG)
             if wpid == pid:
                 return False
+        except OverflowError:
+            return True
         except (ChildProcessError, OSError):
             pass
     try:
@@ -186,8 +191,10 @@ def _alive(pid: int) -> bool:
         return True
     except PermissionError:
         return True
-    except (OSError, ProcessLookupError):
+    except ProcessLookupError:
         return False
+    except (OSError, OverflowError):
+        return True
 
 
 _CHROMIUM_PROCESS_NAMES = ("chrome", "chromium", "headless_shell", "msedge")

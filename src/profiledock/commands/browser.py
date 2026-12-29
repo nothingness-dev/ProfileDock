@@ -285,7 +285,9 @@ def status_command(
         if json_output:
             items = []
             for prof in profiles:
-                st = get_status(prof.data_dir, runtime_dir=runtime_path(prof))
+                st = get_status(
+                    prof.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(prof)
+                )
                 item: dict[str, Any] = {
                     "id": prof.id,
                     "name": prof.name,
@@ -304,7 +306,7 @@ def status_command(
 
         if single:
             prof = profiles[0]
-            st = get_status(prof.data_dir, runtime_dir=runtime_path(prof))
+            st = get_status(prof.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(prof))
             eng = _status_engine(prof, st)
             line = f"{prof.id}\t{prof.name}\t{eng}\t{st}"
             if metrics:
@@ -320,7 +322,9 @@ def status_command(
             if metrics:
                 table = [["ID", "NAME", "ENGINE", "STATUS", "CPU%", "RSS", "PROCS", "TABS", "DISK"]]
             for prof in profiles:
-                st = get_status(prof.data_dir, runtime_dir=runtime_path(prof))
+                st = get_status(
+                    prof.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(prof)
+                )
                 eng = _status_engine(prof, st)
                 if metrics:
                     m = _metrics_dict(prof, st)

@@ -273,6 +273,9 @@ Without the extra (or in scripts/pipes), bare `profiledock` prints the usage sum
   browser sessions open. If the TUI cannot verify the outcome of an action,
   check the original profile, files or browser before trying again.
 - Profile refresh keeps the last successful list on a read error and retries
-  automatically. A stale runtime entry stays visible for diagnosis. If you
+  automatically. After you quit the browser outside ProfileDock, the next
+  refresh shows **Stopped** once the recorded processes are confirmed gone.
+  Closing a window may leave a background browser running. If **Stale**
+  persists, see [runtime recovery](operations.md#runtime-status). If you
   open Backup or Logs before profiles load, choose **All profiles** explicitly
   or reopen the form after loading to choose one profile.

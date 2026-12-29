@@ -87,7 +87,7 @@ def preview_launch(plan: LaunchPlan, *, headless: bool = False) -> dict[str, Any
 def runtime_report(profile: Profile, runtime: Path) -> dict[str, Any]:
     path = state_path(profile.data_dir, runtime)
     state = _read_state(path) or {}
-    status = get_status(profile.data_dir, clean_stale=False, runtime_dir=runtime)
+    status = get_status(profile.data_dir, clean_stale=False, effective=True, runtime_dir=runtime)
     configured = resolve_engine_strict(None, profile)
     engine = state.get("engine") if status in {"running", "closing", "starting"} else configured
     if not isinstance(engine, str) or engine not in VALID_ENGINES:
@@ -103,7 +103,8 @@ def runtime_report(profile: Profile, runtime: Path) -> dict[str, Any]:
             health = "unavailable"
         if (
             state != _read_state(path)
-            or get_status(profile.data_dir, clean_stale=False, runtime_dir=runtime) != "running"
+            or get_status(profile.data_dir, clean_stale=False, effective=True, runtime_dir=runtime)
+            != "running"
         ):
             live = False
             health, failures = "unavailable", []
