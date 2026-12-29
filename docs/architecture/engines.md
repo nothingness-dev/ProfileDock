@@ -72,6 +72,45 @@ revision for equality checks. Direct derives it from ordered target IDs.
 A zero Direct revision is unverified. Use session-bound tab references for
 selected operations. Never replay a failed action automatically.
 
+## Controller transport and recovery
+
+Install or refresh the Playwright extra with `pip install -e ".[playwright]"`
+in a checkout. It includes `cryptography` for ephemeral controller certificates.
+Manual has no controller and Direct keeps its separate CDP bridge.
+
+Private runtime records retain the v2 envelope. New Playwright sessions
+also record controller creation time, a certificate fingerprint and digests
+of the resolved runtime and browser-data paths. Keep the runtime directory
+private. A controller from an older build can still own a live browser even
+if automation is unavailable. Before upgrading or downgrading, save work,
+quit those browsers normally and restart ProfileDock clients and MCP servers.
+For an unverified session, inspect status and Doctor. Never delete a live
+record or start another browser against the same directory to regain access.
+
+Each loopback command uses a new pinned TLS connection. An eight-byte
+network-order monotonic deadline precedes the existing request frame.
+This assumes a shared host clock. The deadline covers IPC startup, probing,
+connection, queueing and response waits. The controller rejects expired
+requests, caps the remaining budget at one hour and checks the current
+runtime record again before dispatch. The queue holds at most 32 pending
+commands plus shutdown signals. Playwright actions remain serialized.
+A full queue can cause a connection failure, including a failed probe.
+Wait for the backlog to drain before checking status again. For an explicit
+close acknowledged by the authenticated controller, the existing bounded
+cleanup grace period can extend beyond the response deadline to finish
+stopping an identity-verified browser. An unconfirmed close alone never
+authorizes forced termination.
+
+The deadline limits admission and client waiting. A browser action already
+under way, startup navigation or cleanup can continue after that deadline.
+A disconnect observed before dispatch drops the queued action. A disconnect
+racing dispatch cannot prove cancellation. CLI, terminal and MCP users
+should inspect tabs, files or cookies before repeating any uncertain action.
+The terminal keeps existing dismissal guards. HTTP disconnect detection
+is best effort and cannot distinguish every transport failure from a
+half-close. The synchronous stdio server reads the next notification only
+after finishing its current call. It cannot interrupt running work.
+
 ## Compatibility
 
 Profile metadata and presets remain schema v2. The CLI contract remains v1.

@@ -109,7 +109,9 @@ Protections:
 - The Playwright controller listens only on loopback and accepts a bounded command vocabulary for lifecycle, tab inspection, navigation, page reading, JavaScript evaluation, and cookie export.
 - Each controller uses a random per-launch token stored in private runtime state.
 - Controller startup passes tokens and identity presets through its environment instead of process arguments. This reduces command-line exposure but does not hide credentials from processes allowed to inspect that environment.
-- JSON and legacy probe/close requests require authentication. Windows controllers reserve their loopback port with exclusive binding.
+- The controller creates a fresh TLS key and certificate before starting Playwright. A temporary private directory holds the combined PEM only while the server loads it. POSIX mode is 0600. On Windows protect the account's temporary directory with appropriate ACLs.
+- Every probe, command and close request uses TLS 1.3. Clients check the controller PID and creation time, then compare the SHA-256 fingerprint of the peer certificate to private session state on that same socket before sending application data. This direct pin replaces public CA and hostname verification. A fresh key is generated on restart. The server checks its per-launch bearer token inside TLS. A listening port or an earlier probe grants no trust to a subsequent connection. Windows controllers reserve their loopback port with exclusive binding.
+- Clients do not send plaintext fallback requests to old controllers. See [controller recovery](../architecture/engines.md#controller-transport-and-recovery).
 - Commands have size limits and socket timeouts, and tokens are compared in constant time.
 - Commands and arguments are schema-checked, URLs are restricted to supported schemes, and request and response sizes are bounded.
 - MCP and controller requests share a 10 MiB UTF-8 JSON limit. Encoded controller packets are checked before browser startup or Direct automation; oversized input cannot trigger either operation.
