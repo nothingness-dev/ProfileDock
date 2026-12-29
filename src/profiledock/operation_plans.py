@@ -96,9 +96,14 @@ def plan_backup(
     *,
     exact: bool = False,
 ) -> OperationPlan:
-    from .backup import BackupError, _collect_profile_files, validate_backup_output
+    from .backup import (
+        BackupError,
+        _check_inventory,
+        _check_preview_manifest,
+        _collect_profile_files,
+        validate_backup_output,
+    )
     from .redaction import redact_sensitive_data
-    from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES
 
     if all_profiles == (identifier is not None):
         raise ValueError("specify a profile identifier or --all, but not both")
@@ -118,7 +123,9 @@ def plan_backup(
     plan = OperationPlan(
         "backup", notes=["File counts and uncompressed sizes are estimates; files are not archived."]
     )
-    total = 0
+    plan.notes.append("Final manifest bytes and combined restore size are checked during backup.")
+    entries = []
+    count = total = 0
     for profile in profiles:
         plan.targets[profile.id] = (profile.identity, profile.name)
         _active(plan, paths, profile)
@@ -132,9 +139,12 @@ def plan_backup(
         except (BackupError, OSError) as exc:
             plan.blockers.append(redact_sensitive_data(str(exc)))
             sizes = []
-        if any(size > MAX_MEMBER_SIZE_BYTES for size in sizes):
-            plan.blockers.append(f"profile '{profile.id}' exceeds the per-file restore size limit")
-        total += sum(sizes)
+        else:
+            try:
+                count, total = _check_inventory(inventory, count, total)
+                entries.append((profile, inventory))
+            except BackupError as exc:
+                plan.blockers.append(str(exc))
         plan.actions.append(
             {
                 "operation": "archive",
@@ -149,8 +159,11 @@ def plan_backup(
                 "encrypted": passphrase is not None,
             }
         )
-    if total > MAX_TOTAL_EXTRACT_BYTES:
-        plan.blockers.append("backup exceeds the total restore size limit")
+    if not plan.blockers:
+        try:
+            _check_preview_manifest(entries, count, total)
+        except BackupError as exc:
+            plan.blockers.append(str(exc))
     if passphrase is not None:
         plan.notes.append("Encrypted archive size is checked after compression during execution.")
     return plan

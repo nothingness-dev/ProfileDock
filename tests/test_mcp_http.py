@@ -531,13 +531,11 @@ def test_disconnected_partial_request_never_dispatches(http_server):
 
 @pytest.mark.parametrize("transport", ["stdio", "http"])
 def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
-    import io
     from pathlib import Path
 
     from profiledock import backup
     from profiledock.commands import mcp
     from profiledock.data_root import resolve_data_root
-    from profiledock.mcp_server import serve_stdio
     from profiledock.profile_manager import ProfileManager
 
     manager = ProfileManager(resolve_data_root(tmp_path / "isolated"))
@@ -557,6 +555,22 @@ def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
     calls = [
         json.dumps({"jsonrpc": "2.0", "method": "tools/call", "params": params, "id": i}) for i in (1, 2)
     ]
+    results = _archive_requests(transport, request, dispatcher, calls)
+
+    failure, success = results
+    assert failure["isError"] and "changed during backup" in str(failure)
+    assert not success["isError"] and "archive_id" in str(success)
+    assert "private-cookie-42" not in str(results) and "secret-token-123" not in str(results)
+    archives = list(manager.paths.backups_dir.glob("*.tar.gz"))
+    assert len(archives) == 1
+    backup.verify_backup_archive(archives[0])
+
+
+def _archive_requests(transport, request, dispatcher, calls):
+    import io
+
+    from profiledock.mcp_server import serve_stdio
+
     if transport == "stdio":
         output = io.StringIO()
         serve_stdio(dispatcher, io.StringIO("\n".join(calls) + "\n"), output)
@@ -570,10 +584,39 @@ def test_backup_failure_and_recovery(transport, request, tmp_path, monkeypatch):
             assert status == 200
             results.append(json.loads(payload)["result"])
 
-    failure, success = results
-    assert failure["isError"] and "changed during backup" in str(failure)
-    assert not success["isError"] and "archive_id" in str(success)
-    assert "private-cookie-42" not in str(results) and "secret-token-123" not in str(results)
-    archives = list(manager.paths.backups_dir.glob("*.tar.gz"))
-    assert len(archives) == 1
-    backup.verify_backup_archive(archives[0])
+    return results
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_restore_structural_failure_then_recovery(transport, request, tmp_path, monkeypatch):
+    import tarfile
+
+    from profiledock import backup
+    from profiledock.commands import mcp
+    from profiledock.data_root import resolve_data_root
+    from profiledock.profile_manager import ProfileManager
+
+    manager = ProfileManager(resolve_data_root(tmp_path / "isolated"))
+    profile = manager.create("Work", engine="manual")
+    monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
+    bad, good = "a" * 32, "b" * 32
+    folder = manager.paths.backups_dir
+    with tarfile.open(folder / f"{bad}.tar.gz", "w:gz") as tar:
+        link = tarfile.TarInfo("private-cookie-42")
+        link.type = tarfile.SYMTYPE
+        tar.addfile(link)
+    backup.create_backup_archive([profile], manager.paths, folder / f"{good}.tar.gz")
+    calls = [
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": i,
+                "method": "tools/call",
+                "params": {"name": "profile_restore", "arguments": {"archive_id": key}},
+            }
+        )
+        for i, key in enumerate((bad, good), 1)
+    ]
+    failed, ok = _archive_requests(transport, request, mcp.MCPToolDispatcher(), calls)
+    assert failed["isError"] and "unsafe link" in str(failed) and "private-cookie-42" not in str(failed)
+    assert not ok["isError"] and "skipped" in str(ok)

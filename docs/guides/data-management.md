@@ -158,6 +158,39 @@ later operation will succeed. Execution checks current state again and can
 refuse changes after a successful preview. Legacy upgrades and normal logging
 remain part of execution. Delete supports `--json` only with `--dry-run`.
 
+### Archive limits and compatibility
+
+ProfileDock checks the same version-1 structure when reopening a new backup,
+verifying an archive, previewing a restore and restoring it. Limits are inclusive.
+
+| Resource | Maximum |
+| --- | ---: |
+| Logical tar entries, including directories and the manifest | 100,000 |
+| UTF-8 bytes of the serialized manifest | 16 MiB |
+| Each member | 5 GiB |
+| Sum of all uncompressed member sizes, including the manifest | 20 GiB |
+| Complete encrypted envelope | 2 GiB |
+
+For example, two files of 100 and 200 bytes plus a 900-byte manifest use
+three entries and 1,200 bytes of the restore budget. The report still shows
+two files and 300 data bytes. Compression does not reduce the restore budget.
+The standard writer reserves one member for the manifest, leaving at most
+99,999 files across all profiles. The manifest size may impose a lower limit.
+
+Backup previews check source paths, entry counts, file sizes and a minimum
+manifest size using fixed-width checksum placeholders and a timestamp without
+fractional seconds. The writer checks the actual encoded bytes before adding
+the manifest. Split oversized selections or use `--exclude-cache` when appropriate.
+Duplicate JSON keys, repeated members, noncanonical paths such as `a/./b`,
+and a file used as a parent directory are rejected. Recreate ambiguous
+archives from a trusted source. Keep the original until recovery is verified.
+
+Verification checks content digests independently of destination availability.
+Restore also requires a compatible destination filesystem, sufficient space,
+permissions and a safe profile state. Logical limits do not bound every
+allocation by the tar parser, including extended headers, or guarantee
+portability of names that differ only by case or Unicode normalization.
+
 ## Restore archives
 
 ```bash
@@ -176,7 +209,7 @@ profiledock verify work-profile.tar.gz
 profiledock verify work-profile.tar.gz --json
 ```
 
-`verify` checks a backup archive without restoring it: manifest schema, totals, member paths and sizes, then every file's SHA-256 against the manifest. Nothing is written to any data root, so it is safe to run against archives from untrusted sources before choosing to restore them. A non-zero exit lists the members whose content no longer matches the archive manifest. Encrypted archives are verified after in-memory decryption and require the passphrase.
+`verify` checks a backup archive without restoring it: manifest schema, totals, member paths and sizes, then every file's SHA-256 against the manifest. Verification does not extract profile files or update profile metadata. The CLI records the outcome in its logs. A matching checksum alone does not establish who created an archive. A non-zero exit lists the members whose content no longer matches the archive manifest. Encrypted archives are verified after in-memory decryption and require the passphrase.
 
 ## Migrate project-local data
 

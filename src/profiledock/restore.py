@@ -164,19 +164,19 @@ def _validate_safe_member_path(member_name: str) -> Path:
         or "\\" in member_name
         or any(":" in part for part in member_name.split("/"))
     ):
-        raise DecompressionSecurityError(f"archive member contains an unsafe path: {member_name}")
+        raise DecompressionSecurityError("archive member contains an unsafe path")
     if member_name.startswith("/") or member_name.startswith("\\"):
-        raise DecompressionSecurityError(f"archive member contains absolute path: {member_name}")
+        raise DecompressionSecurityError("archive member contains absolute path")
     candidate = Path(member_name)
     if candidate.is_absolute() or candidate.drive:
-        raise DecompressionSecurityError(f"archive member contains absolute path: {member_name}")
+        raise DecompressionSecurityError("archive member contains absolute path")
     parts = candidate.parts
     if ".." in parts:
-        raise DecompressionSecurityError(f"archive member contains parent traversal: {member_name}")
+        raise DecompressionSecurityError("archive member contains parent traversal")
+    if candidate.as_posix() != member_name:
+        raise DecompressionSecurityError("archive member contains an unsafe path alias")
     if _is_windows_reserved_path(candidate):
-        raise DecompressionSecurityError(
-            f"archive member contains a Windows reserved device name: {member_name}"
-        )
+        raise DecompressionSecurityError("archive member contains a Windows reserved device name")
     return candidate
 
 
@@ -364,11 +364,49 @@ def restore_backup_archive(
         )
 
 
-def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    try:
-        manifest_member = tar.getmember("backup_manifest.json")
-    except KeyError as exc:
-        raise InvalidArchiveError("archive missing required 'backup_manifest.json'") from exc
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise InvalidArchiveError("duplicate JSON field in backup manifest")
+        fields[key] = value
+    return fields
+
+
+def _index_members(tar: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
+    # getmember/getmembers would load even the tail of an over-budget archive.
+    index: dict[str, tarfile.TarInfo] = {}
+    total = 0
+    for member in tar:
+        if len(index) >= MAX_ARCHIVE_MEMBERS:
+            raise DecompressionSecurityError("archive contains more members than the allowed maximum")
+        if member.name in index:
+            raise InvalidArchiveError("archive contains duplicate member names")
+        if member.islnk() or member.issym():
+            raise DecompressionSecurityError("archive member is an unsafe link")
+        if not member.isfile() and not member.isdir():
+            raise DecompressionSecurityError("archive member has an unsafe type")
+        if not 0 <= member.size <= MAX_MEMBER_SIZE_BYTES:
+            raise DecompressionSecurityError("archive member exceeds maximum allowed size")
+        total += member.size
+        if total > MAX_TOTAL_EXTRACT_BYTES:
+            raise DecompressionSecurityError(
+                "total archive uncompressed size exceeds maximum allowed threshold"
+            )
+        if member.name == "backup_manifest.json" and member.size > MAX_MANIFEST_SIZE_BYTES:
+            raise InvalidArchiveError("backup manifest exceeds the maximum allowed size")
+        _validate_safe_member_path(member.name)
+        index[member.name] = member
+    return index
+
+
+def _read_restore_profiles(
+    tar: tarfile.TarFile,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, tarfile.TarInfo]]:
+    members = _index_members(tar)
+    manifest_member = members.get("backup_manifest.json")
+    if manifest_member is None:
+        raise InvalidArchiveError("archive missing required 'backup_manifest.json'")
 
     if not manifest_member.isfile() or manifest_member.size > MAX_MANIFEST_SIZE_BYTES:
         raise InvalidArchiveError("backup manifest is not a safe regular file")
@@ -376,13 +414,14 @@ def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[d
     manifest_file = tar.extractfile(manifest_member)
     if manifest_file is None:
         raise InvalidArchiveError("backup manifest is unreadable")
-    manifest_bytes = manifest_file.read(MAX_MANIFEST_SIZE_BYTES + 1)
-    if len(manifest_bytes) > MAX_MANIFEST_SIZE_BYTES:
-        raise InvalidArchiveError("backup manifest exceeds the maximum allowed size")
+    with manifest_file:
+        manifest_bytes = manifest_file.read(manifest_member.size)
+    if len(manifest_bytes) != manifest_member.size:
+        raise InvalidArchiveError("backup manifest is truncated")
     try:
-        manifest = json.loads(manifest_bytes.decode("utf-8"))
-    except Exception as exc:
-        raise InvalidArchiveError(f"corrupted manifest in archive: {exc}") from exc
+        manifest = json.loads(manifest_bytes.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError) as exc:
+        raise InvalidArchiveError("corrupted manifest in archive") from exc
 
     if not isinstance(manifest, dict):
         raise InvalidArchiveError("backup manifest must be a JSON object")
@@ -399,7 +438,7 @@ def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[d
         raise InvalidArchiveError("manifest fields do not match backup format version 1")
     format_version = manifest.get("format_version")
     if type(format_version) is not int or format_version != 1:
-        raise InvalidArchiveError(f"unsupported backup archive format version: {format_version}")
+        raise InvalidArchiveError("unsupported backup archive format version")
     if not isinstance(manifest["profiledock_version"], str) or not isinstance(manifest["created_at"], str):
         raise InvalidArchiveError("manifest version and creation time must be strings")
     for field in ("total_profiles", "total_files", "total_bytes"):
@@ -423,62 +462,41 @@ def _read_restore_profiles(tar: tarfile.TarFile) -> tuple[dict[str, Any], list[d
         pid = prof["id"]
         pname = prof["name"]
         if pid in archive_profile_ids:
-            raise InvalidArchiveError(f"duplicate profile id in manifest: {pid}")
+            raise InvalidArchiveError("duplicate profile id in manifest")
         archive_profile_ids.add(pid)
         if pname in archive_profile_names:
-            raise InvalidArchiveError(f"duplicate profile name in manifest: {pname}")
+            raise InvalidArchiveError("duplicate profile name in manifest")
         archive_profile_names.add(pname)
 
-    members = tar.getmembers()
-    if len(members) > MAX_ARCHIVE_MEMBERS:
-        raise DecompressionSecurityError("archive contains more members than the allowed maximum")
-    member_names = [member.name for member in members]
-    if len(member_names) != len(set(member_names)):
-        raise InvalidArchiveError("archive contains duplicate member names")
-    total_extracted_bytes = 0
-    regular_members: set[str] = set()
-    for member in members:
-        if member.islnk() or member.issym():
-            raise DecompressionSecurityError(f"archive member is an unsafe link: {member.name}")
-        if not member.isfile() and not member.isdir():
-            raise DecompressionSecurityError(f"archive member has an unsafe type: {member.name}")
-        if member.size > MAX_MEMBER_SIZE_BYTES:
-            raise DecompressionSecurityError(f"archive member exceeds maximum allowed size: {member.name}")
-        total_extracted_bytes += member.size
-        if total_extracted_bytes > MAX_TOTAL_EXTRACT_BYTES:
-            raise DecompressionSecurityError(
-                "total archive uncompressed size exceeds maximum allowed threshold"
-            )
-
-        _validate_safe_member_path(member.name)
-        if member.isfile():
-            regular_members.add(member.name)
-
+    regular_members = {name for name, entry in members.items() if entry.isfile()}
+    for name in members:
+        if "/" in name and any(parent.as_posix() in regular_members for parent in Path(name).parents):
+            raise InvalidArchiveError("archive file conflicts with a parent directory")
     expected_members = {"backup_manifest.json"}
     for profile in profiles_data:
         for relative_path, metadata in profile["files"].items():
             member_name = f"profiles/{profile['id']}/browser-data/{relative_path}"
             expected_members.add(member_name)
             try:
-                member = tar.getmember(member_name)
+                member = members[member_name]
             except KeyError as exc:
-                raise InvalidArchiveError(f"archive missing member for file '{member_name}'") from exc
+                raise InvalidArchiveError("archive missing a declared file") from exc
             if not member.isfile() or member.size != metadata["size"]:
-                raise InvalidArchiveError(f"archive member size does not match manifest: {member_name}")
+                raise InvalidArchiveError("archive member size does not match manifest")
     unexpected_members = regular_members - expected_members
     if unexpected_members:
-        raise InvalidArchiveError(f"archive contains unlisted file: {sorted(unexpected_members)[0]}")
+        raise InvalidArchiveError("archive contains an unlisted file")
 
-    return manifest, profiles_data
+    return manifest, profiles_data, members
 
 
 def inspect_restore_archive(archive_path: Path, passphrase: str | None = None) -> list[dict[str, Any]]:
     with _open_restore_archive(archive_path, passphrase) as tar:
-        _, profiles = _read_restore_profiles(tar)
+        _, profiles, members = _read_restore_profiles(tar)
         for profile in profiles:
             for relative, metadata in profile["files"].items():
                 member = f"profiles/{profile['id']}/browser-data/{relative}"
-                source = tar.extractfile(member)
+                source = tar.extractfile(members[member])
                 if source is None:
                     raise InvalidArchiveError(f"archive member is unreadable: {member}")
                 hasher = sha256()
@@ -498,7 +516,7 @@ def _restore_stream(
     expected_targets: dict[str, tuple[ProfileIdentity, str] | None] | None = None,
     expected_digest: str | None = None,
 ) -> RestoreReport:
-    manifest, profiles_data = _read_restore_profiles(tar)
+    manifest, profiles_data, members = _read_restore_profiles(tar)
     if (
         expected_digest is not None
         and sha256(json.dumps(profiles_data, sort_keys=True).encode("utf-8")).hexdigest() != expected_digest
@@ -599,10 +617,7 @@ def _restore_stream(
                 for rel_file_path, file_meta in files_dict.items():
                     expected_sha = file_meta.get("sha256")
                     member_path = f"profiles/{pid}/browser-data/{rel_file_path}"
-                    try:
-                        member = tar.getmember(member_path)
-                    except KeyError as exc:
-                        raise InvalidArchiveError(f"archive missing member for file '{member_path}'") from exc
+                    member = members[member_path]
 
                     target_file_path = temp_browser_data / rel_file_path
                     target_file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

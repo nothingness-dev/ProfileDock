@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import IO, Any, NamedTuple
 from uuid import uuid4
 
+from . import restore
 from .data_root import DataPaths, DataRootError, _is_link, ensure_within_root, validate_path_component
 from .models import Profile, utc_now
 from .process_manager import is_active_for_mutation
@@ -240,6 +241,90 @@ def _collect_profile_files(
     return inventory
 
 
+def _check_inventory(inventory: _Inventory, count: int, total: int) -> tuple[int, int]:
+    count += len(inventory.files)
+    if count + 1 > restore.MAX_ARCHIVE_MEMBERS:
+        raise BackupError("backup exceeds the restore member count limit including the manifest")
+    for relative, stamp in inventory.files.items():
+        try:
+            restore._validate_safe_member_path(relative)
+        except restore.DecompressionSecurityError as exc:
+            raise BackupError(
+                "A profile filename is incompatible with restore. Review filenames before retrying."
+            ) from exc
+        if stamp.size > min(MAX_MEMBER_SIZE_BYTES, restore.MAX_MEMBER_SIZE_BYTES):
+            raise BackupError("backup exceeds the per-file restore limit")
+        total += stamp.size
+    if total >= min(MAX_TOTAL_EXTRACT_BYTES, restore.MAX_TOTAL_EXTRACT_BYTES):
+        raise BackupError("backup exceeds the total restore limit including the manifest")
+    return count, total
+
+
+def _manifest_profile(
+    profile: Profile, files_manifest: dict[str, tuple[int, str]], p_bytes: int
+) -> dict[str, Any]:
+    return {
+        "id": profile.id,
+        "name": profile.name,
+        "created_at": profile.created_at,
+        "last_launched_at": profile.last_launched_at,
+        "engine": profile.engine,
+        "launch_config": profile.launch_config.to_dict() if profile.launch_config else None,
+        "file_count": len(files_manifest),
+        "total_bytes": p_bytes,
+        "files": {
+            rel_path: {"size": size, "sha256": checksum}
+            for rel_path, (size, checksum) in files_manifest.items()
+        },
+    }
+
+
+def _manifest_bytes(
+    manifest_profiles: list[dict[str, Any]],
+    created_timestamp: str,
+    grand_total_files: int,
+    grand_total_bytes: int,
+) -> bytes:
+    manifest_document = {
+        "format_version": BACKUP_ARCHIVE_SCHEMA_VERSION,
+        "profiledock_version": __version__,
+        "created_at": created_timestamp,
+        "total_profiles": len(manifest_profiles),
+        "total_files": grand_total_files,
+        "total_bytes": grand_total_bytes,
+        "profiles": manifest_profiles,
+    }
+
+    return _serialize_manifest(manifest_document, grand_total_bytes)
+
+
+def _check_preview_manifest(entries: list[tuple[Profile, _Inventory]], count: int, total: int) -> None:
+    # SHA-256 hex has fixed width. Use the shortest utc_now() representation
+    # so optional fractional seconds cannot cause a false preview rejection.
+    profiles = []
+    for profile, inventory in entries:
+        files = {name: (stamp.size, "0" * 64) for name, stamp in inventory.files.items()}
+        profiles.append(
+            _manifest_profile(profile, files, sum(stamp.size for stamp in inventory.files.values()))
+        )
+    _manifest_bytes(profiles, "2000-01-01T00:00:00+00:00", count, total)
+
+
+def _serialize_manifest(document: dict[str, Any], file_bytes: int) -> bytes:
+    limit = min(
+        restore.MAX_MANIFEST_SIZE_BYTES,
+        restore.MAX_MEMBER_SIZE_BYTES,
+        restore.MAX_TOTAL_EXTRACT_BYTES - file_bytes,
+    )
+    output = io.BytesIO()
+    for part in json.JSONEncoder(indent=2).iterencode(document):
+        chunk = part.encode("utf-8")
+        if output.tell() + len(chunk) > limit:
+            raise BackupError("Backup manifest exceeds the restore size budget. Split the backup and retry.")
+        output.write(chunk)
+    return output.getvalue()
+
+
 def _recheck_contents(profile: Profile, inventory: _Inventory, manifest: dict[str, Any]) -> None:
     """Stream the sources once more, including on filesystems with coarse timestamps."""
     root = Path(profile.data_dir)
@@ -369,20 +454,7 @@ def _archive_profile(
                 "--exclude-cache or split profiles across multiple backups."
             )
 
-    profile_info = {
-        "id": profile.id,
-        "name": profile.name,
-        "created_at": profile.created_at,
-        "last_launched_at": profile.last_launched_at,
-        "engine": profile.engine,
-        "launch_config": profile.launch_config.to_dict() if profile.launch_config else None,
-        "file_count": len(files_manifest),
-        "total_bytes": p_bytes,
-        "files": {
-            rel_path: {"size": size, "sha256": checksum}
-            for rel_path, (size, checksum) in files_manifest.items()
-        },
-    }
+    profile_info = _manifest_profile(profile, files_manifest, p_bytes)
     result = BackupProfileResult(
         id=profile.id,
         name=profile.name,
@@ -396,28 +468,11 @@ def _archive_profile(
 
 
 def _verify_archive_structure(archive: Path) -> None:
-
-    with tarfile.open(archive, "r:gz") as verify_tar:
-        names = verify_tar.getnames()
-        if len(names) != len(set(names)):
-            raise BackupError("backup archive verification failed: duplicate member names")
-        if "backup_manifest.json" not in names:
-            raise BackupError("backup archive verification failed: missing manifest")
-        manifest_file = verify_tar.extractfile("backup_manifest.json")
-        if manifest_file is None:
-            raise BackupError("backup archive verification failed: unreadable manifest")
-        loaded_manifest = json.loads(manifest_file.read().decode("utf-8"))
-        if loaded_manifest.get("format_version") != BACKUP_ARCHIVE_SCHEMA_VERSION:
-            raise BackupError("backup archive verification failed: invalid format version")
-        members = {member.name: member for member in verify_tar.getmembers()}
-        for profile_info in loaded_manifest.get("profiles", []):
-            for rel_path, file_meta in profile_info.get("files", {}).items():
-                member_name = f"profiles/{profile_info['id']}/browser-data/{rel_path}"
-                member = members.get(member_name)
-                if member is None or not member.isfile():
-                    raise BackupError(f"backup archive verification failed: unsafe member {member_name}")
-                if member.size != file_meta["size"]:
-                    raise BackupError(f"backup archive verification failed: size mismatch for {member_name}")
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            restore._read_restore_profiles(tar)
+    except restore.RestoreError as exc:
+        raise BackupError(f"backup archive verification failed: {exc}") from exc
 
 
 @dataclass
@@ -446,12 +501,6 @@ class VerifyReport:
 
 
 def verify_backup_archive(archive_path: Path, passphrase: str | None = None) -> VerifyReport:
-
-    from .restore import (
-        MAX_MEMBER_SIZE_BYTES,
-        MAX_TOTAL_EXTRACT_BYTES,
-        _validated_archive_profile,
-    )
 
     archive = Path(archive_path).resolve()
     if not archive.exists() or not archive.is_file():
@@ -494,69 +543,11 @@ def verify_backup_archive(archive_path: Path, passphrase: str | None = None) -> 
     manifest: dict[str, Any] = {}
     try:
         with tar:
-            try:
-                manifest_member = tar.getmember("backup_manifest.json")
-            except KeyError as exc:
-                raise BackupError("backup archive verification failed: missing manifest") from exc
-            if not manifest_member.isfile() or manifest_member.size > 16 * 1024 * 1024:
-                raise BackupError("backup archive verification failed: manifest is not a safe regular file")
-            manifest_file = tar.extractfile(manifest_member)
-            if manifest_file is None:
-                raise BackupError("backup archive verification failed: unreadable manifest")
-            try:
-                manifest = json.loads(manifest_file.read().decode("utf-8"))
-            except Exception as exc:
-                raise BackupError(f"corrupted manifest in archive: {exc}") from exc
-            if not isinstance(manifest, dict):
-                raise BackupError("backup manifest must be a JSON object")
-            if manifest.get("format_version") != BACKUP_ARCHIVE_SCHEMA_VERSION:
-                raise BackupError(
-                    f"unsupported backup archive format version: {manifest.get('format_version')}"
-                )
-            profiles_data = manifest.get("profiles", [])
-            if not isinstance(profiles_data, list):
-                raise BackupError("manifest profiles must be a list")
-            try:
-                profiles_data = [_validated_archive_profile(p) for p in profiles_data]
-            except Exception as exc:
-                raise BackupError(f"backup archive verification failed: {exc}") from exc
-
-            for field, actual in (
-                ("total_profiles", len(profiles_data)),
-                ("total_files", sum(p["file_count"] for p in profiles_data)),
-                ("total_bytes", sum(p["total_bytes"] for p in profiles_data)),
-            ):
-                if manifest.get(field) != actual:
-                    raise BackupError(f"manifest {field} does not match profile entries")
-
-            members = tar.getmembers()
-            if len(members) > 100000:
-                raise BackupError("backup archive verification failed: too many members")
-            total_bytes = 0
-            expected_members: set[str] = set()
+            manifest, profiles_data, members = restore._read_restore_profiles(tar)
             for profile in profiles_data:
                 for relative_path, metadata in profile["files"].items():
                     member_name = f"profiles/{profile['id']}/browser-data/{relative_path}"
-                    expected_members.add(member_name)
-                    try:
-                        member = tar.getmember(member_name)
-                    except KeyError as exc:
-                        raise BackupError(f"archive missing member for file '{member_name}'") from exc
-                    if not member.isfile() or member.size != metadata["size"]:
-                        raise BackupError(f"archive member size does not match manifest: {member_name}")
-                    if member.size > MAX_MEMBER_SIZE_BYTES:
-                        raise BackupError(f"archive member exceeds maximum allowed size: {member_name}")
-                    total_bytes += member.size
-            if total_bytes > MAX_TOTAL_EXTRACT_BYTES:
-                raise BackupError("total archive uncompressed size exceeds maximum allowed threshold")
-            unexpected = {m.name for m in members if m.isfile()} - expected_members - {"backup_manifest.json"}
-            if unexpected:
-                raise BackupError(f"archive contains unlisted file: {sorted(unexpected)[0]}")
-
-            for profile in profiles_data:
-                for relative_path, metadata in profile["files"].items():
-                    member_name = f"profiles/{profile['id']}/browser-data/{relative_path}"
-                    member = tar.getmember(member_name)
+                    member = members[member_name]
                     source = tar.extractfile(member)
                     if source is None:
                         checksum_failures.append(f"{member_name}: unreadable member")
@@ -570,6 +561,8 @@ def verify_backup_archive(archive_path: Path, passphrase: str | None = None) -> 
                             hasher.update(chunk)
                     if hasher.hexdigest() != metadata["sha256"]:
                         checksum_failures.append(member_name)
+    except restore.RestoreError as exc:
+        raise BackupError(f"backup archive verification failed: {exc}") from exc
     except gzip.BadGzipFile as exc:
         raise BackupError(f"corrupted backup archive: {exc}") from exc
     except (BackupError, OSError):
@@ -683,7 +676,12 @@ def create_backup_archive(
             Path(profile.data_dir), exclude_cache, f"'{profile.name}' ({profile.id})"
         )
 
-    inventories = [inventory_for(profile) for profile in profiles]
+    inventories = []
+    count = total = 0
+    for profile in profiles:
+        inventory = inventory_for(profile)
+        count, total = _check_inventory(inventory, count, total)
+        inventories.append(inventory)
     temp_archive = out_path.with_name(f".backup_tmp_{uuid4().hex[:12]}.tar.gz")
 
     created_timestamp = utc_now()
@@ -703,17 +701,9 @@ def create_backup_archive(
                 grand_total_bytes += result.total_bytes
                 profile_results.append(result)
 
-            manifest_document = {
-                "format_version": BACKUP_ARCHIVE_SCHEMA_VERSION,
-                "profiledock_version": __version__,
-                "created_at": created_timestamp,
-                "total_profiles": len(profiles),
-                "total_files": grand_total_files,
-                "total_bytes": grand_total_bytes,
-                "profiles": manifest_profiles,
-            }
-
-            manifest_bytes = json.dumps(manifest_document, indent=2).encode("utf-8")
+            manifest_bytes = _manifest_bytes(
+                manifest_profiles, created_timestamp, grand_total_files, grand_total_bytes
+            )
             tar_info = tarfile.TarInfo(name="backup_manifest.json")
             tar_info.size = len(manifest_bytes)
             tar_info.mtime = int(time.time())
