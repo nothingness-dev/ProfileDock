@@ -41,7 +41,31 @@ Controller requests accept up to 10 MiB of UTF-8 JSON, including their token and
 
 ## Backup archives
 
-Backup archive format version 1 contains a strict `backup_manifest.json` with the producing ProfileDock version, creation time, aggregate counts, profile metadata, launch configuration, file sizes, and SHA-256 checksums. Unknown manifest fields, inconsistent totals, unsafe members, unsupported future versions, and malformed embedded metadata are rejected.
+The strict `backup_manifest.json` records the archive format, producing
+ProfileDock version, creation time, counts, profile metadata, launch
+configuration, file sizes and SHA-256 checksums. The manifest's
+`format_version` is independent of the installed package version, metadata
+schema, CLI JSON envelope and optional encryption envelope.
+
+| Selection | Writer | Reader with tag support | v1-only reader |
+| --- | --- | --- | --- |
+| All selected profiles have no tags | v1, no tag field | Accept | Accept |
+| At least one selected profile has tags | v2, required `tags` for every profile | Accept | Reject as unsupported |
+
+Both formats use the same top-level keys, tar layout, size limits and
+encryption options. The only new v2 profile field is `tags`, an ordered
+array of unique, nonempty strings without whitespace. Case and Unicode
+spelling are significant. Readers reject noncanonical arrays, unknown
+fields, invalid counts, unsafe members and unsupported versions. An empty
+array is valid in v2. A v1 profile containing the field is invalid.
+
+Check the reader on the recovery machine **before** relying on a new
+backup. For v2 use a build with archive v2 support. The original 0.19.3
+release only understands v1. During development two builds can report
+the same package version, so run `profiledock verify` with the intended
+reader. Upgrade the reader if it rejects the format. Keep older verified
+backups until the new archive has been tested. See
+[restoring profile tags](../guides/data-management.md#restoring-profile-tags).
 
 ## JSON CLI output
 

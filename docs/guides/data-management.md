@@ -186,7 +186,7 @@ remain part of execution. Delete supports `--json` only with `--dry-run`.
 
 ### Archive limits and compatibility
 
-ProfileDock checks the same version-1 structure when reopening a new backup,
+ProfileDock checks the rules for the selected [archive format](../reference/format-compatibility.md#backup-archives) when reopening a new backup,
 verifying an archive, previewing a restore and restoring it. Limits are inclusive.
 
 | Resource | Maximum |
@@ -228,6 +228,28 @@ Restore validates the complete archive before committing. It rejects absolute pa
 
 Conflicting IDs and names are refused. `--force` permits supported replacement but never permits active-profile overwrite or filesystem-boundary escape. A destination profile directory without metadata also requires `--force`; its existing data is treated as a replacement, not a new restore. Name conflicts with another ID remain blocked even with `--force`. Temporary extraction and quarantined replacement make restore rollback-safe.
 
+### Restoring profile tags
+
+When any selected profile has tags, the backup uses format v2. It records
+the ordered tags of every selected profile, including empty lists. Tags
+count toward the manifest size limit and are readable in a plain archive.
+Treat the archive as sensitive even if you excluded cached files.
+
+- Restoring v2 to a fresh root keeps the spelling, case and order of tags.
+  Even a difference in order prevents an identical skip. Review
+  `restore --dry-run` before using `--force`. Replacement applies the exact
+  archived list, so an explicit empty array clears local tags.
+- A v1 backup has no tag information. This includes new backups made
+  entirely from untagged profiles. A fresh restore starts with no tags.
+  An identical skip or a forced restore of the same ID and creation time
+  keeps existing tags. If a reused ID makes preserving local tags ambiguous,
+  restore into a separate root and review the profiles first.
+- A tag omitted by an old writer cannot be recovered from that archive alone.
+  Check a trusted metadata backup before discarding the original data root.
+
+These rules also apply to terminal and MCP operations. Terminal users should
+preview again after editing tags. MCP restore cannot request forced replacement.
+
 ## Verify an archive
 
 ```bash
@@ -253,6 +275,13 @@ profiledock migrate --from-project /path/to/legacy/project --json
 ```
 
 Migration detects project-local `profiles.json` and `profiles/`, validates source metadata and exact profile paths, refuses source profiles that appear active, detects destination ID and name conflicts, copies to temporary profile directories, verifies the copy, and commits metadata only after data is ready. Incomplete destination changes roll back. Rerunning after success reports matching profiles as already migrated.
+
+Migration preserves tag order and spelling across both supported source
+layouts. A difference in tags blocks migration even when all files match.
+Review both copies before resolving a conflict. With `--remove-source`,
+ProfileDock checks both metadata sets again before removal. If that check
+fails after copying, the destination may already contain the copied profiles.
+Keep the source and verify both roots before retrying.
 
 The source remains unchanged by default. To remove source profile data after successful migration:
 
