@@ -27,6 +27,7 @@ from ..process_manager import (
     ProfileRunningError,
 )
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from ..redaction import terminal_text
 from ..storage import StorageError
 from ..terminal import is_stdout_tty
 from ..validation import VALID_ENGINES, ValidationError
@@ -65,6 +66,7 @@ def _resolve_launch_options(
     timezone: str | None = None,
     *,
     selected: "Profile | None" = None,
+    json_output: bool = False,
 ) -> _LaunchOptions:
     from ..launch_service import resolve_launch_tabs
 
@@ -76,7 +78,7 @@ def _resolve_launch_options(
     if target_tabs is None:
         target_tabs = resolve_launch_tabs(profile, None)
     if target_tabs is None:
-        if _non_interactive.get():
+        if json_output or _non_interactive.get():
             raise ValidationError("tab count is required in non-interactive mode; use --tabs")
         target_tabs = typer.prompt("How many tabs do you want to open?", type=int)
     try:
@@ -123,7 +125,7 @@ def set_engine_command(
         profile = manager.set_engine(selected, clean_engine)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
-    typer.echo(f"Set engine to '{clean_engine}' for profile '{profile.name}' ({profile.id})")
+    typer.echo(f"Set engine to '{clean_engine}' for profile '{terminal_text(profile.name)}' ({profile.id})")
     if old_engine != clean_engine:
         typer.echo(f"  {old_engine or '(unset)'} -> {clean_engine}")
 
@@ -150,9 +152,9 @@ def tags_command(
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
     if profile.tags:
-        typer.echo(f"Tags for '{profile.name}': {', '.join(profile.tags)}")
+        typer.echo(f"Tags for '{terminal_text(profile.name)}': {terminal_text(', '.join(profile.tags))}")
     else:
-        typer.echo(f"Tags for '{profile.name}' cleared.")
+        typer.echo(f"Tags for '{terminal_text(profile.name)}' cleared.")
 
 
 def proxy_test_command(
@@ -224,7 +226,7 @@ def proxy_test_command(
         except (ProfileNotFoundError, StorageError, ValidationError, ValueError) as exc:
             fail_exception(exc)
         written = ", ".join(f"{k}={v}" for k, v in updates.items())
-        typer.echo(f"updated preset for '{profile_to_write.name}': {written}")
+        typer.echo(f"updated preset for '{terminal_text(profile_to_write.name)}': {written}")
 
 
 def status_command(
@@ -308,7 +310,7 @@ def status_command(
             prof = profiles[0]
             st = get_status(prof.data_dir, effective=True, clean_stale=False, runtime_dir=runtime_path(prof))
             eng = _status_engine(prof, st)
-            line = f"{prof.id}\t{prof.name}\t{eng}\t{st}"
+            line = f"{prof.id}\t{terminal_text(prof.name)}\t{eng}\t{st}"
             if metrics:
                 m = _metrics_dict(prof, st)
                 live = m["live"]
@@ -513,7 +515,7 @@ def launch_command(
                     {"scope": scope, "started": 0, "failed": 0, "outcomes": []},
                 )
             else:
-                typer.echo(f"No profiles found for {scope}.")
+                typer.echo(f"No profiles found for {terminal_text(scope)}.")
             return
         batch_profiles = profiles
     if profile_id is None and batch_profiles is None:
@@ -626,11 +628,12 @@ def launch_command(
         _get_manager().mark_launched(profile.id, exact=True, expected=profile.identity)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValueError) as exc:
         typer.echo(f"Warning: browser launched but launch timestamp was not saved: {exc}", err=True)
+    label = terminal_text(profile.name)
     if active_engine == "playwright":
         mode = "headless" if headless else "visible"
-        typer.echo(f"Launched '{profile.name}' (engine: {active_engine}, {mode}) with {target_tabs} tab(s).")
+        typer.echo(f"Launched '{label}' (engine: {active_engine}, {mode}) with {target_tabs} tab(s).")
         return
-    typer.echo(f"Launched '{profile.name}' (engine: {active_engine}) with {target_tabs} tab(s).")
+    typer.echo(f"Launched '{label}' (engine: {active_engine}) with {target_tabs} tab(s).")
 
 
 def _launch_batch(
@@ -657,7 +660,17 @@ def _launch_batch(
         profile_id = selected.id
         try:
             opts = _resolve_launch_options(
-                profile_id, tabs, engine, browser, url, proxy, user_agent, locale, timezone, selected=selected
+                profile_id,
+                tabs,
+                engine,
+                browser,
+                url,
+                proxy,
+                user_agent,
+                locale,
+                timezone,
+                selected=selected,
+                json_output=json_output,
             )
         except (
             ProfileNotFoundError,
@@ -723,10 +736,14 @@ def _launch_batch(
     for item in outcomes:
         for warning in item.get("warnings", []):
             typer.echo(f"Warning: {item['profile']}: {warning}", err=True)
+        label = terminal_text(item.get("name", item["profile"]))
         if item["status"] == "started":
-            typer.echo(f"Launched '{item.get('name', item['profile'])}'.")
+            typer.echo(f"Launched '{label}'.")
         else:
-            typer.echo(f"Failed '{item.get('name', item['profile'])}': {item['error']}", err=True)
+            typer.echo(
+                f"Failed '{label}': {terminal_text(item['error'])}",
+                err=True,
+            )
     typer.echo(f"{started} started, {failed} failed.")
 
 
@@ -810,7 +827,7 @@ def close_command(
                 result="success",
                 details={"mode": "close_all"},
             )
-            typer.echo(f"Closed '{profile.name}'.")
+            typer.echo(f"Closed '{terminal_text(profile.name)}'.")
         if already_stopped:
             typer.echo(f"{already_stopped} profile(s) already stopped.")
         return
@@ -855,4 +872,4 @@ def close_command(
         engine=None,
         result="success",
     )
-    typer.echo(f"Closed '{profile.name}'.")
+    typer.echo(f"Closed '{terminal_text(profile.name)}'.")

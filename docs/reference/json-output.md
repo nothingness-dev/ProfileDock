@@ -95,7 +95,18 @@ With `--metrics`/`-m`, each item gains a `metrics` key carrying the same object 
 
 ## `launch --tag TAG --json` and `launch --all --json`
 
-`command` is `launch`. JSON output is available only for batch launches. `data` contains `started`, `failed`, and `outcomes`. Every outcome contains `profile`, `status` (`started` or `failed`), and a `name` when the profile could be resolved. Failed outcomes also include a redacted `error` string.
+`command` is `launch`. A single profile supports JSON with `--dry-run` (a preview, not a batch result). For batches, `data` contains `started`, `failed`, and `outcomes`. Every outcome contains `profile`, `status` (`started` or `failed`), and a `name` when the profile could be resolved. Failed outcomes also include a redacted `error` string.
+
+Batch JSON never prompts. If a profile lacks both a saved tab count and
+`--tabs`, its outcome is failed and processing continues. A completed batch
+exits 0 even if every start failed. Inspect `data.failed` and individual
+outcomes. No matches yields zero counts and an empty array. A completed
+preview does not guarantee that the browser is installed or ready.
+
+A future strict exit policy would require an explicit compatibility change.
+For example, clients consuming a mixed batch today receive exit 0 and must
+read the counts. A strict client could receive exit 1 with the same report.
+Do not retry the whole batch on a partial failure.
 
 ## `top [PROFILE] --json`
 

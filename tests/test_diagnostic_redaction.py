@@ -109,6 +109,8 @@ def test_legacy_read_is_sanitized_without_rewriting(tmp_path):
         "bad //user:{}@host",
         "error: accessToken={}",
         "error: --passphrase {}",
+        "error: --passphrase=test,{}",
+        "error: --passphrase test&{}",
     ],
 )
 def test_diagnostic_text(template):
@@ -253,7 +255,9 @@ def test_inline_data_not_used_as_a_tab_label():
 def test_nested_subprocess_error_diagnostics(tmp_path, capsys):
     import subprocess
 
-    error = subprocess.CalledProcessError(1, ["example", "--token", MARK, "--passphrase", MARK])
+    error = subprocess.CalledProcessError(
+        1, ["example", "--token", MARK, "--passphrase", MARK, f"--passphrase=one, two&{MARK}"]
+    )
     message = f"worker failed: {error}"
     dispatcher = Mock()
     dispatcher.call_tool.side_effect = RuntimeError(message)

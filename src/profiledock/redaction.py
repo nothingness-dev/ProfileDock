@@ -1,6 +1,7 @@
 """Presentation-only filters. Never apply these to stored profiles or explicit exports."""
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -19,7 +20,26 @@ _VALUE = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^&\s,}]+""")
 _ARGV_SECRET = re.compile(
     r"""(["']--(?:passphrase|token|password)["']\s*,\s*)""" + "(?:" + _VALUE.pattern + ")", re.I
 )
+_ARGV_EQUALS = re.compile(
+    r"""(?:"--(?:passphrase|token|password)=(?:[^"\\]|\\.)*"|'--(?:passphrase|token|password)=(?:[^'\\]|\\.)*')""",
+    re.I,
+)
+_CLI_SECRET = re.compile(
+    r"""(?<!\S)(--(?:passphrase|token|password)(?:=|\s+))(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)""",
+    re.I,
+)
 _BEARER = re.compile(r"\bBearer\s+[^\s,'\"}]+", re.I)
+
+
+def terminal_text(value: str) -> str:
+    """Escape terminal controls without normalizing identifiers or Persian joiners."""
+    return "".join(
+        f"\\u{ord(c):04x}"
+        if unicodedata.category(c) in {"Cc", "Zl", "Zp"}
+        or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+        else c
+        for c in value
+    )
 
 
 def _sensitive(name: str) -> bool:
@@ -77,7 +97,9 @@ def redact_sensitive_data(message: str, secrets: list[str] | None = None) -> str
     for secret in sorted(filter(None, secrets or []), key=len, reverse=True):
         text = text.replace(secret, _MASK)
     # CalledProcessError renders argv as a Python list, including quoted values.
+    text = _ARGV_EQUALS.sub(lambda m: m[0].partition("=")[0] + "=" + _MASK + m[0][0], text)
     text = _ARGV_SECRET.sub(lambda m: m[1] + _MASK, text)
+    text = _CLI_SECRET.sub(lambda m: m[1] + _MASK, text)
     text = _HEADER.sub(r"\1: [redacted]", text)
     text = _USERINFO.sub(lambda m: "//" + (m[1] + ":" if m[2] else "") + "***@", text)
     text = _URL.sub(lambda m: m[0].partition("?")[0].partition("#")[0], text)

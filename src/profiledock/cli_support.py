@@ -11,7 +11,7 @@ from .data_root import DataPaths, DataRootError, resolve_data_root
 from .engine import resolve_engine_strict as resolve_engine_strict
 from .models import LaunchConfig, Profile
 from .profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
-from .redaction import display_url, redact_sensitive_data
+from .redaction import display_url, redact_sensitive_data, terminal_text
 from .storage import StorageError
 from .validation import ValidationError
 
@@ -60,7 +60,7 @@ def fail(
     hint: str | None = None,
 ) -> NoReturn:
     selected_category = category or error_category(message)
-    typer.echo(f"Error [{selected_category}]: {redact_sensitive_data(message)}", err=True)
+    typer.echo(f"Error [{selected_category}]: {terminal_text(redact_sensitive_data(message))}", err=True)
     if hint:
         typer.echo(f"Next steps: {redact_sensitive_data(hint)}", err=True)
     raise typer.Exit(code)
@@ -190,6 +190,7 @@ def format_cpu_percent(cpu_percent: float | None) -> str:
 def render_table(rows: list[list[str]]) -> str:
     if not rows:
         return ""
+    rows = [[terminal_text(cell) for cell in row] for row in rows]
     num_cols = max(len(row) for row in rows)
     col_widths = [
         max((len(row[col]) for row in rows if col < len(row)), default=0) for col in range(num_cols)

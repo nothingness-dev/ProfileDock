@@ -15,6 +15,7 @@ from ..cli_support import (
 from ..logger import generate_correlation_id, write_log_entry
 from ..process_manager import ProfileRunningError
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
+from ..redaction import terminal_text
 from ..storage import StorageError
 from ..validation import VALID_ENGINES, ValidationError
 
@@ -48,7 +49,7 @@ def create_command(
         profile = _get_manager().create(name, engine=engine)
     except (StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
-    typer.echo(f"Created profile '{profile.name}' ({profile.id})")
+    typer.echo(f"Created profile '{terminal_text(profile.name)}' ({profile.id})")
 
 
 def list_command(
@@ -157,9 +158,9 @@ def rename_command(
         profile = manager.rename(selected, clean_name)
     except (ProfileNotFoundError, AmbiguousProfileError, StorageError, ValidationError, ValueError) as exc:
         fail_exception(exc)
-    typer.echo(f"Renamed profile to '{profile.name}' ({profile.id})")
+    typer.echo(f"Renamed profile to '{terminal_text(profile.name)}' ({profile.id})")
     if old_name != profile.name:
-        typer.echo(f"  {old_name} -> {profile.name}")
+        typer.echo(f"  {terminal_text(old_name)} -> {terminal_text(profile.name)}")
 
 
 def delete_command(
@@ -194,7 +195,7 @@ def delete_command(
         profile = manager.resolve(profile_id)
         if is_running(profile.data_dir, runtime_path(profile)):
             fail("profile is running; close it first")
-        if not yes and not confirm(f"Delete profile '{profile.name}' and all browser data?"):
+        if not yes and not confirm(f"Delete profile '{terminal_text(profile.name)}' and all browser data?"):
             raise typer.Abort()
         manager.delete(profile)
     except (
@@ -225,4 +226,4 @@ def delete_command(
         result="success",
         details={"name": profile.name},
     )
-    typer.echo(f"Deleted '{profile.name}'.")
+    typer.echo(f"Deleted '{terminal_text(profile.name)}'.")
