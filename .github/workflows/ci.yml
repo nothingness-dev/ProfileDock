@@ -1,0 +1,106 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: python -m pip install -c requirements-dev.lock -e ".[dev]"
+      - run: python -m pip check
+      - run: python -m ruff check
+      - run: python -m ruff format --check
+      - run: python -m mypy
+      - run: python -m build
+      - name: Check core wheel outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/core"
+          source "$RUNNER_TEMP/core/bin/activate"
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -m pip check
+          profiledock --version
+          python -m profiledock --help
+          python -c "from profiledock.mcp_server import list_tools; assert list_tools()"
+          profiledock --data-root "$RUNNER_TEMP/data" create Demo --engine manual
+          profiledock --data-root "$RUNNER_TEMP/data" list --json
+      - run: python -m coverage run -m pytest -q -m "not browser"
+      - run: python -m coverage report
+      - run: python -m coverage xml
+
+  compatibility:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.12"}
+          - {os: macos-latest, python: "3.12"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[test]"
+      - run: python -m pip check
+      - run: python -m pytest -q -m "not browser" -rs
+
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: python -m pip install -c requirements-dev.lock -e ".[test]"
+      - run: python -m pip check
+      - run: python -m playwright install --with-deps chromium
+      - name: Run isolated live tests sequentially
+        run: |
+          PROFILEDOCK_TEST_MANUAL_BROWSER=$(python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as pw:
+              print(pw.chromium.executable_path)
+          PY
+          )
+          test -x "$PROFILEDOCK_TEST_MANUAL_BROWSER"
+          export PROFILEDOCK_TEST_MANUAL_BROWSER
+          xvfb-run -a python -m pytest -m browser --require-browser -q -rs --junitxml=.tmp/live.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          tests = ET.parse(".tmp/live.xml").findall(".//testcase")
+          if not tests or any(test.find("skipped") is not None for test in tests):
+              raise SystemExit("Required live browser coverage incomplete")
+          PY
