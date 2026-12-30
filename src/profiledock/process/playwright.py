@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ..validation import validate_browser
 from . import channel as transport
 from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _terminate_matching_process
@@ -96,6 +97,8 @@ def start_controller(
         raise BrowserLaunchError("Controller request expired or withdrawn before startup.") from None
     validate_launch_request(data_dir, tabs, window_width, window_height, start_urls)
 
+    if browser_channel is not None:
+        validate_browser(browser_channel, "playwright", require_executable=True)
     path = state_path(data_dir, runtime_dir)
     err = error_path(data_dir, runtime_dir)
     prepare_runtime_dir(data_dir, runtime_dir)

@@ -332,18 +332,19 @@ def check_profile_directories(root: Path) -> tuple[DiagnosticCheck, DiagnosticCh
 def check_playwright_package() -> DiagnosticCheck:
     check_id = "playwright_package"
     try:
+        import cryptography
         import playwright
 
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary=f"Playwright package is installed (version {getattr(playwright, '__version__', 'unknown')}).",
+            summary=f"Playwright {getattr(playwright, '__version__', 'unknown')} and cryptography {cryptography.__version__} installed.",
         )
     except ImportError:
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_FAILED,
-            summary="Playwright package is not installed.",
+            summary="Playwright or cryptography is not installed.",
             action="Install playwright with 'pip install -e \".[playwright]\"'.",
         )
 
@@ -359,7 +360,7 @@ def check_playwright_chromium() -> DiagnosticCheck:
                 return DiagnosticCheck(
                     id=check_id,
                     status=STATUS_OK,
-                    summary=f"Playwright Chromium is installed at {exec_path}.",
+                    summary=f"Playwright Chromium candidate found at {exec_path}.",
                 )
             return DiagnosticCheck(
                 id=check_id,
@@ -395,44 +396,19 @@ def check_direct_chrome() -> DiagnosticCheck:
 
 def check_system_chrome() -> DiagnosticCheck:
     check_id = "system_chrome"
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(channel="chrome", headless=True)
-                browser.close()
-                return DiagnosticCheck(
-                    id=check_id,
-                    status=STATUS_OK,
-                    summary="System Google Chrome is installed and functional.",
-                )
-            except Exception as exc:
-                logger.debug("System Google Chrome channel probe failed.", exc_info=exc)
-    except Exception as exc:
-        logger.debug("Playwright was unavailable for the system Chrome check.", exc_info=exc)
-
-    executable = _system_browser_executable()
-    if executable is not None and executable_candidate(executable) is not False:
-        try:
-            from playwright.sync_api import sync_playwright
-
-            with sync_playwright() as p:
-                browser = p.chromium.launch(executable_path=str(executable), headless=True)
-                browser.close()
-            return DiagnosticCheck(
-                id=check_id,
-                status=STATUS_OK,
-                summary=f"System browser is installed and functional at {executable}.",
-            )
-        except Exception as exc:
-            logger.debug("Executable-path Playwright probe failed.", exc_info=exc)
-
+    executable = _system_browser_executable("chrome")
+    candidate = executable_candidate(executable)
+    if candidate:
+        return DiagnosticCheck(
+            id=check_id, status=STATUS_OK, summary="Google Chrome executable candidate found."
+        )
     return DiagnosticCheck(
         id=check_id,
         status=STATUS_WARNING,
-        summary="System Google Chrome not detected.",
-        action="Install Google Chrome or install Playwright Chromium.",
+        summary="Google Chrome launcher is unverified."
+        if candidate is None
+        else "System Google Chrome not detected.",
+        action="Check the Chrome installation or install Playwright Chromium.",
     )
 
 
@@ -446,19 +422,19 @@ def check_browser_availability(
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary="Direct browser engine detected (Chrome or Chromium).",
+            summary="Direct browser candidate found (Chrome or Chromium).",
         )
     if pw_check.status == STATUS_OK:
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary="Browser engine available (Playwright Chromium).",
+            summary="Playwright Chromium candidate found.",
         )
     if chrome_check.status == STATUS_OK:
         return DiagnosticCheck(
             id=check_id,
             status=STATUS_OK,
-            summary="Browser engine available (System Google Chrome).",
+            summary="System Google Chrome candidate found.",
         )
     return DiagnosticCheck(
         id=check_id,

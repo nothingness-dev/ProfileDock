@@ -112,9 +112,12 @@ def build_launch_plan(
 
     target_browser = browser if browser is not None else (cfg.browser if cfg else None)
     if target_browser is not None:
-        target_browser = normalize_browser_choice(target_browser)
         try:
-            validate_browser(target_browser, active_engine, require_executable=True)
+            target_browser = normalize_browser_choice(target_browser)
+            # Stored files can change after saving. Keep their availability visible in previews.
+            validate_browser(
+                target_browser, active_engine, require_executable=browser is not None, require_file=True
+            )
         except ValidationError as exc:
             raise LaunchPlanError(str(exc), setting="browser") from exc
 

@@ -13,13 +13,7 @@ def _make_data_dir(tmp_path: Path, name: str = "p3") -> Path:
     return data_dir
 
 
-def _dummy_executable(tmp_path: Path) -> Path:
-    executable = tmp_path / "chrome-dummy.exe"
-    executable.write_text("dummy", encoding="utf-8")
-    return executable
-
-
-def test_direct_launch_args_include_ephemeral_loopback_cdp_port(tmp_path: Path) -> None:
+def test_direct_launch_args_include_ephemeral_loopback_cdp_port(executable_stub, tmp_path: Path) -> None:
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = _make_data_dir(tmp_path)
@@ -36,14 +30,16 @@ def test_direct_launch_args_include_ephemeral_loopback_cdp_port(tmp_path: Path) 
         patch("profiledock.process_manager._stop_process"),
         patch("profiledock.process.direct.time.monotonic", side_effect=[0.0, 3.0]),
     ):
-        state = start_direct_chrome(str(data_dir), tabs=1, executable_path=_dummy_executable(tmp_path))
+        state = start_direct_chrome(
+            str(data_dir), tabs=1, executable_path=executable_stub(tmp_path / "chrome-dummy.exe")
+        )
 
     assert "--remote-debugging-address=127.0.0.1" in captured["args"]
     assert "--remote-debugging-port=0" in captured["args"]
     assert state["cdp_port"] is None
 
 
-def test_direct_launch_reads_new_devtools_active_port(tmp_path: Path) -> None:
+def test_direct_launch_reads_new_devtools_active_port(executable_stub, tmp_path: Path) -> None:
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = _make_data_dir(tmp_path)
@@ -58,13 +54,15 @@ def test_direct_launch_reads_new_devtools_active_port(tmp_path: Path) -> None:
         patch("profiledock.process_manager._atomic_private_json") as atomic,
         patch("profiledock.process_manager._stop_process"),
     ):
-        state = start_direct_chrome(str(data_dir), tabs=1, executable_path=_dummy_executable(tmp_path))
+        state = start_direct_chrome(
+            str(data_dir), tabs=1, executable_path=executable_stub(tmp_path / "chrome-dummy.exe")
+        )
 
     assert state["cdp_port"] == 9223
     assert atomic.call_args.args[1]["cdp_port"] == 9223
 
 
-def test_direct_launch_ignores_stale_devtools_active_port(tmp_path: Path) -> None:
+def test_direct_launch_ignores_stale_devtools_active_port(executable_stub, tmp_path: Path) -> None:
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = _make_data_dir(tmp_path)
@@ -80,7 +78,9 @@ def test_direct_launch_ignores_stale_devtools_active_port(tmp_path: Path) -> Non
         patch("profiledock.process_manager._stop_process"),
         patch("profiledock.process.direct.time.monotonic", side_effect=[0.0, 3.0]),
     ):
-        state = start_direct_chrome(str(data_dir), tabs=1, executable_path=_dummy_executable(tmp_path))
+        state = start_direct_chrome(
+            str(data_dir), tabs=1, executable_path=executable_stub(tmp_path / "chrome-dummy.exe")
+        )
 
     assert state["cdp_port"] is None
     assert not (data_dir / "DevToolsActivePort").exists()

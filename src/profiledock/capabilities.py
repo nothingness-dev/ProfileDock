@@ -40,8 +40,12 @@ def supported_features(engine: str) -> dict[str, bool]:
     }
 
 
+def missing_playwright_dependency() -> str | None:
+    return next((name for name in ("playwright", "cryptography") if find_spec(name) is None), None)
+
+
 def _playwright_candidate(browser: str | None, headless: bool) -> bool | None:
-    if find_spec("playwright") is None:
+    if missing_playwright_dependency():
         return False
     if browser == "chrome":
         return executable_candidate(system_browser_executable("chrome"))

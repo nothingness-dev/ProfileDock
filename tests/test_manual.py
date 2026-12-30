@@ -18,10 +18,10 @@ from profiledock.process_manager import (
 )
 
 
-def test_manual_runtime_is_isolated(manager, tmp_path):
+def test_manual_runtime_is_isolated(executable_stub, manager, tmp_path):
     profile = manager.create("Local", engine="manual")
-    executable = tmp_path / "test browser"
-    executable.touch()
+    executable = tmp_path / "test browser.exe"
+    executable_stub(executable)
     port_file = Path(profile.data_dir) / "DevToolsActivePort"
     port_file.write_text("stale")
     with (

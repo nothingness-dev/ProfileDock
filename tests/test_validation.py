@@ -65,13 +65,13 @@ def test_validate_launch_config():
         validate_launch_config(cfg_invalid_channel_direct)
 
 
-def test_validate_browser_aliases_and_paths(tmp_path):
+def test_validate_browser_aliases_and_paths(executable_stub, tmp_path):
     validate_browser("chrome", "direct")
     validate_browser("chrome", "playwright")
     validate_browser("chromium", "playwright")
 
     executable = tmp_path / "browser.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
     validate_browser(str(executable.resolve()), "direct", require_executable=True)
 
     with pytest.raises(ValidationError, match="unsupported direct browser alias"):
@@ -157,3 +157,24 @@ def test_validate_proxy_rejects_socks5_credentials():
     validate_proxy("socks5://127.0.0.1:1080")
     validate_proxy("http://user:pass@10.0.0.1:3128")
     validate_proxy("https://user@10.0.0.1:3128")
+
+
+def test_path_permissions_and_links(tmp_path, executable_stub):
+    import os
+
+    if os.name != "nt":
+        binary = executable_stub(tmp_path / "Browser")
+        link = tmp_path / "Browser link"
+        link.symlink_to(binary)
+        validate_browser(str(link), "manual", True)
+        binary.chmod(0o600)
+        with pytest.raises(ValidationError, match="executable"):
+            validate_browser(str(link), "manual", True)
+        binary.unlink()
+        with pytest.raises(ValidationError, match="does not exist"):
+            validate_browser(str(link), "manual", True)
+    empty = tmp_path / "Empty.exe"
+    empty.touch()
+    empty.chmod(0o755)
+    with pytest.raises(ValidationError, match="executable"):
+        validate_browser(str(empty), "playwright", True)

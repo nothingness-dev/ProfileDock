@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from importlib.util import find_spec
 from pathlib import Path
 
-from ..capabilities import preview_launch
+from ..capabilities import missing_playwright_dependency, preview_launch
 from ..launch_service import (
     LaunchPlan,
     LaunchPlanError,
@@ -52,8 +51,11 @@ def form_plan(profile: Profile, values: dict[str, object]) -> tuple[LaunchPlan, 
 
 
 def browser_note(plan: LaunchPlan, headless: bool = False) -> tuple[bool | None, str]:
-    if plan.engine == "playwright" and find_spec("playwright") is None:
-        raise LaunchPlanError("Install the Playwright dependency before launch.", setting="dependency")
+    if plan.engine == "playwright" and (missing := missing_playwright_dependency()):
+        raise LaunchPlanError(
+            f"Missing dependency {missing}. Install the Playwright extra before launch.",
+            setting="dependency",
+        )
     candidate = preview_launch(plan, headless=headless)["browser_found"]
     if candidate is False:
         if plan.browser and Path(plan.browser).is_absolute():

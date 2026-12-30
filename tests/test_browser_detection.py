@@ -30,11 +30,11 @@ def test_browser_rows_cover_only_supported_families():
     assert labels == ["Google Chrome", "Chromium"]
 
 
-def test_preferred_alias_selects_requested_family(tmp_path):
+def test_preferred_alias_selects_requested_family(executable_stub, tmp_path):
     chrome = tmp_path / "google-chrome"
     chromium = tmp_path / "chromium"
-    chrome.write_text("chrome", encoding="utf-8")
-    chromium.write_text("chromium", encoding="utf-8")
+    executable_stub(chrome)
+    executable_stub(chromium)
 
     def find_which(name):
         return {"google-chrome": str(chrome), "chromium": str(chromium)}.get(name)

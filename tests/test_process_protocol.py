@@ -44,7 +44,7 @@ def test_close_preserves_malformed_runtime_state(tmp_path):
     assert path.read_text(encoding="utf-8") == "not-json"
 
 
-def test_start_direct_chrome_reports_unreadable_state_with_repair_hint(tmp_path):
+def test_start_direct_chrome_reports_unreadable_state_with_repair_hint(executable_stub, tmp_path):
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = tmp_path / "profile-b" / "browser-data"
@@ -52,7 +52,7 @@ def test_start_direct_chrome_reports_unreadable_state_with_repair_hint(tmp_path)
     path = state_path(str(data_dir))
     path.write_text("{broken json", encoding="utf-8")
     executable = tmp_path / "chrome.exe"
-    executable.write_text("dummy", encoding="utf-8")
+    executable_stub(executable)
 
     with pytest.raises(ProfileRunningError, match="doctor --repair"):
         start_direct_chrome(str(data_dir), tabs=1, executable_path=executable)
@@ -506,7 +506,7 @@ def test_state_rejects_timestamp_without_timezone():
     assert not _valid_state(state, "profile-a")
 
 
-def test_start_direct_chrome_validation_and_launch(tmp_path):
+def test_start_direct_chrome_validation_and_launch(executable_stub, tmp_path):
     from profiledock.process_manager import (
         BrowserLaunchError,
         ProfileRunningError,
@@ -530,7 +530,7 @@ def test_start_direct_chrome_validation_and_launch(tmp_path):
             start_direct_chrome(str(data_dir), tabs=1)
 
     dummy_chrome = tmp_path / "chrome.exe"
-    dummy_chrome.write_text("dummy", encoding="utf-8")
+    executable_stub(dummy_chrome)
 
     class DummyProcess:
         pid = 12345
@@ -655,13 +655,13 @@ def test_direct_state_rejects_invalid_pid(tmp_path):
     assert state_file.exists()
 
 
-def test_direct_launch_state_failure_stops_browser(tmp_path):
+def test_direct_launch_state_failure_stops_browser(executable_stub, tmp_path):
     from profiledock.process_manager import BrowserLaunchError, start_direct_chrome
 
     data_dir = tmp_path / "profile-direct" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
     process = type("Process", (), {"pid": 12345})()
 
     with (
@@ -680,14 +680,14 @@ def test_direct_launch_state_failure_stops_browser(tmp_path):
     assert not (data_dir.parent / "running.json").exists()
 
 
-def test_direct_launch_rejects_unavailable_process_identity(tmp_path):
+def test_direct_launch_rejects_unavailable_process_identity(executable_stub, tmp_path):
 
     from profiledock.process_manager import BrowserLaunchError, _read_error, error_path, start_direct_chrome
 
     data_dir = tmp_path / "profile-unverified" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
     process = type("Process", (), {"pid": 12345})()
 
     with (
@@ -702,13 +702,13 @@ def test_direct_launch_rejects_unavailable_process_identity(tmp_path):
     assert _read_error(error_path(str(data_dir)))["error_type"] == "process_identity_unavailable"
 
 
-def test_direct_close_still_detects_pid_reuse_with_matching_platform(tmp_path):
+def test_direct_close_still_detects_pid_reuse_with_matching_platform(executable_stub, tmp_path):
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = tmp_path / "profile-reuse" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
     process = type("Process", (), {"pid": 12345})()
     with (
         patch("profiledock.process_manager.subprocess.Popen", return_value=process),
@@ -724,13 +724,13 @@ def test_direct_close_still_detects_pid_reuse_with_matching_platform(tmp_path):
             close_controller(str(data_dir))
 
 
-def test_direct_launch_maps_urls_and_window_size(tmp_path):
+def test_direct_launch_maps_urls_and_window_size(executable_stub, tmp_path):
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = tmp_path / "profile-direct-config" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
 
     captured_args = []
 
@@ -756,13 +756,13 @@ def test_direct_launch_maps_urls_and_window_size(tmp_path):
     assert captured_args.count("about:blank") == 2
 
 
-def test_system_browser_preference_selects_requested_family(tmp_path):
+def test_system_browser_preference_selects_requested_family(tmp_path, executable_stub):
     from profiledock.process_manager import _system_browser_executable
 
     chrome = tmp_path / "google-chrome"
     chromium = tmp_path / "chromium"
-    chrome.write_text("chrome", encoding="utf-8")
-    chromium.write_text("chromium", encoding="utf-8")
+    executable_stub(chrome)
+    executable_stub(chromium)
 
     def find_browser(name):
         if name == "google-chrome":
@@ -783,7 +783,7 @@ def test_system_browser_preference_selects_requested_family(tmp_path):
         assert _system_browser_executable("chrome") == chrome
         assert _system_browser_executable("chromium") == chromium
         assert _system_browser_executable("unsupported") is None
-        fixed.write_text("chromium", encoding="utf-8")
+        executable_stub(fixed)
         assert _system_browser_executable("chromium") == fixed
         assert _system_browser_executable() == chrome
         chrome.unlink()
@@ -794,13 +794,13 @@ def test_system_browser_preference_selects_requested_family(tmp_path):
         assert _system_browser_executable() is None
 
 
-def test_start_direct_chrome_operates_without_playwright(tmp_path):
+def test_start_direct_chrome_operates_without_playwright(executable_stub, tmp_path):
     from profiledock.process_manager import start_direct_chrome
 
     data_dir = tmp_path / "profile-no-pw" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("browser", encoding="utf-8")
+    executable_stub(executable)
 
     with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
         process = type("Process", (), {"pid": 54321})()
@@ -863,7 +863,7 @@ def test_controller_spawn_detaches_into_its_own_process_group(tmp_path):
         )
 
 
-def test_direct_browser_spawn_uses_create_no_window(tmp_path):
+def test_direct_browser_spawn_uses_create_no_window(executable_stub, tmp_path):
 
     import subprocess
 
@@ -872,7 +872,7 @@ def test_direct_browser_spawn_uses_create_no_window(tmp_path):
     data_dir = tmp_path / "profile-direct-win" / "browser-data"
     data_dir.mkdir(parents=True)
     dummy_chrome = tmp_path / "chrome.exe"
-    dummy_chrome.write_text("dummy", encoding="utf-8")
+    executable_stub(dummy_chrome)
 
     captured_kwargs: dict = {}
 
@@ -960,7 +960,7 @@ def test_terminate_matching_process_taskkill_uses_create_no_window():
     )
 
 
-def test_close_direct_taskkill_uses_create_no_window(tmp_path):
+def test_close_direct_taskkill_uses_create_no_window(executable_stub, tmp_path):
 
     import subprocess
 
@@ -972,7 +972,7 @@ def test_close_direct_taskkill_uses_create_no_window(tmp_path):
     data_dir = tmp_path / "profile-direct-tk" / "browser-data"
     data_dir.mkdir(parents=True)
     dummy_chrome = tmp_path / "chrome.exe"
-    dummy_chrome.write_text("dummy", encoding="utf-8")
+    executable_stub(dummy_chrome)
 
     class DummyProcess:
         pid = 12345

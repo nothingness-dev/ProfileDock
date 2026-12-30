@@ -247,7 +247,7 @@ def render_action_preview(preview: ActionPreview, *, revised: bool = False) -> T
         tabs = str(target.tabs) if target.tabs is not None else "unset"
         body.append(f"\n{target.name} ({target.profile_id})\n", style="bold")
         body.append(f"  {target.status} · {target.engine} · {browser} · Tabs {tabs}\n", style="not bold")
-        if target.availability:
+        if target.availability and target.availability != target.blocker:
             body.append(f"  {target.availability}\n")
         if target.blocker:
             body.append(f"  Skip · {target.blocker}\n", style="yellow")

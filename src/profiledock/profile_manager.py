@@ -271,7 +271,12 @@ class ProfileManager:
                 raise ProfileChangedError("Profile changed. Reload the preset.")
             config = update(current)
             if config is not None and config is not current.launch_config:
-                validate_launch_config(config, current.engine, require_browser_executable=True)
+                previous = current.launch_config
+                validate_launch_config(
+                    config,
+                    current.engine,
+                    require_browser_executable=previous is None or config.browser != previous.browser,
+                )
             return config
 
         doc = update_launch_config_atomic(

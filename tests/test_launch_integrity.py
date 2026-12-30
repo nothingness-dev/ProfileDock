@@ -43,7 +43,7 @@ def test_switch_respects_preset(manager):
 
 
 @pytest.mark.parametrize("engine", ["manual", "direct", "playwright"])
-def test_preview(manager, monkeypatch, engine, tmp_path):
+def test_preview(executable_stub, manager, monkeypatch, engine, tmp_path):
     p = manager.create("Local", engine=engine)
     monkeypatch.setattr("profiledock.commands.diagnostics.selected_paths", lambda **kwargs: manager.paths)
     before = manager.profiles_file.read_bytes()
@@ -57,10 +57,10 @@ def test_preview(manager, monkeypatch, engine, tmp_path):
         assert preview("--tabs", invalid).exit_code != 0
     assert preview("--headless").exit_code == (0 if engine == "playwright" else 1)
     assert manager.profiles_file.read_bytes() == before
-    path = tmp_path / "MixedCase"
+    path = executable_stub(tmp_path / "MixedCase.exe")
+    manager.update_launch_config(p, browser=str(path), default_tabs=2)
     path.write_text("plain text")
     path.chmod(0o755)
-    manager.update_launch_config(p, browser=str(path), default_tabs=2)
     result = json.loads(preview().output)["data"]
     assert result["tabs"] == 2 and result["browser_found"] is False
     assert check_profile_engines(manager.paths)[0].status == "warning"
@@ -182,3 +182,64 @@ def test_manual_proxy_and_coherence_atomic(manager):
         result = invoke(manager, "coherence", p.id, "--fix")
     assert result.exit_code == 1 and "Manual" in result.output
     assert manager.profiles_file.read_bytes() == before
+
+
+def test_text_browser_rejected(manager, tmp_path, monkeypatch):
+    p = manager.create("Demo", engine="manual")
+    before = manager.profiles_file.read_bytes()
+    path = tmp_path / "Mixed Browser.exe"
+    path.write_text("plain text")
+    path.chmod(0o755)
+    monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
+    with pytest.raises(ValueError, match="invalid value for setting"):
+        mcp.MCPToolDispatcher().call_tool(
+            "profile_config_set", dict(profile_id=p.id, setting="browser", value=str(path))
+        )
+    assert invoke(manager, "config", "set", p.id, "browser", str(path)).exit_code == 1
+    assert manager.profiles_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("engine", ["manual", "direct", "playwright"])
+def test_invalid_binary_never_starts(manager, tmp_path, engine):
+    from profiledock.process_manager import BrowserLaunchError, start_controller, start_direct_chrome
+    from profiledock.validation import ValidationError
+
+    p = manager.create("Synthetic", engine=engine)
+    path = tmp_path / "تست Browser.exe"
+    path.write_text("not an executable")
+    path.chmod(0o755)
+    with patch("subprocess.Popen") as spawn:
+        with pytest.raises((BrowserLaunchError, ValidationError)):
+            if engine == "playwright":
+                start_controller(p.data_dir, 1, browser_channel=str(path))
+            else:
+                start_direct_chrome(p.data_dir, 1, executable_path=path, manual=engine == "manual")
+        spawn.assert_not_called()
+
+
+def test_doctor_never_runs_discovered_launcher(monkeypatch, tmp_path):
+    from profiledock import doctor
+
+    path = tmp_path / "chrome"
+    path.write_text("#!/bin/sh\nexit 1")
+    path.chmod(0o755)
+    monkeypatch.setattr(doctor, "_system_browser_executable", lambda *_: path)
+    with patch("subprocess.Popen") as spawn:
+        assert doctor.check_system_chrome().status == "warning"
+        spawn.assert_not_called()
+
+
+def test_legacy_browser_repair_preserves_unrelated_settings(manager, tmp_path, executable_stub):
+    p = manager.create("Legacy", engine="direct")
+    path = executable_stub(tmp_path / "Browser.exe")
+    manager.update_launch_config(p, browser=str(path), default_tabs=2)
+    path.write_text("invalid replacement")
+    manager.update_launch_config(p, default_tabs=3)
+    assert manager.get_launch_config(p.id).browser == str(path)
+    before = manager.profiles_file.read_bytes()
+    with pytest.raises(ValueError, match="executable"):
+        manager.update_launch_config(p, browser=str(path))
+    assert manager.profiles_file.read_bytes() == before
+    manager.update_launch_config(p, browser=None)
+    assert manager.get_launch_config(p.id).default_tabs == 3
+    assert manager.get_launch_config(p.id).browser is None

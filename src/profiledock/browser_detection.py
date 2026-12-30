@@ -100,7 +100,7 @@ def system_browser_executable(preferred: str | None = None) -> Path | None:
     groups = [group] if group else ["chrome", "chromium"]
     for candidate_group in groups:
         for candidate in _candidate_paths(candidate_group):
-            if candidate.is_file():
+            if executable_candidate(candidate) is not False:
                 return candidate
     return None
 

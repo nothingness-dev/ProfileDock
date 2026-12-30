@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .browser_detection import DIRECT_BROWSER_ALIASES
+from .browser_detection import DIRECT_BROWSER_ALIASES, executable_candidate
 from .data_root import _is_link
 from .models import LaunchConfig, Profile
 
@@ -64,11 +64,16 @@ def validate_launch_change(previous: Profile, target: Profile) -> Profile:
 
 
 def normalize_browser_choice(value: str) -> str:
+    if not isinstance(value, str) or any(ord(c) < 32 for c in value):
+        raise ValidationError("invalid browser path")
     clean = value.strip()
     if clean.lower() in _ALLOWED_DIRECT_BROWSERS | _ALLOWED_PLAYWRIGHT_CHANNELS:
         return clean.lower()
-    candidate = Path(clean).expanduser()
-    return str(candidate.resolve()) if candidate.is_file() else clean
+    try:
+        candidate = Path(clean).expanduser()
+        return str(candidate.resolve()) if candidate.is_file() else clean
+    except (OSError, RuntimeError, ValueError):
+        raise ValidationError("invalid browser path") from None
 
 
 def _parse_url(url: str, *, stored: bool = False) -> None:
@@ -203,20 +208,29 @@ def validate_time_zone(time_zone: str | None) -> None:
         raise ValidationError(f"timezone '{clean}' is not a valid IANA timezone") from None
 
 
-def validate_browser(browser: str, engine: str, require_executable: bool = False) -> None:
+def validate_browser(
+    browser: str, engine: str, require_executable: bool = False, *, require_file: bool = False
+) -> None:
+    if not isinstance(browser, str) or any(ord(c) < 32 for c in browser):
+        raise ValidationError("invalid browser path")
     clean_browser = browser.strip()
     if not clean_browser:
         raise ValidationError("browser must be a non-empty channel, alias, or executable path")
     normalized = clean_browser.lower()
-    candidate = Path(clean_browser).expanduser()
+    try:
+        candidate = Path(clean_browser).expanduser()
+    except RuntimeError:
+        raise ValidationError("invalid browser path") from None
     if candidate.is_absolute():
-        if require_executable and not candidate.is_file():
-            raise ValidationError(f"browser executable does not exist or is not a file: {clean_browser}")
+        if (require_file or require_executable) and not candidate.is_file():
+            raise ValidationError("browser executable does not exist or is not a file")
+        if require_executable and executable_candidate(candidate) is False:
+            raise ValidationError("invalid browser executable; check format and permissions")
         return
     if engine in ("direct", "manual") and normalized not in _ALLOWED_DIRECT_BROWSERS:
-        raise ValidationError(f"unsupported direct browser alias '{browser}'")
+        raise ValidationError("unsupported direct browser alias")
     if engine == "playwright" and normalized not in _ALLOWED_PLAYWRIGHT_CHANNELS:
-        raise ValidationError(f"unsupported Playwright browser channel '{browser}'")
+        raise ValidationError("unsupported Playwright browser channel")
 
 
 ENGINE_OPTIONS = ("direct", "playwright", "manual")

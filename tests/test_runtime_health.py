@@ -11,10 +11,10 @@ from profiledock.process.errors import BrowserLaunchError
 from profiledock.process_manager import start_direct_chrome
 
 
-def test_manual_early_exit(manager, tmp_path):
+def test_manual_early_exit(executable_stub, manager, tmp_path):
     p = manager.create("Early", engine="manual")
-    executable = tmp_path / "browser"
-    executable.touch()
+    executable = tmp_path / "browser.exe"
+    executable_stub(executable)
     child = Mock(pid=321)
     child.poll.side_effect = [None, 1, 1, 1]
     with (

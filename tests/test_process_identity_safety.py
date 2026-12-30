@@ -125,11 +125,11 @@ def test_direct_state_requires_a_valid_recorded_identity(recorded):
 
 
 @pytest.mark.parametrize("identity", [*INVALID_TIMES, PermissionError("identity unavailable")])
-def test_failed_identity_capture_stops_owned_child_before_cdp_wait(tmp_path, identity):
+def test_failed_identity_capture_stops_owned_child_before_cdp_wait(executable_stub, tmp_path, identity):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("fake browser", encoding="utf-8")
+    executable_stub(executable)
     process = MagicMock(pid=4242, poll=lambda: None)
     read_time_options = (
         {"side_effect": identity} if isinstance(identity, Exception) else {"return_value": identity}
@@ -151,11 +151,11 @@ def test_failed_identity_capture_stops_owned_child_before_cdp_wait(tmp_path, ide
     assert error["error_type"] == "process_identity_unavailable"
 
 
-def test_launch_records_identity_before_waiting_for_devtools(tmp_path):
+def test_launch_records_identity_before_waiting_for_devtools(executable_stub, tmp_path):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("fake browser", encoding="utf-8")
+    executable_stub(executable)
     order = []
 
     def read_time(pid):
@@ -179,11 +179,11 @@ def test_launch_records_identity_before_waiting_for_devtools(tmp_path):
     assert json.loads(state_path(str(data_dir)).read_text(encoding="utf-8")) == state
 
 
-def test_launch_rejects_child_that_exits_during_startup(tmp_path):
+def test_launch_rejects_child_that_exits_during_startup(executable_stub, tmp_path):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("fake browser", encoding="utf-8")
+    executable_stub(executable)
     process = MagicMock(pid=4242, poll=lambda: 1)
     with (
         patch("profiledock.process.direct.subprocess.Popen", return_value=process),
@@ -197,11 +197,11 @@ def test_launch_rejects_child_that_exits_during_startup(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ["identity", "state_write"])
-def test_failed_launch_cleanup_retains_guard_when_child_cannot_be_stopped(tmp_path, failure):
+def test_failed_launch_cleanup_retains_guard_when_child_cannot_be_stopped(executable_stub, tmp_path, failure):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("fake browser", encoding="utf-8")
+    executable_stub(executable)
     with (
         patch(
             "profiledock.process.direct.subprocess.Popen", return_value=MagicMock(pid=4242, poll=lambda: None)
@@ -320,11 +320,13 @@ def test_close_preserves_unverified_playwright_orphan_state(tmp_path, closing, r
 
 
 @pytest.mark.parametrize("identity_available", [False, True])
-def test_owned_process_is_stopped_after_launch_failure_or_verified_close(tmp_path, identity_available):
+def test_owned_process_is_stopped_after_launch_failure_or_verified_close(
+    executable_stub, tmp_path, identity_available
+):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
     executable = tmp_path / "chrome.exe"
-    executable.write_text("fake browser", encoding="utf-8")
+    executable_stub(executable)
     real_popen = subprocess.Popen
     children = []
 

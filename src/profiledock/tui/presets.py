@@ -118,7 +118,7 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
         if exc.setting == "manual":
             notice = str(exc)
         elif exc.setting == "start_urls":
-            notice = "Check the saved URLs and use enough tabs for the next launch."
+            notice = "Check the saved URLs and use more tabs if needed."
         elif exc.setting == "browser":
             notice = "Check the saved browser. Choose a supported alias or an available executable."
         elif not engine:

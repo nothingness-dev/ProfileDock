@@ -194,9 +194,9 @@ which profiles can start. **Back** preserves the form. **Launch Batch**
 rechecks the group and requests a fresh review if membership, launch settings,
 or launch eligibility changed. Once a batch begins, an approved profile that changes
 before its turn is skipped. The result shows which profiles started, were
-skipped, failed or were cancelled. A missing explicit path blocks that target.
-For automatic or alias selection, review installation warnings before proceeding.
-The browser resolves availability at launch. Press `Esc` during a batch to stop
+skipped, failed or were cancelled. A missing browser, invalid executable or missing required
+dependency blocks only the affected target. An unverified launcher can still
+be attempted. Each target is checked again before launch. Press `Esc` during a batch to stop
 remaining launches. Wait for the current result. Started sessions stay open.
 
 The inspector distinguishes the profile default, next launch and active session.

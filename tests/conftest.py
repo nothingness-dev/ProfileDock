@@ -62,3 +62,17 @@ def malicious_archive(tmp_path):
         member.size = len(payload)
         tar.addfile(member, io.BytesIO(payload))
     return archive
+
+
+@pytest.fixture
+def executable_stub():
+    """Platform-native header for candidate checks in mocked process tests."""
+    import sys
+
+    def write(path):
+        with open(sys.executable, "rb") as binary:
+            path.write_bytes(binary.read(4))
+        path.chmod(0o755)
+        return path
+
+    return write

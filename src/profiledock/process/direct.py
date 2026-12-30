@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, NoReturn
 
+from ..browser_detection import executable_candidate
 from ..browser_detection import system_browser_executable as _system_browser_impl
 from .errors import BrowserLaunchError, ProfileRunningError
 from .identity import _signal_posix_process_group
@@ -97,7 +98,7 @@ def start_direct_chrome(
     validate_launch_request(data_dir, tabs, window_width, window_height, start_urls, executable_path, browser)
 
     browser_bin = executable_path if executable_path is not None else _system_browser_executable_impl(browser)
-    if browser_bin is None or not Path(browser_bin).is_file():
+    if browser_bin is None or executable_candidate(Path(browser_bin)) is False:
         raise BrowserLaunchError(
             "Google Chrome or Chromium executable not found on system",
             "browser_not_found",

@@ -38,7 +38,9 @@ def loaded(paths, profile_id):
     return result.preset
 
 
-def test_cli_and_tui_round_trip_preserves_private_settings_and_saves_once(preset_env, tmp_path, monkeypatch):
+def test_cli_and_tui_round_trip_preserves_private_settings_and_saves_once(
+    executable_stub, preset_env, tmp_path, monkeypatch
+):
     paths, manager, profile = preset_env
     cli_run(paths, "config", "set", "Work", "default-tabs", "3")
     cli_run(paths, "config", "set", "Work", "engine", "playwright")
@@ -56,7 +58,7 @@ def test_cli_and_tui_round_trip_preserves_private_settings_and_saves_once(preset
     assert baseline.draft == presets.PresetDraft(tabs="3", urls="https://example.test/a,b?next=x,y")
     assert secret not in repr(baseline)
     executable = tmp_path / "Browser's $test` build.exe"
-    executable.write_bytes(b"synthetic executable path")
+    executable_stub(executable)
     urls = ["https://example.test/a,b?next=x,y", "about:blank", "https://example.test/?q=two%20words"]
     draft = presets.PresetDraft("4", str(executable), "1440", "900", "\r\n".join(urls))
     runtime = paths.runtime_dir / profile.id
@@ -134,10 +136,10 @@ def test_invalid_fields_are_rejected_without_entering_the_writer(preset_env, mon
     assert paths.profiles_file.read_bytes() == metadata
 
 
-def test_loads_an_unavailable_saved_executable_and_allows_clearing_it(preset_env, tmp_path):
+def test_loads_an_unavailable_saved_executable_and_allows_clearing_it(executable_stub, preset_env, tmp_path):
     paths, manager, profile = preset_env
     executable = tmp_path / "Missing browser.exe"
-    executable.touch()
+    executable_stub(executable)
     manager.update_launch_config(profile.id, browser=str(executable))
     executable.unlink()
     baseline = loaded(paths, profile.id)

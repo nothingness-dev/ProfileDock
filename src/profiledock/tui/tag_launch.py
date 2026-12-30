@@ -95,7 +95,7 @@ def _inspect_target(
     manager: ProfileManager,
     profile: Profile,
     tabs_override: int | None,
-    checked: dict[tuple[str, str | None], str],
+    checked: dict[tuple[str, str | None], tuple[bool | None, str]],
 ) -> TagLaunchTarget:
     status, engine = "unknown", "unresolved"
     tabs = resolve_launch_tabs(profile, tabs_override)
@@ -120,15 +120,17 @@ def _inspect_target(
         if not blocker:
             key = (engine, options.browser)
             if key not in checked or (options.browser and Path(options.browser).is_absolute()):
-                _, checked[key] = browser_note(options)
-            availability = checked[key]
+                checked[key] = browser_note(options)
+            candidate, availability = checked[key]
+            if candidate is False:
+                blocker = availability
     except LaunchPlanError as exc:
         blocker = blocker or {
             "manual": "Manual uses native settings. Clear saved identity overrides in Launch Preset.",
-            "dependency": "Install Playwright before launch.",
+            "dependency": str(exc),
             "tabs": "Set Tabs or save a default tab count for this profile.",
             "browser": "Check the saved browser alias or executable path.",
-            "start_urls": "Increase Tabs or reduce the number of saved startup URLs.",
+            "start_urls": "Check saved startup URLs and increase Tabs if needed.",
         }.get(exc.setting, "Check the profile's saved launch settings and data directory.")
     except (OSError, ValueError):
         blocker = "Could not inspect the profile runtime. Check the data root."
@@ -159,7 +161,7 @@ def plan_tag_launch(paths: DataPaths, tag: str, tabs: str) -> TagLaunchPlan:
     if tabs_override is not None and tabs_override < 1:
         raise TagLaunchInputError("Tabs must be a positive integer.")
     manager = ProfileManager(paths)
-    checked: dict[tuple[str, str | None], str] = {}
+    checked: dict[tuple[str, str | None], tuple[bool | None, str]] = {}
     targets = tuple(
         _inspect_target(manager, profile, tabs_override, checked)
         for profile in load_profiles_read_only(paths)
@@ -191,7 +193,6 @@ def run_tag_launch(
     total = sum(target.eligible for target in plan.targets)
     checked = 0
     cancelled = False
-    browsers: dict[tuple[str, str | None], str] = {}
     for target in plan.targets:
         if not target.eligible or target.options is None:
             outcomes.append(TagLaunchOutcome(target, "skipped", target.blocker))
@@ -210,7 +211,7 @@ def run_tag_launch(
                 message = "Profile was removed or no longer has the approved tag."
                 outcomes.append(TagLaunchOutcome(target, "skipped", message))
                 continue
-            current = _inspect_target(manager, profile, plan.tabs, browsers)
+            current = _inspect_target(manager, profile, plan.tabs, {})
             if current != target:
                 message = current.blocker or "Launch settings changed. Preview the tag again."
                 outcomes.append(TagLaunchOutcome(target, "skipped", message))

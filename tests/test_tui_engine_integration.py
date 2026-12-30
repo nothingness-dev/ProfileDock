@@ -72,12 +72,12 @@ def test_preview_and_temporary_clear(env, monkeypatch):
     assert manager.get_launch_config(p.id) == p.launch_config
 
 
-def test_invalid_candidate(env, tmp_path):
+def test_invalid_candidate(env, tmp_path, executable_stub):
     paths, manager, p = env
-    path = tmp_path / "Fake Browser"
+    path = executable_stub(tmp_path / "Fake Browser.exe")
+    manager.update_launch_config(p.id, browser=str(path))
     path.write_text("ordinary text")
     path.chmod(0o755)
-    manager.update_launch_config(p.id, browser=str(path))
     manager.set_tags(p.id, ["group"])
     assert not tag_launch.plan_tag_launch(paths, "group", "").targets[0].eligible
     assert backend.preview_action(paths, "launch", {"profile": p.id}).plan.blockers
@@ -146,6 +146,7 @@ def test_invalid_preview_matches_execution(env, overrides, monkeypatch):
 
 
 def test_cancel_after_first_launch(env, monkeypatch):
+    monkeypatch.setattr("profiledock.capabilities.executable_candidate", lambda _: True)
     from profiledock.tui.workers import ActionRequest
 
     paths, manager, p = env
@@ -188,7 +189,7 @@ def test_unavailable_runtime_never_sends(env, monkeypatch, state):
 
 def test_missing_dependency_and_launcher(env, monkeypatch, tmp_path):
     paths, _, p = env
-    monkeypatch.setattr("profiledock.tui.launch.find_spec", lambda _: None)
+    monkeypatch.setattr("profiledock.capabilities.find_spec", lambda _: None)
     assert "dependency" in backend.preview_action(paths, "launch", {"profile": p.id}).plan.blockers[0]
     launcher = tmp_path / "Launcher"
     launcher.write_text("#!/bin/sh\ntouch " + str(tmp_path / "ran"))

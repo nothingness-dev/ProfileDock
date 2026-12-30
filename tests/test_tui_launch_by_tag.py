@@ -17,7 +17,8 @@ PROXY = "http://user:batch-example-secret@127.0.0.1:8001"
 
 
 @pytest.fixture
-def group(tmp_path):
+def group(tmp_path, monkeypatch):
+    monkeypatch.setattr("profiledock.capabilities.executable_candidate", lambda _: True)
     paths = resolve_data_root(tmp_path / "isolated data")
     manager = ProfileManager(paths)
     direct = manager.create("Lab [b]", engine="direct")
@@ -465,3 +466,65 @@ def test_manual_launch_from_form_and_tag(group, monkeypatch):
     for args, kwargs in calls:
         assert args == (manual.data_dir, 1)
         assert kwargs == {"runtime_dir": manager.runtime_path(manual.id), "manual": True}
+
+
+def test_unavailable_browser_is_blocked(manager, monkeypatch):
+    p = manager.create("Demo", engine="manual")
+    manager.set_tags(p.id, ["group"])
+    monkeypatch.setattr(tag_launch, "browser_note", lambda _: (None, "unverified"))
+    plan = tag_launch.plan_tag_launch(manager.paths, "group", "1")
+    assert plan.targets[0].eligible
+    monkeypatch.setattr(tag_launch, "browser_note", lambda _: (False, "unavailable"))
+    blocked = tag_launch.plan_tag_launch(manager.paths, "group", "1")
+    assert not blocked.targets[0].eligible
+    assert blocked.targets[0].blocker == "unavailable"
+    assert tag_launch.run_tag_launch(manager.paths, plan, lambda *_: True)[0].status == "skipped"
+
+
+def test_mixed_availability(group, monkeypatch):
+    paths, _, direct, playwright, _ = group
+    monkeypatch.setattr("profiledock.capabilities._playwright_candidate", lambda *_: False)
+    plan = tag_launch.plan_tag_launch(paths, TAG, "")
+    first, second = plan.targets
+    assert first.profile_id == direct.id and first.eligible
+    assert second.profile_id == playwright.id and not second.eligible
+    assert "unavailable" in second.blocker
+    monkeypatch.setattr(tag_launch, "start_direct_chrome", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(tag_launch, "start_controller", lambda *_args, **_kwargs: pytest.fail("unavailable"))
+    assert [o.status for o in tag_launch.run_tag_launch(paths, plan, lambda *_: True)] == [
+        "started",
+        "skipped",
+    ]
+
+
+def test_recheck_each_launch_when_browser_disappears(manager, monkeypatch):
+    for name in ("One", "Two"):
+        p = manager.create(name, engine="direct")
+        manager.set_tags(p.id, ["group"])
+    checks = iter([(True, "candidate"), (True, "candidate"), (False, "missing")])
+    monkeypatch.setattr(tag_launch, "browser_note", lambda _: next(checks))
+    plan = tag_launch.plan_tag_launch(manager.paths, "group", "1")
+    started = []
+    monkeypatch.setattr(
+        tag_launch, "start_direct_chrome", lambda data, *args, **kwargs: started.append(data) or {}
+    )
+    outcomes = tag_launch.run_tag_launch(manager.paths, plan, lambda *_: True)
+    assert [o.status for o in outcomes] == ["started", "skipped"]
+    assert len(started) == 1 and outcomes[1].message == "missing"
+
+
+@pytest.mark.parametrize("missing", ["playwright", "cryptography"])
+def test_tag_requires_controller_dependencies_only_for_playwright(
+    manager, monkeypatch, missing, tmp_path, executable_stub
+):
+    path = executable_stub(tmp_path / "Portable Browser.exe")
+    for engine in ("manual", "playwright", "direct"):
+        p = manager.create(engine, engine=engine)
+        manager.update_launch_config(p, browser=str(path))
+        manager.set_tags(p.id, ["group"])
+    monkeypatch.setattr(
+        "profiledock.capabilities.find_spec", lambda name: None if name == missing else object()
+    )
+    plan = tag_launch.plan_tag_launch(manager.paths, "group", "1")
+    assert [t.eligible for t in plan.targets] == [True, False, True]
+    assert missing in plan.targets[1].blocker

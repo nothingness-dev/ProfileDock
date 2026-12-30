@@ -122,6 +122,10 @@ profiledock config set Work timezone Europe/Berlin
 
 Proxy credentials are redacted to `user:***@host` in every display surface. When a profile sets a proxy, both engines block non-proxied WebRTC UDP paths. Keep its `timezone` coherent with the proxy's exit location — `profiledock doctor` warns about proxied profiles with a missing or invalid timezone, the most common geo-mismatch leak.
 
+Browser aliases take precedence over names in the working directory. Use an explicit path for a file with the same name. New executable paths must point to a runnable file with a supported format. A matching header identifies a candidate only. A Unix launcher script can remain unverified. Preview and Doctor do not execute the selected file. Replacing or removing a saved executable does not edit the preset or stop an active session. Choose another browser in Launch Preset or clear the field.
+
+Launch by Tag skips profiles with unavailable browsers and keeps other eligible profiles. An unknown launcher shows a warning. Each launch rechecks availability, so review a fresh preview if the selection changes. Manual and Direct use system browsers. Playwright needs its Python dependencies and the selected browser. An explicit executable does not require the bundled Chromium binary.
+
 Manage start URLs:
 
 ```bash
