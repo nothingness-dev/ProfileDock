@@ -178,14 +178,22 @@ async def test_conflict_requires_reload_and_discard_confirmation_preserves_the_d
 
         change_profile(app, personal.id)
         await wait_for(pilot, lambda: bool(app.screen.query("#confirm-ok")))
-        assert await pilot.click("#confirm-cancel")
+        button = app.screen.query_one("#confirm-cancel")
+        await wait_for(
+            pilot, lambda: button.region.area > 0 and app.get_widget_at(*button.region.center)[0] is button
+        )
+        assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
         await wait_for(pilot, lambda: not app.screen.query("#confirm-ok"))
         assert app.query_one("#preset-profile").value == work.id
         assert app.query_one("#preset-tabs").value == "5"
 
         press(app, "reload")
         await wait_for(pilot, lambda: bool(app.screen.query("#confirm-ok")))
-        assert await pilot.click("#confirm-ok")
+        button = app.screen.query_one("#confirm-ok")
+        await wait_for(
+            pilot, lambda: button.region.area > 0 and app.get_widget_at(*button.region.center)[0] is button
+        )
+        assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
         await wait_for(pilot, lambda: app.query_one("#preset-tabs").value == "12")
         change_profile(app, personal.id)
         await wait_for(pilot, lambda: app.query_one("#preset-tabs").value == "8")
