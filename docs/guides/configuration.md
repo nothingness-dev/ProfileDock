@@ -126,6 +126,8 @@ Browser aliases take precedence over names in the working directory. Use an expl
 
 Launch by Tag skips profiles with unavailable browsers and keeps other eligible profiles. An unknown launcher shows a warning. Each launch rechecks availability, so review a fresh preview if the selection changes. Manual and Direct use system browsers. Playwright needs its Python dependencies and the selected browser. An explicit executable does not require the bundled Chromium binary.
 
+If a saved browser disappears, you can still edit other preset fields. Leave Browser unchanged to keep the path, replace it or clear it for automatic selection. Remove malformed legacy URLs one at a time with `config remove-url`. The remaining list must be valid before launch. In the terminal editor, blank hidden fields keep their saved values. Enter `-` to clear a hidden list or individual identity setting. Manual conflicts can be cleared incrementally.
+
 Manage start URLs:
 
 ```bash

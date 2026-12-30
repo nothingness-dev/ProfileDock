@@ -17,6 +17,7 @@ from ..validation import (
     MAX_START_URLS,
     ValidationError,
     normalize_browser_choice,
+    retains_only_saved_urls,
     validate_browser,
     validate_locale,
     validate_proxy,
@@ -179,7 +180,10 @@ def _integer(raw: str, minimum: int, name: str) -> int | None:
     raise PresetInputError(f"{name} must be a whole number of at least {minimum}.")
 
 
-def _startup_urls(text: str) -> list[str]:
+def _startup_urls(text: str, saved: str) -> list[str]:
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if retains_only_saved_urls(lines, saved.split("\n")):
+        return lines
     urls: list[str] = []
     for line, raw in enumerate(text.split("\n"), start=1):
         url = raw.strip()
@@ -211,7 +215,7 @@ def _browser(raw: str, engine: str) -> str | None:
     return browser
 
 
-def _editable_settings(draft: PresetDraft, engine: str) -> LaunchConfig:
+def _editable_settings(draft: PresetDraft, engine: str, saved: PresetDraft) -> LaunchConfig:
     tabs = _integer(draft.tabs, 1, "Default tabs")
     width = _integer(draft.width, 100, "Window width")
     height = _integer(draft.height, 100, "Window height")
@@ -219,10 +223,12 @@ def _editable_settings(draft: PresetDraft, engine: str) -> LaunchConfig:
         raise PresetInputError("Enter both window dimensions or clear both.")
     return LaunchConfig(
         default_tabs=tabs,
-        browser=_browser(draft.browser, engine),
+        browser=(saved.browser or None)
+        if draft.browser == saved.browser
+        else _browser(draft.browser, engine),
         window_width=width,
         window_height=height,
-        start_urls=[] if draft.urls.strip() == "-" else _startup_urls(draft.urls),
+        start_urls=[] if draft.urls.strip() == "-" else _startup_urls(draft.urls, saved.urls),
     )
 
 
@@ -231,7 +237,7 @@ def save_preset(paths: DataPaths, baseline: LaunchPreset, draft: PresetDraft) ->
         return PresetResult(message=_SAVE_CONFLICT, category="conflict")
     try:
         engine = baseline.inherited_engine if draft.engine == "-" else draft.engine or baseline.engine
-        edited = _editable_settings(draft, engine) if draft != baseline.draft else None
+        edited = _editable_settings(draft, engine, baseline.draft) if draft != baseline.draft else None
         if "@" in draft.proxy and redact_sensitive_data(draft.proxy) == draft.proxy:
             raise PresetInputError("Enter the real proxy credentials or leave Proxy blank.")
         for key, validate in (

@@ -119,6 +119,12 @@ def validate_url(url: str) -> None:
     _parse_url(url)
 
 
+def retains_only_saved_urls(urls: list[str], saved: list[str]) -> bool:
+    """Allow deletion without duplicating, changing or reordering surviving legacy entries."""
+    remaining = iter(saved)
+    return all(url in remaining for url in urls)
+
+
 def validate_start_urls(urls: list[str], tabs: int | None = None, *, stored: bool = False) -> None:
     if not isinstance(urls, list):
         raise ValidationError("start_urls must be a list of strings")
@@ -280,6 +286,7 @@ def validate_launch_config(
     require_browser_executable: bool = False,
     *,
     stored: bool = False,
+    previous: LaunchConfig | None = None,
 ) -> None:
     effective_engine = config.engine or profile_engine or "direct"
 
@@ -289,7 +296,8 @@ def validate_launch_config(
     if config.default_tabs is not None and config.default_tabs < 1:
         raise ValidationError("default_tabs must be at least 1")
 
-    validate_start_urls(config.start_urls, stored=stored)
+    retained = previous is not None and retains_only_saved_urls(config.start_urls, previous.start_urls)
+    validate_start_urls(config.start_urls, stored=stored or retained)
 
     if config.browser is not None:
         validate_browser(config.browser, effective_engine, require_browser_executable)

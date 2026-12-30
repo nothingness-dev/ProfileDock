@@ -275,6 +275,7 @@ class ProfileManager:
                 validate_launch_config(
                     config,
                     current.engine,
+                    previous=previous,
                     require_browser_executable=previous is None or config.browser != previous.browser,
                 )
             return config

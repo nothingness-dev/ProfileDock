@@ -148,6 +148,12 @@ def test_loads_an_unavailable_saved_executable_and_allows_clearing_it(executable
     same = presets.save_preset(paths, baseline, baseline.draft)
     assert same.preset == baseline
     result = presets.save_preset(paths, baseline, replace(baseline.draft, tabs="4"))
+    assert result.preset is not None
+    baseline = result.preset
+    assert baseline.draft.browser == str(executable) and baseline.draft.tabs == "4"
+    result = presets.save_preset(
+        paths, baseline, replace(baseline.draft, browser=str(tmp_path / "other.exe"))
+    )
     assert result.category == "invalid_input" and "existing executable" in result.message
     assert str(executable) not in result.message
     cleared = presets.save_preset(paths, baseline, presets.PresetDraft(tabs="4"))
@@ -332,3 +338,28 @@ def test_saved_settings_reach_normal_cli_tui_and_mcp_launches(preset_env, monkey
     assert direct.call_args.kwargs["browser"] == "chromium-browser"
     assert direct.call_args.kwargs["start_urls"] == ["about:blank", "https://example.test/override"]
     controller.assert_not_called()
+
+
+def test_incremental_repair_with_missing_binary(preset_env, tmp_path, executable_stub):
+    paths, manager, p = preset_env
+    path = executable_stub(tmp_path / "Gone.exe")
+    manager.update_launch_config(p, browser=str(path), locale="en-US", timezone="UTC")
+    doc = json.loads(paths.profiles_file.read_text())
+    doc["profiles"][0]["engine"] = "manual"
+    paths.profiles_file.write_text(json.dumps(doc))
+    path.unlink()
+    baseline = loaded(paths, p.id)
+    result = presets.save_preset(paths, baseline, replace(baseline.draft, locale="-"))
+    assert result.preset is not None
+    cfg = manager.get_launch_config(p.id)
+    assert cfg.locale is None and cfg.timezone == "UTC" and cfg.browser == str(path)
+
+
+def test_remove_one_legacy_url_at_a_time(preset_env):
+    paths, manager, p = preset_env
+    manager.update_launch_config(p, start_urls=["http://localhost:111/", "http://localhost:222/"])
+    paths.profiles_file.write_bytes(
+        paths.profiles_file.read_bytes().replace(b":111/", b":bad/").replace(b":222/", b":err/")
+    )
+    manager.remove_start_url(p.id, "http://localhost:bad/")
+    assert manager.get_launch_config(p.id).start_urls == ["http://localhost:err/"]
