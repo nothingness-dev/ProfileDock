@@ -54,3 +54,28 @@ def test_documented_python_requirement_matches_package_metadata():
     assert 'requires-python = ">=3.10"' in package_metadata
     assert "Python 3.10 or newer is required." in readme
     assert "Python 3.10 or newer." in installation
+
+
+def test_setup_resolves_requested_extras_in_one_install(tmp_path, monkeypatch):
+    import runpy
+    from unittest.mock import Mock
+
+    script = ROOT / "scripts" / "setup_project.py"
+    main = runpy.run_path(str(script))["main"]
+    run = Mock()
+    monkeypatch.setitem(main.__globals__, "run", run)
+    monkeypatch.setitem(main.__globals__, "__file__", str(tmp_path / "scripts" / script.name))
+    for options, expected in [
+        ([], ["-r", "requirements.txt"]),
+        (["--with-playwright"], ["-e", ".[playwright]"]),
+        (["--test", "--with-playwright"], ["-e", ".[test]"]),
+        (["--dev", "--test"], ["-c", "requirements-dev.lock", "-e", ".[dev]"]),
+    ]:
+        run.reset_mock()
+        monkeypatch.setattr(sys, "argv", [str(script), *options])
+        main()
+        commands = [c.args[0][1:] for c in run.call_args_list]
+        installs = [c[3:] for c in commands if c[:3] == ["-m", "pip", "install"] and "--upgrade" not in c]
+        assert installs == [expected]
+        assert (["-m", "playwright", "install", "chromium"] in commands) == ("--with-playwright" in options)
+        assert any(c[:2] == ["-m", "pytest"] for c in commands) == ("--test" in options)

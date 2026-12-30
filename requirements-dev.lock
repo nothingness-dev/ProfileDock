@@ -1,5 +1,5 @@
-# Reproducible development lockfile for ProfileDock (Base + Test + Playwright + Interactive).
-# Install order: requirements.txt first (-e ., the package itself), then this file.
+# Reference development pins on Python 3.12 for ProfileDock (Base + Test + Playwright + Interactive).
+# Use -c with the editable dev extra. requirements.txt remains the minimal installation.
 # This file pins tooling and extras only, never the package itself.
 # psutil (metrics extra) is intentionally unpinned: optional acceleration with a
 # platform-native fallback (see pyproject [project.optional-dependencies] metrics).
@@ -8,7 +8,10 @@
 #     --hash=sha256:dc096730c87af6cab1b171c9d532be840741ff5d459015e7f6947bd7d7e54931
 annotated-doc==0.0.5
 ast-serialize==0.8.0
+build==1.6.1
 colorama==0.4.6
+coverage==7.18.1; python_version >= "3.11"
+coverage>=7.6; python_version < "3.11"
 cryptography==46.0.5
 execnet==2.1.2
 greenlet==3.5.5
@@ -27,6 +30,7 @@ playwright==1.64.0
 pluggy==1.6.0
 pyee==13.0.1
 Pygments==2.20.0
+pyproject_hooks==1.3.3
 pytest==9.1.1
 pytest-asyncio==1.4.0
 pytest-timeout==2.4.0

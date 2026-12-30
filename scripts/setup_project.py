@@ -32,16 +32,19 @@ def main() -> None:
         python = virtual_environment / "bin" / "python"
 
     run([str(python), "-m", "pip", "install", "--upgrade", "pip"], root, environment)
-    run([str(python), "-m", "pip", "install", "-r", "requirements.txt"], root, environment)
+    install = [str(python), "-m", "pip", "install"]
     if args.dev:
-        run([str(python), "-m", "pip", "install", "-r", "requirements-dev.lock"], root, environment)
+        install.extend(["-c", "requirements-dev.lock", "-e", ".[dev]"])
+    elif args.test:
+        install.extend(["-e", ".[test]"])
     elif args.with_playwright:
-        run([str(python), "-m", "pip", "install", "-e", ".[playwright]"], root, environment)
+        install.extend(["-e", ".[playwright]"])
+    else:
+        install.extend(["-r", "requirements.txt"])
+    run(install, root, environment)
     if args.with_playwright:
         run([str(python), "-m", "playwright", "install", "chromium"], root, environment)
     if args.test:
-        if not args.dev:
-            run([str(python), "-m", "pip", "install", "-e", ".[test]"], root, environment)
         run([str(python), "-m", "pytest", "-p", "no:cacheprovider"], root, environment)
 
 

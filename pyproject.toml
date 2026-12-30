@@ -42,6 +42,8 @@ dev = [
     "textual>=6.0",
     "ruff>=0.16",
     "mypy>=1.19",
+    "coverage>=7.6",
+    "build>=1.2",
 ]
 
 
@@ -61,6 +63,7 @@ timeout = 120
 addopts = "--basetemp=.tmp/pytest --cache-clear"
 cache_dir = ".tmp/pytest-cache"
 markers = [
+    "system_browser: uses PROFILEDOCK_TEST_MANUAL_BROWSER instead of Playwright",
     "browser: end-to-end tests that launch a real Chromium or Chrome process",
 ]
 
@@ -118,3 +121,10 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = "psutil.*"
 ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["profiledock"]
+
+[tool.coverage.report]
+skip_empty = true

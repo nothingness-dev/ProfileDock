@@ -13,3 +13,10 @@ profiles/
 # local transient tooling directories
 .manual-tmp/
 /tmp*/
+
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+build/
+dist/
