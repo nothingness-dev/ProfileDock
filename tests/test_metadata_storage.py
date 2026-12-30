@@ -282,14 +282,16 @@ class TestTransientReadErrors:
         doc = MetadataDocument(schema_version=METADATA_SCHEMA_VERSION, profiles=[profile])
         save_metadata(doc, metadata_path, profiles_dir)
 
-        real_read_text = Path.read_text
+        from profiledock import storage
+
+        real_read_text = storage.read_document
 
         def locked_read(path_self, *args, **kwargs):
             if path_self == metadata_path:
                 raise OSError("simulated AV lock")
             return real_read_text(path_self, *args, **kwargs)
 
-        with patch.object(Path, "read_text", autospec=True, side_effect=locked_read):
+        with patch("profiledock.storage.read_document", autospec=True, side_effect=locked_read):
             with pytest.raises(MetadataUnreadableError):
                 load_metadata_with_recovery(metadata_path)
 
@@ -316,7 +318,7 @@ class TestTransientReadErrors:
         target = tmp_path / "metadata" / "profiles.json"
         target.parent.mkdir(parents=True)
         target.write_text("{}", encoding="utf-8")
-        with patch.object(Path, "read_text", autospec=True, side_effect=OSError("disk error")):
+        with patch("profiledock.storage.read_document", autospec=True, side_effect=OSError("disk error")):
             with pytest.raises(MetadataUnreadableError):
                 load_metadata(target)
 
