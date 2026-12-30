@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from ..data_root import _is_link
@@ -94,7 +95,7 @@ def get_status(
 
     path = state_path(data_dir, runtime_dir)
     err = error_path(data_dir, runtime_dir)
-    if path.exists():
+    if os.path.lexists(path):
         if effective and (_is_link(path) or _is_link(path.parent)):
             return "error"
         state = _read_state(path)
@@ -231,7 +232,7 @@ def is_active_for_mutation(
     path = state_path(data_dir, runtime_dir)
     state = _read_state(path)
     if not state:
-        return path.exists()
+        return os.path.lexists(path)
     profile_id = Path(data_dir).parent.name
     state = (
         _upgrade_legacy_state(path, state, profile_id, persist=False)
@@ -282,7 +283,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
     if path.exists() and not initial_state:
         raise ProfileRunningError(
             "profile running state is invalid; refusing to remove ambiguous state. "
-            "Run 'profiledock doctor --repair' to clean up unreadable state files."
+            "Run 'profiledock doctor --repair' for diagnostics and verify session ownership."
         )
     if initial_state:
         initial_state = _upgrade_legacy_state(path, initial_state, Path(data_dir).parent.name)

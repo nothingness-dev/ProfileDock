@@ -131,6 +131,13 @@ def check_metadata_schema(root: Path) -> DiagnosticCheck:
             doc = MetadataDocument.from_dict(migrate_metadata_value(data))
             profiles_dir = paths.profiles_dir
             validate_metadata_document(doc.profiles, profiles_dir)
+            if len({profile_name_key(p.name) for p in doc.profiles}) != len(doc.profiles):
+                return DiagnosticCheck(
+                    id=check_id,
+                    status=STATUS_WARNING,
+                    summary="Multiple display names share the same normalized name.",
+                    action="Review profiles and rename conflicting entries by full ID.",
+                )
             return DiagnosticCheck(
                 id=check_id,
                 status=STATUS_OK,
@@ -491,7 +498,7 @@ def check_stale_running_state(root: Path) -> tuple[DiagnosticCheck, list[Path]]:
     for running_json in runtime_dir.glob("*/running.json"):
         data_dir = paths.profiles_dir / running_json.parent.name / "browser-data"
         if state_file_is_unreadable(running_json):
-            stale_files.append(running_json)
+            ambiguous_files.append(running_json)
             continue
         status = get_status(str(data_dir), clean_stale=False, runtime_dir=running_json.parent)
         if status == "error":
@@ -887,11 +894,25 @@ def repair_environment(
         cleaned = 0
         for path in stale_files:
             try:
-                ensure_within_root(path, paths.root)
-                path.unlink(missing_ok=True)
+                state_identity = path.lstat()
+                data_dir = paths.profiles_dir / path.parent.name / "browser-data"
+                if is_active_for_mutation(str(data_dir), runtime_dir=path.parent, read_only=True):
+                    continue
+                verify_owned_path(path, paths.root, state_identity)
+                if path.lstat().st_mtime_ns != state_identity.st_mtime_ns:
+                    continue
+                path.unlink()
                 cleaned += 1
-            except OSError:
-                pass
+            except (OSError, DataRootError):
+                continue
+        if cleaned < len(stale_files):
+            repairs.append(
+                DiagnosticCheck(
+                    id="repair_stale_running_state",
+                    status=STATUS_WARNING,
+                    summary="Some runtime files changed or could not be removed. Recheck session ownership.",
+                )
+            )
         if cleaned > 0:
             repairs.append(
                 DiagnosticCheck(

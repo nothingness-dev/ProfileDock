@@ -105,7 +105,8 @@ def start_controller(
     urls = list(start_urls or [])
     if state_file_is_unreadable(path):
         raise ProfileRunningError(
-            "profile runtime state file is unreadable; run 'profiledock doctor --repair' to clean it up"
+            "Unreadable runtime state. Run 'profiledock doctor --repair' for diagnostics. "
+            "Verify browser ownership manually before removing any files."
         )
     if _is_running_impl(data_dir, runtime_dir):
         raise ProfileRunningError("profile is already running")

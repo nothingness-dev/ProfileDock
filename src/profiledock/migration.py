@@ -145,8 +145,8 @@ def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[P
     try:
         data = json.loads(metadata_bytes.decode("utf-8"))
         profiles = MetadataDocument.from_dict(migrate_metadata_value(data)).profiles
-    except (ValueError, RecursionError) as exc:
-        raise MigrationError(f"source metadata corrupted: {exc}") from exc
+    except (ValueError, RecursionError):
+        raise MigrationError("source metadata corrupted") from None
     normalized = []
     names: set[str] = set()
     for profile in profiles:
@@ -429,7 +429,10 @@ def migrate_project(
             profiles_by_name.setdefault(profile_name_key(existing_profile.name), []).append(existing_profile)
         to_migrate: list[Profile] = []
 
+        portable_ids = {key.casefold() for key in profiles_by_id}
         for profile in source_profiles:
+            if profile.id not in profiles_by_id and profile.id.casefold() in portable_ids:
+                raise ConflictError("destination profile ID differs only by case")
             existing_by_id = profiles_by_id.get(profile.id)
             if existing_by_id is not None:
                 conflicting_names = [

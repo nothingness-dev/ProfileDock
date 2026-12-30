@@ -342,7 +342,7 @@ def test_check_stale_running_state(tmp_path):
     assert stale_files == []
 
 
-def test_check_stale_running_state_unreadable_file_is_cleanable(tmp_path):
+def test_check_stale_running_state_unreadable_file_requires_review(tmp_path):
     layout = paths(tmp_path)
     p1_dir = layout.runtime_dir / "p1"
     p1_dir.mkdir(parents=True)
@@ -351,12 +351,11 @@ def test_check_stale_running_state_unreadable_file_is_cleanable(tmp_path):
 
     chk, stale_files = check_stale_running_state(tmp_path)
     assert chk.status == STATUS_WARNING
-    assert "ambiguous" not in chk.summary
-    assert stale_files == [running_json]
-
+    assert "ambiguous" in chk.summary
+    assert stale_files == []
     repairs = repair_environment(tmp_path)
-    assert any("unreadable" in r.summary or "stale" in r.summary for r in repairs)
-    assert not running_json.exists()
+    assert not any(r.id == "repair_stale_running_state" and r.status == STATUS_OK for r in repairs)
+    assert running_json.read_bytes() == b"{broken json"
 
 
 def test_check_stale_running_state_future_version_file_stays_ambiguous(tmp_path):

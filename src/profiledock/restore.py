@@ -592,8 +592,11 @@ def _restore_stream(
         to_restore: list[dict[str, Any]] = []
         skipped: list[RestoreProfileResult] = []
 
+        portable_ids = {key.casefold() for key in current_id_map}
         for prof in profiles_data:
             pid = prof["id"]
+            if pid not in current_id_map and pid.casefold() in portable_ids:
+                raise RestoreConflictError("destination profile ID differs only by case")
             pname = prof["name"]
             pengine = prof.get("engine")
             try:

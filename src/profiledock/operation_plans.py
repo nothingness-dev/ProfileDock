@@ -199,8 +199,11 @@ def plan_restore(
         notes=["Archive paths, sizes, and SHA-256 checksums verified without extraction."],
         archive_digest=sha256(json.dumps(archived, sort_keys=True).encode("utf-8")).hexdigest(),
     )
+    portable_ids = {key.casefold() for key in by_id}
     for item in archived:
         pid, name = item["id"], item["name"]
+        if pid not in by_id and pid.casefold() in portable_ids:
+            plan.blockers.append("destination profile ID differs only by case")
         root, runtime = _destination(paths, pid)
         if root.exists():
             ensure_tree_safe(root, paths.root)
@@ -266,7 +269,10 @@ def plan_migration(paths: DataPaths, source: Path, remove_source: bool = False) 
     by_id = {profile.id: profile for profile in profiles}
     if list(paths.profiles_dir.glob(".m-*")):
         plan.blockers.append("incomplete destination migration exists")
+    portable_ids = {key.casefold() for key in by_id}
     for profile in incoming:
+        if profile.id not in by_id and profile.id.casefold() in portable_ids:
+            plan.blockers.append("destination profile ID differs only by case")
         if _source_profile_running(layout, profile.id, read_only=True):
             plan.blockers.append(
                 f"source profile '{profile.name}' ({profile.id}) has active or ambiguous runtime state"
