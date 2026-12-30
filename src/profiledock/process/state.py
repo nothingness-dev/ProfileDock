@@ -10,6 +10,7 @@ from uuid import uuid4
 from ..fsops import replace_with_retry as _replace_with_retry
 from ..fsops import write_all as _write_all
 from ..redaction import redact_sensitive_data
+from ..structured_io import STATE_LIMIT, read_document
 
 _MAX_ERROR_BYTES = 4096
 RUNNING_STATE_PROTOCOL_VERSION = 2
@@ -118,7 +119,10 @@ def _atomic_private_bytes(path: Path, payload: bytes) -> None:
 
 
 def _atomic_private_json(path: Path, value: dict[str, Any]) -> None:
-    _atomic_private_bytes(path, json.dumps(value).encode("utf-8"))
+    payload = json.dumps(value).encode("utf-8")
+    if len(payload) > STATE_LIMIT:
+        raise OSError("runtime record exceeds size limit")
+    _atomic_private_bytes(path, payload)
 
 
 StateDict = dict[str, Any]
@@ -329,20 +333,20 @@ def _write_error(
 
 def _read_error(path: Path) -> StateDict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
         if isinstance(data, dict) and "error_type" in data:
             return data
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         pass
     return None
 
 
 def _read_state(path: Path) -> StateDict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
         if isinstance(data, dict):
             return data
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         pass
     return None
 
@@ -356,6 +360,6 @@ def _unlink_quietly(path: Path) -> None:
 
 def state_file_is_unreadable(state_file: Path) -> bool:
 
-    if not state_file.is_file():
+    if not os.path.lexists(state_file):
         return False
     return not isinstance(_read_state(state_file), dict)

@@ -25,6 +25,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
+from .structured_io import STATE_LIMIT, read_document
 from .validation import ValidationError, profile_name_key, validate_metadata_document, validate_stored_tags
 
 
@@ -143,7 +144,7 @@ def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[P
     try:
         data = json.loads(metadata_bytes.decode("utf-8"))
         profiles = MetadataDocument.from_dict(migrate_metadata_value(data)).profiles
-    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError, ValueError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise MigrationError(f"source metadata corrupted: {exc}") from exc
     normalized = []
     names: set[str] = set()
@@ -213,9 +214,11 @@ def _source_profile_running(layout: SourceLayout, profile_id: str, *, read_only:
         if active:
             return True
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, TypeError):
+            state = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError, TypeError, RecursionError):
+            return True
         if not isinstance(state, dict):
             continue
         for field in ("controller_pid", "pid", "launcher_pid"):
@@ -385,7 +388,7 @@ def migrate_project(
     if _paths_overlap(layout.root, destination_root):
         raise MigrationError("source and destination projects cannot overlap")
     try:
-        metadata_snapshot = layout.metadata_file.read_bytes()
+        metadata_snapshot = read_document(layout.metadata_file)
         source_profiles = _load_source_profiles(layout, metadata_snapshot)
         _check_running_profiles(layout, source_profiles)
         if remove_source:
@@ -488,7 +491,7 @@ def migrate_project(
                     raise MigrationError(f"verification failed after copying data for {profile.id}")
 
             _check_running_profiles(layout, source_profiles)
-            if layout.metadata_file.read_bytes() != metadata_snapshot:
+            if read_document(layout.metadata_file) != metadata_snapshot:
                 raise MigrationError("source metadata changed during migration")
             for profile in source_profiles:
                 if _directory_manifest(Path(profile.data_dir)) != manifests[profile.id]:
@@ -549,7 +552,7 @@ def migrate_project(
             # Acquire both locks in stable order for the final destructive step.
             first, second = sorted((layout.metadata_file, destination_metadata))
             with metadata_lock(first), metadata_lock(second):
-                if layout.metadata_file.read_bytes() != metadata_snapshot:
+                if read_document(layout.metadata_file) != metadata_snapshot:
                     raise MigrationError("source metadata changed before removal")
                 current = {p.id: p for p in load_metadata(destination_metadata).profiles}
                 for profile in source_profiles:

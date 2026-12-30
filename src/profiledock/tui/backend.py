@@ -367,11 +367,9 @@ def read_runtime_state(paths: DataPaths, profile: Profile) -> dict[str, Any] | N
         state_file = state_path(profile.data_dir, paths.runtime_dir / profile.id)
     except ValueError:
         return None
-    try:
-        data = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return None
-    return data if isinstance(data, dict) else None
+    from ..process.state import _read_state
+
+    return _read_state(state_file)
 
 
 def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:

@@ -42,6 +42,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
+from .structured_io import read_document
 from .validation import ValidationError, profile_name_key, validate_metadata_document
 from .version import __version__
 
@@ -928,92 +929,66 @@ def repair_environment(
 
     profiles_file = paths.profiles_file
     backup_file = paths.backup_file
-    primary_bad = False
-    if profiles_file.exists():
+    if os.path.lexists(profiles_file) or backup_file.exists():
         try:
-            data = _read_json_file(profiles_file)
-            if _is_bare_array(data):
-                profiles = _load_profiles_from_bare_array(data)
-                validate_metadata_document(profiles, profiles_dir)
-                if not profiles_are_stopped(profiles):
-                    raise StorageError("cannot repair metadata while a profile is active")
-                with metadata_lock(profiles_file):
-                    _backup_metadata(profiles_file, backup_file, paths.root)
-                    doc = MetadataDocument(schema_version=METADATA_SCHEMA_VERSION, profiles=profiles)
-                    _atomic_write(
-                        profiles_file,
-                        json.dumps(doc.to_dict(), indent=2) + "\n",
-                        paths.root,
-                    )
-                repairs.append(
-                    DiagnosticCheck(
-                        id="repair_metadata_migration",
-                        status=STATUS_OK,
-                        summary=f"Migrated legacy bare-array metadata to schema_version {METADATA_SCHEMA_VERSION}.",
-                    )
-                )
-            elif _is_versioned_document(data):
-                doc = MetadataDocument.from_dict(migrate_metadata_value(data))
-                validate_metadata_document(doc.profiles, profiles_dir)
-            else:
-                primary_bad = True
-        except Exception:
-            primary_bad = True
-    elif backup_file.exists():
-        primary_bad = True
-
-    if primary_bad and backup_file.exists():
-        try:
-            data = _read_json_file(backup_file)
-            if _is_versioned_document(data):
-                doc = MetadataDocument.from_dict(migrate_metadata_value(data))
-                validate_metadata_document(doc.profiles, profiles_dir)
-                if not profiles_are_stopped(doc.profiles):
-                    raise StorageError("cannot repair metadata while a profile is active")
-                with metadata_lock(profiles_file):
-                    corrupt_primary = profiles_file.with_name(f".{profiles_file.name}.corrupt-{uuid4().hex}")
+            with metadata_lock(profiles_file):
+                original = read_document(profiles_file) if os.path.lexists(profiles_file) else None
+                recover = original is None
+                legacy = False
+                if original is not None:
                     try:
-                        _atomic_write(corrupt_primary, profiles_file.read_text(encoding="utf-8"), paths.root)
-                    except OSError:
-                        pass
-                    _atomic_write(
-                        profiles_file,
-                        json.dumps(doc.to_dict(), indent=2) + "\n",
-                        paths.root,
+                        data = _read_json_file(profiles_file)
+                        legacy = _is_bare_array(data)
+                        doc = MetadataDocument.from_dict(migrate_metadata_value(data))
+                        validate_metadata_document(doc.profiles, profiles_dir)
+                    except (MetadataCorruptedError, ValueError) as exc:
+                        if str(exc).startswith(
+                            (
+                                "unsupported metadata schema version",
+                                "unsupported launch config schema version",
+                            )
+                        ):
+                            raise StorageError("unsupported schema") from None
+                        recover = True
+                if recover:
+                    candidate = read_document(backup_file)
+                    doc = MetadataDocument.from_dict(migrate_metadata_value(_read_json_file(backup_file)))
+                    validate_metadata_document(doc.profiles, profiles_dir)
+                if recover or legacy:
+                    if not profiles_are_stopped(doc.profiles):
+                        return repairs
+                    if recover and candidate != read_document(backup_file):
+                        raise StorageError("backup changed")
+                    current = read_document(profiles_file) if os.path.lexists(profiles_file) else None
+                    if original != current:
+                        raise StorageError("primary changed")
+                    if recover and original is not None:
+                        corrupt_primary = profiles_file.with_name(
+                            f".{profiles_file.name}.corrupt-{uuid4().hex}"
+                        )
+                        _atomic_write(corrupt_primary, original, paths.root)
+                    elif not recover:
+                        _backup_metadata(profiles_file, backup_file, paths.root)
+                    _atomic_write(profiles_file, json.dumps(doc.to_dict(), indent=2) + "\n", paths.root)
+                    if load_metadata(profiles_file) != doc:
+                        raise StorageError("verification failed")
+                    repairs.append(
+                        DiagnosticCheck(
+                            id="repair_metadata_recovery" if recover else "repair_metadata_migration",
+                            status=STATUS_OK,
+                            summary="Recovered valid metadata from profiles.json.bak backup."
+                            if recover
+                            else "Migrated legacy bare-array metadata.",
+                        )
                     )
-                repairs.append(
-                    DiagnosticCheck(
-                        id="repair_metadata_recovery",
-                        status=STATUS_OK,
-                        summary="Recovered valid metadata from profiles.json.bak backup.",
-                    )
+        except (OSError, StorageError, ValueError, RecursionError):
+            repairs.append(
+                DiagnosticCheck(
+                    id="repair_metadata_blocked",
+                    status=STATUS_WARNING,
+                    summary="Metadata repair could not be verified. Preserve both files and check schema, permissions and active sessions.",
                 )
-            elif _is_bare_array(data):
-                profiles = _load_profiles_from_bare_array(data)
-                validate_metadata_document(profiles, profiles_dir)
-                if not profiles_are_stopped(profiles):
-                    raise StorageError("cannot repair metadata while a profile is active")
-                with metadata_lock(profiles_file):
-                    corrupt_primary = profiles_file.with_name(f".{profiles_file.name}.corrupt-{uuid4().hex}")
-                    try:
-                        _atomic_write(corrupt_primary, profiles_file.read_text(encoding="utf-8"), paths.root)
-                    except OSError:
-                        pass
-                    doc = MetadataDocument(schema_version=METADATA_SCHEMA_VERSION, profiles=profiles)
-                    _atomic_write(
-                        profiles_file,
-                        json.dumps(doc.to_dict(), indent=2) + "\n",
-                        paths.root,
-                    )
-                repairs.append(
-                    DiagnosticCheck(
-                        id="repair_metadata_recovery",
-                        status=STATUS_OK,
-                        summary="Recovered and migrated valid metadata from profiles.json.bak backup.",
-                    )
-                )
-        except Exception:
-            pass
+            )
 
     if profiles_file.exists():
         validated_doc: MetadataDocument | None = None

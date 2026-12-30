@@ -18,6 +18,7 @@ from .models import Profile, ProfileIdentity
 from .process_manager import is_active_for_mutation
 from .profile_manager import resolve_profile
 from .profile_reader import load_profiles_read_only
+from .structured_io import read_document
 from .validation import profile_name_key
 
 
@@ -258,7 +259,7 @@ def plan_migration(paths: DataPaths, source: Path, remove_source: bool = False) 
     layout = _detect_source_layout(source)
     if _paths_overlap(layout.root, paths.root):
         raise ValueError("source and destination projects cannot overlap")
-    incoming = _load_source_profiles(layout, layout.metadata_file.read_bytes())
+    incoming = _load_source_profiles(layout, read_document(layout.metadata_file))
     if remove_source:
         _validate_removal_scope(layout, incoming)
     plan = OperationPlan("migrate")

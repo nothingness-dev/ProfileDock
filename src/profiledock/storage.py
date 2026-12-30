@@ -20,6 +20,7 @@ from .models import (
     ProfileIdentity,
     migrate_metadata_value,
 )
+from .structured_io import METADATA_LIMIT, read_document
 from .validation import (
     ValidationError,
     validate_launch_change,
@@ -148,12 +149,14 @@ def metadata_lock(metadata_path: str | Path, timeout: float = 5.0) -> Generator[
 
 def _read_json_file(path: Path) -> Any:
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_document(path).decode("utf-8")
         return json.loads(raw)
     except OSError as exc:
         raise MetadataUnreadableError(f"could not read {path}: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise MetadataCorruptedError(f"could not parse {path}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise MetadataCorruptedError("metadata contains invalid UTF-8") from None
+    except (ValueError, RecursionError):
+        raise MetadataCorruptedError("could not parse metadata JSON") from None
 
 
 def _is_bare_array(data: object) -> bool:
@@ -170,7 +173,10 @@ def _profile_root_for_metadata(path: Path) -> Path:
     return path.parent / "profiles"
 
 
-def _atomic_write(path: Path, content: str, root: Path | None = None) -> None:
+def _atomic_write(path: Path, content: str | bytes, root: Path | None = None) -> None:
+    payload = content if isinstance(content, bytes) else content.encode("utf-8")
+    if len(payload) > METADATA_LIMIT:
+        raise StorageError("metadata exceeds size limit")
     if root is None:
         root = _metadata_root(path)
     try:
@@ -184,7 +190,7 @@ def _atomic_write(path: Path, content: str, root: Path | None = None) -> None:
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(str(tmp_path), flags, 0o600)
-        _write_all(fd, content.encode("utf-8"))
+        _write_all(fd, payload)
         os.fsync(fd)
         os.close(fd)
         fd = None
@@ -231,7 +237,7 @@ def _backup_metadata(
     if path.exists():
         try:
             backup_path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(backup_path, path.read_text(encoding="utf-8"), root)
+            _atomic_write(backup_path, read_document(path), root)
         except (OSError, StorageError) as exc:
             raise StorageError(f"could not backup {path}: {exc}") from exc
 
@@ -242,7 +248,7 @@ def _load_profiles_from_bare_array(data: list[dict[str, Any]]) -> list[Profile]:
 
 def load_metadata(path: str | Path = "profiles.json") -> MetadataDocument:
     path = Path(path)
-    if not path.exists():
+    if not os.path.lexists(path):
         return MetadataDocument(schema_version=METADATA_SCHEMA_VERSION, profiles=[])
     data = _read_json_file(path)
     try:
@@ -262,7 +268,7 @@ def _migrate_metadata_unlocked(
     path = Path(path)
     profile_root = Path(profile_root)
     root = _validate_metadata_paths(path, profile_root, backup_path)
-    if not path.exists():
+    if not os.path.lexists(path):
         return MetadataDocument(schema_version=METADATA_SCHEMA_VERSION, profiles=[])
     data = _read_json_file(path)
     try:
