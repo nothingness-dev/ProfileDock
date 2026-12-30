@@ -62,7 +62,10 @@ class CookieDeletion:
     created_at: str
     data_dir: str
     scope: CookieScope
+    runtime: str | None = None
 
     @classmethod
-    def for_profile(cls, root: Path, profile: Profile, scope: CookieScope) -> CookieDeletion:
-        return cls(root, profile.id, profile.name, profile.created_at, profile.data_dir, scope)
+    def for_profile(
+        cls, root: Path, profile: Profile, scope: CookieScope, runtime: str | None = None
+    ) -> CookieDeletion:
+        return cls(root, profile.id, profile.name, profile.created_at, profile.data_dir, scope, runtime)

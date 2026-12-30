@@ -767,6 +767,19 @@ deletion targets. Partitioned-cookie deletion is refused before any deletion.
 `--redact-values`, and non-JSON `--format` values.
 Human output reports the deletion count and remaining jar size; `--json`
 emits `{"deleted": N, "total_cookies": M}` in the normal CLI envelope.
+When both input and output are terminals, a matching `--clear` asks for
+confirmation unless JSON or non-interactive mode is selected. Declining
+leaves the cookies intact. Reading the selection may already have started a
+stopped Playwright profile. A changed profile or session requires a fresh
+review. Textual confirms the selected domains or requires typing DELETE ALL.
+
+For scripts, `--clear` remains the explicit destructive request. Piping input
+alone never initiates deletion. Omit unused MCP filters. Supplying an empty
+`entries` or `urls` array to `profile_cookies_delete` is rejected before
+browser dispatch. For URL-only deletion pass just `urls`. Requiring a new
+confirmation flag for unattended clears would break existing scripts such as
+`profiledock cookies Work --clear --json` and is deferred.
+
 Export a backup first: deletion is not transactional and a browser error can
 leave a partially deleted jar.
 

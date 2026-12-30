@@ -1,23 +1,22 @@
 import json
-import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import typer
 
 from ..cli_support import emit_json, fail, fail_exception, selected_paths
-from ..data_root import _is_link
 from ..engine import allow_headless_start
-from ..fsops import replace_with_retry, write_all, write_private_json
+from ..fsops import write_private_json
+from ..fsops import write_private_text as _write_private_text
 from ..launch_service import identity_preset_kwargs as _identity_preset_kwargs
 from ..process_manager import (
     BrowserLaunchError,
     ProfileRunningError,
 )
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
-from ..redaction import display_url
+from ..redaction import display_url, terminal_text
 from ..storage import StorageError
 from ..validation import ValidationError, capture_stem, validate_cookie_url_filter, validate_url
 
@@ -101,7 +100,7 @@ def _parse_cookie_file(raw: str, source: Path) -> list[dict[str, Any]]:
         try:
             expires_int = int(expires)
         except ValueError as exc:
-            raise ValueError(f"malformed cookie entry at line {line_no}: invalid expiry {expires!r}") from exc
+            raise ValueError(f"malformed cookie entry at line {line_no}: invalid expiry") from exc
 
         cookies.append(
             {
@@ -134,26 +133,6 @@ def _cookies_to_netscape(cookies: list[dict[str, Any]]) -> list[str]:
             raise ValueError("cookie fields cannot contain tabs or newlines in Netscape format")
         lines.append("\t".join(str(field) for field in fields))
     return lines
-
-
-def _write_private_text(path: Path, text: str) -> None:
-
-    target = path.expanduser().absolute()
-    if _is_link(target) or (target.exists() and not target.is_file()):
-        raise OSError(f"unsafe output target: {target}")
-    temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    try:
-        fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            write_all(fd, text.encode("utf-8"))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        replace_with_retry(temporary, target)
-    except OSError as exc:
-        raise OSError(f"cannot write '{target}': {exc.strerror or exc}") from exc
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def list_tabs_command(
@@ -743,8 +722,14 @@ def _delete_cookies(
         fail("cookie domain filters must be non-empty")
     try:
         profile = _get_manager().resolve(profile_id)
+        from ..cli_support import _non_interactive
+        from ..process.ipc import CookieSession
+
+        runtime = runtime_path(profile)
+        session = CookieSession()
         live = send_controller_command(
             profile.data_dir,
+            cookie_session=session,
             cmd="cookies",
             args={"urls": url} if url is not None else {},
             runtime_dir=runtime_path(profile),
@@ -754,6 +739,22 @@ def _delete_cookies(
         matches = _apply_cookie_filters(live.get("cookies", []), domains=domain, session_only=False)
         if any(cookie.get("partitionKey") for cookie in matches):
             fail("partitioned cookie deletion is not supported; no cookies were deleted")
+        if any(
+            not isinstance(c.get(k), str) or not c[k] for c in matches for k in ("name", "domain", "path")
+        ):
+            fail("Incomplete cookie identity. No cookies deleted.")
+        if (
+            matches
+            and not json_output
+            and not _non_interactive.get()
+            and sys.stdin.isatty()
+            and sys.stdout.isatty()
+        ):
+            scope = f"{len(matches)} matching cookies" if url or domain else "ALL cookies"
+            if not typer.confirm(f"Delete {scope} from {terminal_text(profile.name)} ({profile.id})?"):
+                raise typer.Exit(1)
+        if _get_manager().resolve(profile_id) != profile or runtime_path(profile) != runtime:
+            fail("Profile changed. Review cookie deletion again.")
         entries = [
             {"name": cookie["name"], "domain": cookie["domain"], "path": cookie["path"]} for cookie in matches
         ]
@@ -761,8 +762,9 @@ def _delete_cookies(
             profile.data_dir,
             cmd="delete_cookies",
             args={"delete_cookies": entries},
-            runtime_dir=runtime_path(profile),
-            auto_start_headless=allow_headless_start(profile, runtime_path(profile)),
+            runtime_dir=runtime,
+            cookie_session=session,
+            auto_start_headless=False,
             **_identity_preset_kwargs(profile),
         )
     except (
@@ -780,7 +782,7 @@ def _delete_cookies(
     if json_output:
         emit_json("cookies", {"deleted": deleted, "total_cookies": total})
         return
-    typer.echo(f"Deleted {deleted} cookie(s) from '{profile.name}' (jar now holds {total}).")
+    typer.echo(f"Deleted {deleted} cookie(s) from '{terminal_text(profile.name)}' (jar now holds {total}).")
 
 
 def _import_cookies(profile_id: str, load_file: Path, *, json_output: bool) -> None:
@@ -824,4 +826,4 @@ def _import_cookies(profile_id: str, load_file: Path, *, json_output: bool) -> N
             {"output_file": str(source.absolute()), "count": added, "loaded": added, "total_cookies": total},
         )
         return
-    typer.echo(f"Imported {added} cookie(s) into '{profile.name}' (jar now holds {total}).")
+    typer.echo(f"Imported {added} cookie(s) into '{terminal_text(profile.name)}' (jar now holds {total}).")

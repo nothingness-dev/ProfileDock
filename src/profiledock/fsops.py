@@ -92,11 +92,24 @@ def cleanup_staging_file(path: Path, identity: os.stat_result | None) -> None:
 
 
 def write_private_json(path: Path, value: Any) -> None:
+    write_private_text(path, json.dumps(value, indent=2) + "\n", kind="JSON")
+
+
+def _output_snapshot(target: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def write_private_text(path: Path, text: str, *, kind: str = "text") -> None:
     target = path.expanduser().absolute()
+    original = _output_snapshot(target)
     if _is_link(target) or (target.exists() and not target.is_file()):
-        raise OSError(f"unsafe JSON output target: {target}")
+        raise OSError(f"unsafe {kind} output target: {target}")
     temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    payload = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    payload = text.encode("utf-8")
     identity = None
     fd: int | None = None
     try:
@@ -107,6 +120,8 @@ def write_private_json(path: Path, value: Any) -> None:
         os.close(fd)
         fd = None
         verify_staging_file(temporary, identity)
+        if _is_link(target) or _output_snapshot(target) != original:
+            raise OSError("output target changed while writing")
         replace_with_retry(temporary, target)
         identity = None
     except OSError as exc:

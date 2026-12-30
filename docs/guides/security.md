@@ -57,3 +57,21 @@ Logs may contain profile IDs, engine names, paths, timestamps, and diagnostic de
 ProfileDock does not provide encryption at rest, sandbox the browser, protect against websites or malicious extensions, isolate network identity, hide activity from the operating system, defend against administrators, or protect against a fully compromised same-account process.
 
 The detailed threat-by-threat analysis is in the [threat model](../reference/threat-model.md).
+
+## Local output and diagnostic boundaries
+
+- Explicit cookie exports contain credentials unless values are redacted.
+  Both JSON and Netscape file exports stage private data next to the target.
+  An existing ordinary file may be replaced. Changes detected during staging
+  abort publication. Use a private, trusted directory and separate filenames
+  for concurrent runs. The last filesystem check and rename are separate
+  operations. Windows access also depends on the directory ACL.
+- Automatic screenshot and PDF filenames fall back to the profile ID when
+  the display name would introduce paths or unsafe filename characters.
+  Display escaping in CLI errors and tables does not rename profiles or
+  change JSON selectors.
+- A literal passphrase in a command can appear in process listings and shell
+  history even if diagnostics mask it. Use a protected secret source for
+  `PROFILEDOCK_BACKUP_PASSPHRASE` and limit its lifetime and inheritance.
+  Never paste a secret into a diagnostic report. Compression alone provides
+  no encryption.

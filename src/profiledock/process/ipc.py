@@ -132,6 +132,29 @@ def _checked_tab_reply(cmd: str, result: dict[str, Any]) -> dict[str, Any]:
     raise TabCommandError(TAB_LIST_FAILED if cmd == SELECTABLE_TABS else TAB_ACTION_FAILED)
 
 
+class CookieSession:
+    """Bind the two calls of a filtered clear to one authenticated runtime."""
+
+    def __init__(self, initial: str | None = None, *, check_initial: bool = False) -> None:
+        self.initial = initial
+        self.check_initial = check_initial
+        self._scope: str | None = None
+
+    @staticmethod
+    def identity(state: dict[str, Any] | None) -> str | None:
+        if state is None:
+            return None
+        return tab_scope("cookies", json.dumps(state, sort_keys=True))
+
+    def check(self, cmd: str, scope: str) -> None:
+        if cmd == "cookies" and self._scope is None:
+            self._scope = scope
+        elif cmd != "delete_cookies" or self._scope != scope:
+            raise ProfileRunningError("Browser session changed. Review cookie deletion again.")
+        else:
+            self._scope = None
+
+
 def send_controller_command(
     data_dir: str,
     cmd: str,
@@ -144,6 +167,7 @@ def send_controller_command(
     locale: str | None = None,
     timezone: str | None = None,
     launch_profile: Profile | None = None,
+    cookie_session: CookieSession | None = None,
 ) -> dict[str, Any]:
     """Send a command to a Playwright controller, auto-starting headlessly if stopped.
 
@@ -159,11 +183,26 @@ def send_controller_command(
 
     deadline = channel.operation_end(timeout)
     _encode_controller_command(cmd, args)
+    if cookie_session is not None and cmd == "delete_cookies":
+        auto_start_headless = False
     guarded = cmd in TAB_COMMANDS
     if guarded or cmd in FRAME_COMMANDS or cmd == "interact_dialog":
         auto_start_headless = False
     path = state_path(data_dir, runtime_dir)
     state = _read_state(path)
+    if cookie_session is not None:
+        if (
+            cmd == "cookies"
+            and cookie_session.check_initial
+            and cookie_session.identity(state) != cookie_session.initial
+        ):
+            raise ProfileRunningError("Browser session changed. Review cookie deletion again.")
+        if (state is None and path.exists()) or (
+            state and (state.get("closing") or state.get("status") == "closing")
+        ):
+            raise ProfileRunningError("Browser session is unavailable or closing.")
+        if state is not None:
+            auto_start_headless = False
     profile_id = Path(data_dir).parent.name
 
     if state and state.get("engine") in ("direct", "manual"):
@@ -214,6 +253,8 @@ def send_controller_command(
                         raise ProfileRunningError("Browser session is stopped or closing.", stopped=True)
                     raise ProfileRunningError(f"profile '{profile_id}' is not running in the same session")
                 scope = direct_scope(data_dir, path, state)
+                if cookie_session is not None:
+                    cookie_session.check(cmd, scope)
                 marker = path.with_name("pending-dialog.json")
                 blocked = dialog_blocked(path, scope)
                 if (guarded or blocked) and _cdp_port_from_active_port_file(data_dir) != cdp_port:
@@ -337,6 +378,8 @@ def send_controller_command(
                 )
 
     token = str(state.get("token", ""))
+    if cookie_session is not None:
+        cookie_session.check(cmd, playwright_tab_scope(data_dir, token))
     if guarded:
         args = {**(args or {}), "session_scope": playwright_tab_scope(data_dir, token)}
     encoded_payload = _encode_controller_command(cmd, args, token)

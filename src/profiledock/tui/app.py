@@ -847,13 +847,15 @@ class ProfileDockApp(App[None]):
         if spec.id == "cookies":
             scope = CookieScope.parse(event.values)
             if scope.clear:
-                profile = next(
-                    (row.profile for row in self._rows if row.profile_id == event.values["profile"]), None
+                selected_row = next(
+                    (row for row in self._rows if row.profile_id == event.values["profile"]), None
                 )
-                if profile is None:
+                if selected_row is None:
                     self.notify("Profile unavailable. Reopen Cookies.", severity="error")
                     return
-                deletion = CookieDeletion.for_profile(self._paths.root, profile, scope)
+                deletion = CookieDeletion.for_profile(
+                    self._paths.root, selected_row.profile, scope, selected_row.cookie_runtime
+                )
                 self._confirm_cookies(spec, event.values, deletion)
                 return
         if event.preview or spec.id == "launch-tag":

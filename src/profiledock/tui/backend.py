@@ -18,7 +18,7 @@ from ..cli_support import format_cpu_percent, redact_proxy
 from ..data_root import DataPaths, ensure_within_root
 from ..doctor import STATUS_FAILED, STATUS_OK, STATUS_WARNING, DiagnosticCheck, run_diagnostics
 from ..engine import allow_headless_start
-from ..fsops import write_private_json
+from ..fsops import write_private_json, write_private_text
 from ..launch_service import (
     LaunchPlanError,
     execute_launch,
@@ -29,6 +29,7 @@ from ..logger import read_profile_logs
 from ..models import Profile, ProfileIdentity
 from ..operation_plans import OperationPlan, plan_backup, plan_delete, plan_restore
 from ..process.errors import AccessRestricted
+from ..process.ipc import CookieSession
 from ..process.tabs import (
     CLOSE_SELECTED_TAB,
     READ_SELECTED_TAB,
@@ -89,6 +90,7 @@ class ProfileRow:
     pid: int | None = None
     size_bytes: int | None = None
     session_engine: str | None = None
+    cookie_runtime: str | None = None
 
     @property
     def profile_id(self) -> str:
@@ -378,6 +380,7 @@ def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
     )
     pid: int | None = None
     active = None
+    state = None
     if status in ("running", "starting", "closing"):
         state = read_runtime_state(paths, profile)
         if state and isinstance(state.get("engine"), str) and state["engine"] in VALID_ENGINES:
@@ -385,7 +388,13 @@ def _row_for(paths: DataPaths, profile: Profile) -> ProfileRow:
         raw_pid = state.get("pid") or state.get("controller_pid") if state else None
         if isinstance(raw_pid, int) and raw_pid > 0:
             pid = raw_pid
-    return ProfileRow(profile=profile, status=status, pid=pid, session_engine=active)
+    return ProfileRow(
+        profile=profile,
+        status=status,
+        pid=pid,
+        session_engine=active,
+        cookie_runtime=CookieSession.identity(state),
+    )
 
 
 def list_profile_rows(paths: DataPaths, with_sizes: bool = False) -> list[ProfileRow]:
@@ -1007,12 +1016,16 @@ def _screenshot(paths: DataPaths, profile: Profile, values: dict[str, object]) -
     return body
 
 
-def _read_cookies(paths: DataPaths, profile: Profile) -> list[dict[str, Any]]:
+def _read_cookies(
+    paths: DataPaths, profile: Profile, session: CookieSession | None = None
+) -> list[dict[str, Any]]:
     auto_start = _require_control(paths, profile, "cookies")
+    options: dict[str, Any] = {"cookie_session": session} if session is not None else {}
     try:
         res = send_controller_command(
             profile.data_dir,
             cmd="cookies",
+            **options,
             args={},
             runtime_dir=paths.runtime_dir / profile.id,
             auto_start_headless=auto_start,
@@ -1034,7 +1047,6 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
         _cookie_domain_summary,
         _cookies_to_netscape,
         _parse_cookie_file,
-        _write_private_text,
     )
 
     try:
@@ -1044,9 +1056,10 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
     profile = _resolve_profile(manager, values)
     if scope.clear:
         approval = values.get("_approval")
-        if approval != CookieDeletion.for_profile(paths.root, profile, scope):
+        runtime = CookieSession.identity(read_runtime_state(paths, profile))
+        if approval != CookieDeletion.for_profile(paths.root, profile, scope, runtime):
             raise BackendError("Review and confirm cookie deletion again.", "invalid_input")
-        return _cookies_clear(paths, manager, profile, scope)
+        return _cookies_clear(paths, manager, profile, scope, runtime)
     output_raw = str(values.get("output") or "").strip()
     load_raw = str(values.get("load") or "").strip()
     format_name = str(values.get("format") or "json").strip().lower()
@@ -1096,7 +1109,7 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
         out_path = Path(output_raw).expanduser()
         try:
             if use_netscape:
-                _write_private_text(out_path, "\n".join(_cookies_to_netscape(cookies_list)) + "\n")
+                write_private_text(out_path, "\n".join(_cookies_to_netscape(cookies_list)) + "\n")
             else:
                 write_private_json(out_path, cookies_list)
             body = Text("Exported ", style="green")
@@ -1115,11 +1128,14 @@ def _cookies(paths: DataPaths, manager: ProfileManager, values: dict[str, object
     return body
 
 
-def _cookies_clear(paths: DataPaths, manager: ProfileManager, profile: Profile, scope: CookieScope) -> Text:
+def _cookies_clear(
+    paths: DataPaths, manager: ProfileManager, profile: Profile, scope: CookieScope, runtime: str | None
+) -> Text:
     from ..commands.automation import _apply_cookie_filters
 
+    session = CookieSession(runtime, check_initial=True)
     matches = _apply_cookie_filters(
-        _read_cookies(paths, profile), domains=list(scope.domains), session_only=False
+        _read_cookies(paths, profile, session), domains=list(scope.domains), session_only=False
     )
     if any(cookie.get("partitionKey") for cookie in matches):
         raise BackendError("partitioned cookie deletion is not supported", "invalid_input")
@@ -1140,6 +1156,7 @@ def _cookies_clear(paths: DataPaths, manager: ProfileManager, profile: Profile, 
         deleted = send_controller_command(
             profile.data_dir,
             cmd="delete_cookies",
+            cookie_session=session,
             args={"delete_cookies": entries},
             runtime_dir=paths.runtime_dir / profile.id,
             auto_start_headless=False,

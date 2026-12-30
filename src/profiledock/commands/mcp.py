@@ -290,6 +290,23 @@ class MCPToolDispatcher:
             )
         if name == "profile_cookies_delete":
             profile = _resolve(manager, str(args.get("profile_id", "")))
+            from ..validation import validate_cookie_url_filter
+
+            if "entries" not in args and "urls" not in args:
+                raise ValueError("Cookie deletion requires entries or URLs")
+            for key in ("entries", "urls"):
+                if key in args and not args[key]:
+                    raise ValueError("Cookie deletion filters must not be empty")
+            for url in args.get("urls", []):
+                validate_cookie_url_filter(url)
+            for entry in args.get("entries", []):
+                for field in ("name", "domain", "url", "path"):
+                    if (field == "name" or field in entry) and (
+                        not isinstance(entry.get(field), str) or not entry[field].strip()
+                    ):
+                        raise ValueError("Invalid cookie deletion selector")
+                if "url" in entry:
+                    validate_cookie_url_filter(entry["url"])
             delete_args: dict[str, Any] = {}
             if args.get("entries") is not None:
                 delete_args["delete_cookies"] = args["entries"]
