@@ -20,7 +20,12 @@ from .models import (
     ProfileIdentity,
     migrate_metadata_value,
 )
-from .validation import ValidationError, validate_launch_change, validate_metadata_document
+from .validation import (
+    ValidationError,
+    validate_launch_change,
+    validate_metadata_document,
+    validate_name_changes,
+)
 
 
 class StorageError(Exception):
@@ -355,6 +360,7 @@ def atomic_update_metadata(
         if original_dict == new_dict:
             return new_doc
         validate_metadata_document(new_doc.profiles, profile_root)
+        validate_name_changes(doc.profiles, new_doc.profiles)
         _backup_metadata(path, backup_path, root)
         _atomic_write(path, json.dumps(new_doc.to_dict(), indent=2) + "\n", root)
         return new_doc

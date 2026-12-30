@@ -42,7 +42,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
-from .validation import ValidationError, validate_metadata_document
+from .validation import ValidationError, profile_name_key, validate_metadata_document
 from .version import __version__
 
 STATUS_OK = "ok"
@@ -1097,7 +1097,7 @@ def _repair_recreate_and_reattach(
 
     if reattach_orphans and profiles_dir.exists():
         known_ids = {p.id for p in doc.profiles}
-        known_names = {p.name for p in doc.profiles}
+        known_names = {profile_name_key(p.name) for p in doc.profiles}
         reattached_profiles: list[Profile] = []
         for entry in sorted(profiles_dir.iterdir()):
             if (
@@ -1116,10 +1116,10 @@ def _repair_recreate_and_reattach(
                     base_name = f"Recovered-{entry.name}"
                     candidate_name = base_name
                     counter = 1
-                    while candidate_name in known_names:
+                    while profile_name_key(candidate_name) in known_names:
                         candidate_name = f"{base_name}-{counter}"
                         counter += 1
-                    known_names.add(candidate_name)
+                    known_names.add(profile_name_key(candidate_name))
 
                     reattached_profiles.append(
                         Profile(

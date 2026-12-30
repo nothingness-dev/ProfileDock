@@ -69,7 +69,9 @@ def test_resolve_ambiguous_prefix_shows_matches(manager):
 
 def test_resolve_ambiguous_name_shows_matches(manager):
     p1 = manager.create("Shared")
-    p2 = manager.create("Shared")
+    p2 = manager.create("Legacy")
+    # Simulate previously persisted duplicate display names.
+    manager.profiles_file.write_bytes(manager.profiles_file.read_bytes().replace(b"Legacy", b"Shared"))
     try:
         manager.resolve("Shared")
         assert False, "expected AmbiguousProfileError"

@@ -18,6 +18,7 @@ from .models import Profile, ProfileIdentity
 from .process_manager import is_active_for_mutation
 from .profile_manager import resolve_profile
 from .profile_reader import load_profiles_read_only
+from .validation import profile_name_key
 
 
 @dataclass
@@ -124,6 +125,8 @@ def plan_backup(
     plan = OperationPlan(
         "backup", notes=["File counts and uncompressed sizes are estimates; files are not archived."]
     )
+    if len({profile_name_key(p.name) for p in profiles}) != len(profiles):
+        plan.blockers.append("Duplicate profile names. Rename by full ID before backing up together.")
     plan.notes.append("Final manifest bytes and combined restore size are checked during backup.")
     entries = []
     count = total = 0
@@ -270,7 +273,10 @@ def plan_migration(paths: DataPaths, source: Path, remove_source: bool = False) 
         ensure_tree_safe(layout.profiles_dir / profile.id, layout.root)
         source_manifest = _directory_manifest(Path(profile.data_dir))
         root, runtime = _destination(paths, profile.id)
-        if any(p.name == profile.name and p.id != profile.id for p in profiles):
+        if any(
+            profile_name_key(p.name) == profile_name_key(profile.name) and p.id != profile.id
+            for p in profiles
+        ):
             plan.blockers.append(f"profile name '{profile.name}' already belongs to another ID")
         existing = by_id.get(profile.id)
         operation = "copy"

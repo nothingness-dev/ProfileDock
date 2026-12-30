@@ -766,6 +766,10 @@ def create_backup_archive(
     verify_selection: bool = False,
 ) -> BackupReport:
     out_path = validate_backup_output(data_paths, output_file, force)
+    from .validation import profile_name_key
+
+    if len({profile_name_key(p.name) for p in profiles}) != len(profiles):
+        raise BackupError("Duplicate profile names. Rename by full ID before backing up together.")
 
     if passphrase is None and use_env_passphrase:
         passphrase = os.environ.get("PROFILEDOCK_BACKUP_PASSPHRASE")

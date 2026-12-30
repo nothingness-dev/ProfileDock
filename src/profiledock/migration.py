@@ -25,7 +25,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
-from .validation import ValidationError, validate_metadata_document, validate_stored_tags
+from .validation import ValidationError, profile_name_key, validate_metadata_document, validate_stored_tags
 
 
 def _ignore_runtime_files(directory: str, names: list[str]) -> set[str]:
@@ -164,9 +164,9 @@ def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[P
             raise MigrationError(
                 f"invalid source profile {profile.id}: data directory must match profiles/<id>/browser-data"
             )
-        if profile.name in names:
+        if profile_name_key(profile.name) in names:
             raise ConflictError(f"conflict: duplicate source profile name '{profile.name}'")
-        names.add(profile.name)
+        names.add(profile_name_key(profile.name))
         normalized.append(replace(profile, data_dir=str(source_path), tags=list(profile.tags)))
     try:
         validate_metadata_document(normalized, layout.profiles_dir)
@@ -407,7 +407,7 @@ def migrate_project(
         profiles_by_id = {profile.id: profile for profile in existing_profiles}
         profiles_by_name: dict[str, list[Profile]] = {}
         for existing_profile in existing_profiles:
-            profiles_by_name.setdefault(existing_profile.name, []).append(existing_profile)
+            profiles_by_name.setdefault(profile_name_key(existing_profile.name), []).append(existing_profile)
         to_migrate: list[Profile] = []
 
         for profile in source_profiles:
@@ -415,7 +415,7 @@ def migrate_project(
             if existing_by_id is not None:
                 conflicting_names = [
                     existing
-                    for existing in profiles_by_name.get(profile.name, [])
+                    for existing in profiles_by_name.get(profile_name_key(profile.name), [])
                     if existing.id != profile.id
                 ]
                 if conflicting_names:
@@ -444,7 +444,7 @@ def migrate_project(
                     )
                 )
                 continue
-            existing_by_name = profiles_by_name.get(profile.name, [])
+            existing_by_name = profiles_by_name.get(profile_name_key(profile.name), [])
             if existing_by_name:
                 raise ConflictError(
                     f"conflict: profile name '{profile.name}' already exists with ID '{existing_by_name[0].id}'"

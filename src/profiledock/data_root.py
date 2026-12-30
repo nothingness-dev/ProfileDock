@@ -35,6 +35,8 @@ def _is_link(path: Path) -> bool:
 def validate_path_component(value: str, label: str = "identifier") -> str:
     if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is None:
         raise DataRootError(f"unsafe {label}", category="security_violation")
+    if re.fullmatch(r"con|prn|aux|nul|(?:com|lpt)[1-9]", value, re.I):
+        raise DataRootError(f"unsafe {label}: reserved device name", category="security_violation")
     return value
 
 

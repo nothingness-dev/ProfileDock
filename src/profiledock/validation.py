@@ -1,11 +1,12 @@
 import os
 import re
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
 from .browser_detection import DIRECT_BROWSER_ALIASES, executable_candidate
-from .data_root import _is_link
+from .data_root import DataRootError, _is_link, validate_path_component
 from .models import LaunchConfig, Profile
 
 
@@ -321,11 +322,35 @@ def validate_timestamp(timestamp_str: str, field_name: str) -> None:
         raise ValidationError(f"{field_name} must include a timezone offset")
 
 
+def profile_name_key(name: str) -> str:
+    """Portable uniqueness key. Selectors still use the original display name."""
+    return unicodedata.normalize("NFC", name.strip().casefold())
+
+
+def validate_name_changes(previous: list[Profile], profiles: list[Profile]) -> None:
+    old = {p.id: p.name for p in previous}
+    changed = {p.id for p in profiles if old.get(p.id) != p.name}
+    if not changed:
+        return
+    seen: dict[str, str] = {}
+    for p in profiles:
+        if p.id in changed and any(unicodedata.category(c) == "Cc" for c in p.name):
+            raise ValidationError("profile name contains control characters")
+        key = profile_name_key(p.name)
+        if key in seen and (p.id in changed or seen[key] in changed):
+            raise ValidationError("duplicate profile name; choose another name or rename by exact ID")
+        seen[key] = p.id
+
+
 def validate_required_fields(profile: Profile) -> None:
     if not profile.id or not profile.id.strip():
         raise ValidationError("profile id must not be empty")
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", profile.id) is None:
         raise ValidationError("profile id contains unsafe characters")
+    try:
+        validate_path_component(profile.id, "profile id")
+    except DataRootError:
+        raise ValidationError("profile id contains unsafe characters or a reserved device name") from None
     if not profile.name or not profile.name.strip():
         raise ValidationError("profile name must not be empty")
     if not profile.created_at or not profile.created_at.strip():
@@ -347,9 +372,9 @@ def validate_required_fields(profile: Profile) -> None:
 def validate_duplicate_ids(profiles: list[Profile]) -> None:
     seen_ids: set[str] = set()
     for profile in profiles:
-        if profile.id in seen_ids:
+        if profile.id.casefold() in seen_ids:
             raise ValidationError(f"duplicate profile id: {profile.id}")
-        seen_ids.add(profile.id)
+        seen_ids.add(profile.id.casefold())
 
 
 def validate_duplicate_directories(profiles: list[Profile]) -> None:

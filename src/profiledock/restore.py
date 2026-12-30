@@ -40,6 +40,7 @@ from .storage import (
 )
 from .validation import (
     ValidationError,
+    profile_name_key,
     validate_metadata_document,
     validate_required_fields,
     validate_stored_tags,
@@ -271,12 +272,12 @@ def _validated_archive_profile(value: Any, version: int) -> dict[str, Any]:
 def _restore_name_index(profiles: list[Profile]) -> dict[str, set[str]]:
     by_name: dict[str, set[str]] = {}
     for profile in profiles:
-        by_name.setdefault(profile.name, set()).add(profile.id)
+        by_name.setdefault(profile_name_key(profile.name), set()).add(profile.id)
     return by_name
 
 
 def _restore_name_conflict(by_name: dict[str, set[str]], name: str, profile_id: str) -> str | None:
-    conflicts = by_name.get(name, set()) - {profile_id}
+    conflicts = by_name.get(profile_name_key(name), set()) - {profile_id}
     return min(conflicts) if conflicts else None
 
 
@@ -500,12 +501,12 @@ def _read_restore_profiles(
     for prof in profiles_data:
         pid = prof["id"]
         pname = prof["name"]
-        if pid in archive_profile_ids:
+        if pid.casefold() in archive_profile_ids:
             raise InvalidArchiveError("duplicate profile id in manifest")
-        archive_profile_ids.add(pid)
-        if pname in archive_profile_names:
+        archive_profile_ids.add(pid.casefold())
+        if profile_name_key(pname) in archive_profile_names:
             raise InvalidArchiveError("duplicate profile name in manifest")
-        archive_profile_names.add(pname)
+        archive_profile_names.add(profile_name_key(pname))
 
     regular_members = {name for name, entry in members.items() if entry.isfile()}
     for name in members:
