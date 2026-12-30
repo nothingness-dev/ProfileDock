@@ -133,6 +133,15 @@ def test_stopped_direct_does_not_start_playwright(manager):
 
 @pytest.mark.browser
 def test_manual_cookie_and_storage_survive_close(manager):
+    _check_persistence(manager, "manual")
+
+
+@pytest.mark.browser
+def test_direct_cookie_and_storage_survive_close(manager):
+    _check_persistence(manager, "direct")
+
+
+def _check_persistence(manager, engine):
     """Use a loopback test page. No browser control channel is involved."""
     import queue
     import threading
@@ -169,12 +178,16 @@ def test_manual_cookie_and_storage_survive_close(manager):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
-        first = manager.create("Primary", engine="manual")
-        second = manager.create("Separate", engine="manual")
+        first = manager.create("Primary", engine=engine)
+        second = manager.create("Separate", engine=engine)
         try:
             for profile, expected in [(first, "false/false"), (first, "true/true"), (second, "false/false")]:
                 start_direct_chrome(
-                    profile.data_dir, 1, executable_path=Path(binary), manual=True, start_urls=[url]
+                    profile.data_dir,
+                    1,
+                    executable_path=Path(binary),
+                    manual=engine == "manual",
+                    start_urls=[url],
                 )
                 try:
                     assert reports.get(timeout=10) == "/report/" + expected

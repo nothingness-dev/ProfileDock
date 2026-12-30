@@ -285,7 +285,7 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                 check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
-        elif state["engine"] == "manual":
+        else:
             # Let the browser coordinate shutdown of its network and storage services.
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -293,8 +293,6 @@ def _close_direct(path: Path, state: StateDict, timeout: float) -> None:
                 pass
             except OSError as exc:
                 raise BrowserLaunchError("Could not request browser shutdown.") from exc
-        else:
-            _signal_posix_process_group(pid, signal.SIGTERM)
         deadline = time.monotonic() + timeout
         poll_interval = 0.02
         while time.monotonic() < deadline:
