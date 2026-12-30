@@ -156,3 +156,26 @@ def test_cleanup_stops_on_replacement_during_retry(tmp_path, monkeypatch):
     with pytest.raises(DataRootError):
         fsops.rmtree_with_retry(target)
     assert (target / "external").exists()
+
+
+@pytest.mark.parametrize("writer", ["storage", "state", "fsops"])
+def test_temp_collision_never_removed(writer, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from profiledock import fsops
+    from profiledock.process import state
+
+    target = tmp_path / "profiles.json"
+    other = tmp_path / ".profiles.json.fixed.tmp"
+    other.write_bytes(b"other operation")
+    module = {"storage": storage, "state": state, "fsops": fsops}[writer]
+    monkeypatch.setattr(module, "uuid4", lambda: SimpleNamespace(hex="fixed"))
+    with pytest.raises((storage.StorageError, OSError)):
+        if writer == "storage":
+            storage._atomic_write(target, "{}", tmp_path)
+        elif writer == "state":
+            state._atomic_private_json(target, {})
+        else:
+            fsops.write_private_json(target, {})
+    assert other.read_bytes() == b"other operation"
+    assert not target.exists()

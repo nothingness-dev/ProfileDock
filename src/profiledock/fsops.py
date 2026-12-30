@@ -68,23 +68,50 @@ def write_all(fd: int, payload: bytes) -> None:
         offset += written
 
 
+def verify_staging_file(path: Path, identity: os.stat_result) -> None:
+    current = path.lstat()
+    if (
+        not identity.st_ino
+        or not os.path.samestat(identity, current)
+        or _is_link(path)
+        or current.st_nlink != 1
+    ):
+        raise OSError("private staging file changed")
+
+
+def cleanup_staging_file(path: Path, identity: os.stat_result | None) -> None:
+    if identity is None:
+        return
+    try:
+        verify_staging_file(path, identity)
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise OSError("Write aborted. Private staging file may remain. Inspect before cleanup.") from None
+
+
 def write_private_json(path: Path, value: Any) -> None:
     target = path.expanduser().absolute()
     if _is_link(target) or (target.exists() and not target.is_file()):
         raise OSError(f"unsafe JSON output target: {target}")
     temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
     payload = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    identity = None
     fd: int | None = None
     try:
         fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        identity = os.fstat(fd)
         write_all(fd, payload)
         os.fsync(fd)
         os.close(fd)
         fd = None
+        verify_staging_file(temporary, identity)
         replace_with_retry(temporary, target)
+        identity = None
     except OSError as exc:
         raise OSError(f"cannot write '{target}': {exc.strerror or exc}") from exc
     finally:
         if fd is not None:
             os.close(fd)
-        temporary.unlink(missing_ok=True)
+        cleanup_staging_file(temporary, identity)

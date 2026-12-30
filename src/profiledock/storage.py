@@ -10,6 +10,7 @@ from typing import IO, Any
 from uuid import uuid4
 
 from .data_root import DataRootError, ensure_within_root
+from .fsops import cleanup_staging_file, verify_staging_file
 from .fsops import replace_with_retry as _replace_with_retry
 from .fsops import write_all as _write_all
 from .models import (
@@ -186,15 +187,19 @@ def _atomic_write(path: Path, content: str | bytes, root: Path | None = None) ->
     dir_path = path.parent
     dir_path.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    identity = None
     fd = None
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(str(tmp_path), flags, 0o600)
+        identity = os.fstat(fd)
         _write_all(fd, payload)
         os.fsync(fd)
         os.close(fd)
         fd = None
+        verify_staging_file(tmp_path, identity)
         _replace_with_retry(tmp_path, path)
+        identity = None
         if sys.platform != "win32":
             try:
                 directory_fd = os.open(str(dir_path), os.O_RDONLY)
@@ -215,11 +220,10 @@ def _atomic_write(path: Path, content: str | bytes, root: Path | None = None) ->
                 os.close(fd)
             except OSError:
                 pass
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+        try:
+            cleanup_staging_file(tmp_path, identity)
+        except OSError as exc:
+            raise StorageError(str(exc)) from None
 
 
 def _backup_metadata(

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, TypeGuard
 from uuid import uuid4
 
+from ..fsops import cleanup_staging_file, verify_staging_file
 from ..fsops import replace_with_retry as _replace_with_retry
 from ..fsops import write_all as _write_all
 from ..redaction import redact_sensitive_data
@@ -96,26 +97,27 @@ def _utc_now() -> str:
 
 def _atomic_private_bytes(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    identity = None
     fd = None
     try:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
         fd = os.open(str(temporary), flags, 0o600)
+        identity = os.fstat(fd)
         _write_all(fd, payload)
         os.fsync(fd)
         os.close(fd)
         fd = None
+        verify_staging_file(temporary, identity)
         os.chmod(temporary, 0o600)
         _replace_with_retry(temporary, path)
+        identity = None
     finally:
         if fd is not None:
             try:
                 os.close(fd)
             except OSError:
                 pass
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
+        cleanup_staging_file(temporary, identity)
 
 
 def _atomic_private_json(path: Path, value: dict[str, Any]) -> None:
