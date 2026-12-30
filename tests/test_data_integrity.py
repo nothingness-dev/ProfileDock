@@ -179,3 +179,58 @@ def test_temp_collision_never_removed(writer, tmp_path, monkeypatch):
             fsops.write_private_json(target, {})
     assert other.read_bytes() == b"other operation"
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"",
+        b" ",
+        b"[",
+        b"[]\x00",
+        b"[]\xff",
+        b"\xef\xbb\xbf[]",
+        b"null",
+        b'{"schema_version":2,"profiles":[],"profiles":[]}',
+        b'{"schema_version":1,"profiles":[{}]}',
+    ],
+)
+def test_invalid_document_never_becomes_empty(manager, raw):
+    manager.profiles_file.write_bytes(raw)
+    with pytest.raises(storage.MetadataCorruptedError):
+        storage.load_metadata(manager.profiles_file)
+    assert manager.profiles_file.read_bytes() == raw
+
+
+@pytest.mark.parametrize("bulk", [True, False])
+def test_mutation_cannot_hide_collision(manager, bulk):
+    manager.create("Work")
+    manager.create("Home")
+    before = manager.profiles_file.read_bytes()
+
+    def change(doc):
+        doc.profiles[1].name = "WORK"
+        return doc
+
+    with pytest.raises(ValueError, match="duplicate"):
+        if bulk:
+            storage.save_metadata(
+                change(storage.load_metadata(manager.profiles_file)),
+                manager.profiles_file,
+                manager.profiles_dir,
+            )
+        else:
+            storage.atomic_update_metadata(manager.profiles_file, manager.profiles_dir, change)
+    assert before == manager.profiles_file.read_bytes()
+
+
+def test_incremental_recovery(manager):
+    first = manager.create("Shared")
+    second = manager.create("Second")
+    manager.profiles_file.write_bytes(manager.profiles_file.read_bytes().replace(b"Second", b"SHARED"))
+    before = manager.profiles_file.read_bytes()
+    assert doctor.check_metadata_schema(manager.root).status == doctor.STATUS_WARNING
+    assert before == manager.profiles_file.read_bytes()
+    manager.rename(second.id, "Separate")
+    assert manager.get(first.id).name == "Shared"
+    assert manager.get(second.id).name == "Separate"

@@ -1,13 +1,26 @@
 """Bound the actual bytes read, including when a file grows after opening."""
 
+import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 from .data_root import _is_link
 
 METADATA_LIMIT = 64 * 1024 * 1024
 STATE_LIMIT = 16 * 1024 * 1024
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate structured field")
+    return fields
+
+
+def parse_document(raw: bytes) -> Any:
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
 
 
 def read_document(path: Path, limit: int = METADATA_LIMIT) -> bytes:

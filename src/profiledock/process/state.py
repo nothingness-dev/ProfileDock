@@ -11,7 +11,7 @@ from ..fsops import cleanup_staging_file, verify_staging_file
 from ..fsops import replace_with_retry as _replace_with_retry
 from ..fsops import write_all as _write_all
 from ..redaction import redact_sensitive_data
-from ..structured_io import STATE_LIMIT, read_document
+from ..structured_io import STATE_LIMIT, parse_document, read_document
 
 _MAX_ERROR_BYTES = 4096
 RUNNING_STATE_PROTOCOL_VERSION = 2
@@ -335,7 +335,7 @@ def _write_error(
 
 def _read_error(path: Path) -> StateDict | None:
     try:
-        data = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
+        data = parse_document(read_document(path, STATE_LIMIT))
         if isinstance(data, dict) and "error_type" in data:
             return data
     except (OSError, ValueError, TypeError, RecursionError):
@@ -345,7 +345,7 @@ def _read_error(path: Path) -> StateDict | None:
 
 def _read_state(path: Path) -> StateDict | None:
     try:
-        data = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
+        data = parse_document(read_document(path, STATE_LIMIT))
         if isinstance(data, dict):
             return data
     except (OSError, ValueError, TypeError, RecursionError):

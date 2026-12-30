@@ -327,8 +327,7 @@ def profile_name_key(name: str) -> str:
     return unicodedata.normalize("NFC", name.strip().casefold())
 
 
-def validate_name_changes(previous: list[Profile], profiles: list[Profile]) -> None:
-    old = {p.id: p.name for p in previous}
+def validate_name_changes(old: dict[str, str], profiles: list[Profile]) -> None:
     changed = {p.id for p in profiles if old.get(p.id) != p.name}
     if not changed:
         return

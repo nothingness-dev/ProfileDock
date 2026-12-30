@@ -26,7 +26,7 @@ from .storage import (
     load_metadata,
     metadata_lock,
 )
-from .structured_io import STATE_LIMIT, read_document
+from .structured_io import STATE_LIMIT, parse_document, read_document
 from .validation import ValidationError, profile_name_key, validate_metadata_document, validate_stored_tags
 
 
@@ -143,7 +143,7 @@ def _detect_source_layout(source_root: Path) -> SourceLayout:
 
 def _load_source_profiles(layout: SourceLayout, metadata_bytes: bytes) -> list[Profile]:
     try:
-        data = json.loads(metadata_bytes.decode("utf-8"))
+        data = parse_document(metadata_bytes)
         profiles = MetadataDocument.from_dict(migrate_metadata_value(data)).profiles
     except (ValueError, RecursionError):
         raise MigrationError("source metadata corrupted") from None
@@ -215,7 +215,7 @@ def _source_profile_running(layout: SourceLayout, profile_id: str, *, read_only:
         if active:
             return True
         try:
-            state = json.loads(read_document(path, STATE_LIMIT).decode("utf-8"))
+            state = parse_document(read_document(path, STATE_LIMIT))
         except FileNotFoundError:
             continue
         except (OSError, ValueError, TypeError, RecursionError):

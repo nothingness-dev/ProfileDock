@@ -21,7 +21,7 @@ from .models import (
     ProfileIdentity,
     migrate_metadata_value,
 )
-from .structured_io import METADATA_LIMIT, read_document
+from .structured_io import METADATA_LIMIT, parse_document, read_document
 from .validation import (
     ValidationError,
     validate_launch_change,
@@ -150,8 +150,7 @@ def metadata_lock(metadata_path: str | Path, timeout: float = 5.0) -> Generator[
 
 def _read_json_file(path: Path) -> Any:
     try:
-        raw = read_document(path).decode("utf-8")
-        return json.loads(raw)
+        return parse_document(read_document(path))
     except OSError as exc:
         raise MetadataUnreadableError(f"could not read {path}: {exc}") from exc
     except UnicodeDecodeError:
@@ -333,6 +332,7 @@ def save_metadata(
     root = _validate_metadata_paths(path, profile_root, backup_path)
     with metadata_lock(path):
         validate_metadata_document(doc.profiles, profile_root)
+        validate_name_changes({p.id: p.name for p in load_metadata(path).profiles}, doc.profiles)
         _backup_metadata(path, backup_path, root)
         content = json.dumps(doc.to_dict(), indent=2) + "\n"
         _atomic_write(path, content, root)
@@ -365,12 +365,13 @@ def atomic_update_metadata(
     with metadata_lock(path):
         doc = load_metadata(path)
         original_dict = json.dumps(doc.to_dict(), sort_keys=True)
+        original_names = {p.id: p.name for p in doc.profiles}
         new_doc = updater(doc)
         new_dict = json.dumps(new_doc.to_dict(), sort_keys=True)
         if original_dict == new_dict:
             return new_doc
         validate_metadata_document(new_doc.profiles, profile_root)
-        validate_name_changes(doc.profiles, new_doc.profiles)
+        validate_name_changes(original_names, new_doc.profiles)
         _backup_metadata(path, backup_path, root)
         _atomic_write(path, json.dumps(new_doc.to_dict(), indent=2) + "\n", root)
         return new_doc
