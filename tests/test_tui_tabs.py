@@ -294,14 +294,22 @@ async def test_close_confirmation_preserves_selection_and_rejects_tab_changed_wh
         message = str(tui.screen.query_one("#confirm-message").content)
         assert "Work" in message and "Tab 1" in message and "http://localhost/page" in message
         assert chosen.ref not in message and "[red]Same title[/]" in message
-        assert await pilot.click("#confirm-cancel")
+        button = tui.screen.query_one("#confirm-cancel")
+        await wait_for(
+            pilot, lambda: button.region.area > 0 and tui.get_widget_at(*button.region.center)[0] is button
+        )
+        assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
         await wait_for(pilot, lambda: tui._pending is None)
         assert form.values()["tab"] == chosen and close_requests == []
 
         form.submit()
         await wait_for(pilot, lambda: isinstance(tui.screen, ConfirmModal))
         tabs.pop(0)
-        assert await pilot.click("#confirm-ok")
+        button = tui.screen.query_one("#confirm-ok")
+        await wait_for(
+            pilot, lambda: button.region.area > 0 and tui.get_widget_at(*button.region.center)[0] is button
+        )
+        assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
         await wait_for(pilot, lambda: tui._mode == "form" and "Choose again" in status(tui))
         await wait_for(pilot, lambda: options.option_count == 1)
         assert form.values()["tab"] is None and len(tabs) == 1

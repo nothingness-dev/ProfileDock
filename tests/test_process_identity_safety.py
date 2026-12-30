@@ -477,6 +477,7 @@ def test_identity_loss_before_force_kill_prevents_second_signal(tmp_path, operat
         patch("profiledock.process_manager._atomic_private_json"),
         patch("profiledock.process.identity.time.monotonic", side_effect=[0, 1]),
         patch("profiledock.process_manager.subprocess.run") as signal,
+        patch("profiledock.process.direct.os.kill") as single_signal,
         patch("profiledock.process.direct._signal_posix_process_group") as direct_signal,
         patch("profiledock.process.identity._signal_posix_process_group") as identity_signal,
     ):
@@ -487,7 +488,11 @@ def test_identity_loss_before_force_kill_prevents_second_signal(tmp_path, operat
             assert not _terminate_matching_process(4242, 100.0, timeout=0.1)
     assert len(matching.call_args_list) == 2
     assert all(call.kwargs["require_verification"] for call in matching.call_args_list)
-    assert signal.call_count + direct_signal.call_count + identity_signal.call_count == 1
+    if operation == "close" and sys.platform != "win32":
+        from signal import SIGTERM
+
+        single_signal.assert_called_once_with(state["pid"], SIGTERM)
+    assert sum(mock.call_count for mock in (single_signal, signal, direct_signal, identity_signal)) == 1
     assert path.exists()
 
 

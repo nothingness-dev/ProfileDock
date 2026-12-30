@@ -1,4 +1,5 @@
 import errno
+import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -28,9 +29,12 @@ def environment(root, entries=(("p1", "Work"),)):
         data.mkdir(parents=True)
         (data / "state.txt").write_bytes(f"original {profile_id}".encode())
         profiles.append(Profile(profile_id, name, "2026-01-01T00:00:00+00:00", str(data), engine="direct"))
-    save_metadata(
-        MetadataDocument(METADATA_SCHEMA_VERSION, profiles), paths.profiles_file, paths.profiles_dir
-    )
+    doc = MetadataDocument(METADATA_SCHEMA_VERSION, profiles)
+    if len({p.name for p in profiles}) != len(profiles):
+        # Only a historical document can contain this fixture's ambiguous display names.
+        paths.profiles_file.write_text(json.dumps(doc.to_dict()), encoding="utf-8")
+    else:
+        save_metadata(doc, paths.profiles_file, paths.profiles_dir)
     return SimpleNamespace(paths=paths, profiles=profiles, manager=ProfileManager(paths))
 
 
