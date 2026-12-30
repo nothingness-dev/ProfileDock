@@ -147,6 +147,10 @@ profiledock launch Work \
 
 Options are `--tabs`/`-t`, `--engine`/`-e`, `--browser`/`-b`, and repeatable `--url`/`-u`. The number of URLs cannot exceed the tab count.
 
+A launch accepts up to 64 startup URLs, including temporary overrides. This does not cap the tab count. Omit `--url` to inherit the preset. Repeated options replace the list for one launch. The terminal launch form uses commas as separators and inherits on blank input. Use the line-based preset editor or repeated CLI options for URLs containing commas. The shared planner accepts an explicit empty list to suppress inherited URLs without saving changes. MCP launch uses the preset and exposes no URL override.
+
+HTTP and HTTPS require a host and, when specified, a numeric port from 0 to 65535. Bracket IPv6 addresses. Validation is offline. Older presets with malformed ports can still be inspected and repaired with `config remove-url`.
+
 ## Data-root configuration
 
 The data-root precedence is:

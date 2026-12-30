@@ -30,7 +30,14 @@ from .storage import (
     set_tags_atomic,
     update_launch_config_atomic,
 )
-from .validation import validate_browser, validate_engine, validate_launch_config, validate_tags
+from .validation import (
+    validate_browser,
+    validate_engine,
+    validate_launch_config,
+    validate_start_urls,
+    validate_tags,
+    validate_url,
+)
 
 
 class ProfileNotFoundError(Exception):
@@ -289,6 +296,8 @@ class ProfileManager:
                 if key not in cfg_dict:
                     raise ValueError(f"unknown launch configuration field: {key}")
                 cfg_dict[key] = value
+            if "start_urls" in kwargs:
+                validate_start_urls(kwargs["start_urls"])
             config = LaunchConfig.from_dict(cfg_dict)
             if "browser" in kwargs and config.browser is not None:
                 engine = resolve_engine_strict(None, replace(current, launch_config=config))
@@ -299,6 +308,7 @@ class ProfileManager:
 
     def add_start_url(self, identifier: str, url: str) -> Profile:
         profile = self.resolve(identifier)
+        validate_url(url)
         clean_url = url.strip()
 
         def add_url(current: Profile) -> LaunchConfig:

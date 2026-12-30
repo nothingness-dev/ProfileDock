@@ -473,7 +473,7 @@ def launch_command(
                 engine=engine,
                 tabs=preview_tabs(target, tabs),
                 browser=browser,
-                urls=url,
+                urls=url or None,
                 proxy=proxy,
                 user_agent=user_agent,
                 locale=locale,

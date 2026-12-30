@@ -24,7 +24,7 @@ def form_plan(profile: Profile, values: dict[str, object]) -> tuple[LaunchPlan, 
         tabs = int(raw) if raw else None
     except ValueError:
         raise LaunchPlanError("Tabs must be a positive integer.") from None
-    urls = [u.strip() for u in str(values.get("urls") or "").split(",") if u.strip()]
+    urls = [u for u in str(values.get("urls") or "").split(",") if u.strip()]
     identity: dict[str, str | None] = {}
     for key in IDENTITY_FIELDS:
         value = str(values.get(key) or "").strip()

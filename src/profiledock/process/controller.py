@@ -1050,8 +1050,16 @@ def _controller(
         window_width = initial_state["window_width"]
     if window_height is None and type(initial_state.get("window_height")) is int:
         window_height = initial_state["window_height"]
-    if start_urls is None and isinstance(initial_state.get("start_urls"), list):
-        start_urls = [value for value in initial_state["start_urls"] if isinstance(value, str)]
+    from ..validation import ValidationError, validate_start_urls
+
+    if start_urls is None:
+        start_urls = initial_state.get("start_urls")
+    if start_urls is not None:
+        try:
+            validate_start_urls(start_urls, tabs)
+        except ValidationError:
+            _write_error(err, "invalid_input", "Invalid startup URLs.", redactions=(token,))
+            return 2
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright

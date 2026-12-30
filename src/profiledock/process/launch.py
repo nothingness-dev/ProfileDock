@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from ..validation import validate_url
+from ..validation import validate_start_urls
 from .errors import BrowserLaunchError
 from .state import _unlink_quietly, error_path, state_path
 
@@ -16,7 +16,7 @@ def validate_launch_request(
     browser: str | None = None,
 ) -> None:
 
-    if tabs < 1:
+    if type(tabs) is not int or tabs < 1:
         raise ValueError("tab count must be at least 1")
     if executable_path is not None and browser is not None:
         raise ValueError("specify either executable_path or browser, not both")
@@ -24,10 +24,8 @@ def validate_launch_request(
         raise ValueError("both window_width and window_height must be specified together")
     if window_width is not None and (window_width < 100 or window_height is None or window_height < 100):
         raise ValueError("window width and height must be at least 100")
-    if len(list(start_urls or [])) > tabs:
-        raise ValueError("number of start URLs cannot exceed the requested tab count")
-    for url in start_urls or []:
-        validate_url(url)
+    if start_urls is not None:
+        validate_start_urls(start_urls, tabs)
     if not Path(data_dir).is_dir():
         raise BrowserLaunchError(
             "profile data directory is missing or invalid",

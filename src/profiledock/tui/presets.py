@@ -118,7 +118,7 @@ def _snapshot(paths: DataPaths, profile: Profile) -> LaunchPreset:
         if exc.setting == "manual":
             notice = str(exc)
         elif exc.setting == "start_urls":
-            notice = "Use more tabs or fewer startup URLs for the next launch."
+            notice = "Check the saved URLs and use enough tabs for the next launch."
         elif exc.setting == "browser":
             notice = "Check the saved browser. Choose a supported alias or an available executable."
         elif not engine:
@@ -188,7 +188,7 @@ def _startup_urls(text: str) -> list[str]:
         if len(urls) >= MAX_START_URLS:
             raise PresetInputError(f"Enter at most {MAX_START_URLS} startup URLs.")
         try:
-            validate_url(url)
+            validate_url(raw.removesuffix("\r"))
         except ValueError:
             raise PresetInputError(f"Enter a valid http, https, or about URL on line {line}.") from None
         urls.append(url)

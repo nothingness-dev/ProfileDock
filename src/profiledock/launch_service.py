@@ -14,8 +14,8 @@ from .validation import (
     validate_locale,
     validate_manual_settings,
     validate_proxy,
+    validate_start_urls,
     validate_time_zone,
-    validate_url,
     validate_user_agent,
 )
 
@@ -100,20 +100,15 @@ def build_launch_plan(
         raise LaunchPlanError(
             "tab count is required; use --tabs or set default-tabs in the launch preset", setting="tabs"
         )
-    if tabs < 1:
+    if type(tabs) is not int or tabs < 1:
         raise LaunchPlanError("tab count must be at least 1", setting="tabs")
 
-    target_urls = list(urls) if urls else list(cfg.start_urls if cfg and cfg.start_urls else [])
-    target_urls = [item.strip() for item in target_urls]
+    supplied = urls if urls is not None else (cfg.start_urls if cfg else [])
     try:
-        for target_url in target_urls:
-            validate_url(target_url)
-        if len(target_urls) > tabs:
-            raise LaunchPlanError(
-                "number of start URLs cannot exceed the requested tab count", setting="start_urls"
-            )
+        validate_start_urls(supplied, tabs)
     except ValidationError as exc:
-        raise LaunchPlanError(str(exc)) from exc
+        raise LaunchPlanError(str(exc), setting="start_urls") from exc
+    target_urls = [item.strip() for item in supplied]
 
     target_browser = browser if browser is not None else (cfg.browser if cfg else None)
     if target_browser is not None:

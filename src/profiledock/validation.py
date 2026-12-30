@@ -71,19 +71,58 @@ def normalize_browser_choice(value: str) -> str:
     return str(candidate.resolve()) if candidate.is_file() else clean
 
 
-def validate_url(url: str) -> None:
+def _parse_url(url: str, *, stored: bool = False) -> None:
     if not isinstance(url, str) or not url.strip():
         raise ValidationError("URL must be a non-empty string")
     clean = url.strip()
-    if len(clean) > 8192 or any(ord(character) < 32 for character in clean):
+    if len(clean) > 8192 or any(ord(c) < 32 or ord(c) == 127 for c in (clean if stored else url)):
         raise ValidationError("URL contains invalid characters or is too long")
     if clean.lower().startswith("about:"):
         return
-    parsed = urlparse(clean)
-    if parsed.scheme.lower() not in _ALLOWED_URL_SCHEMES:
+    try:
+        parsed = urlparse(clean)
+    except ValueError:
+        raise ValidationError("invalid URL format") from None
+    if parsed.scheme not in _ALLOWED_URL_SCHEMES:
         raise ValidationError(f"invalid URL scheme '{parsed.scheme}' (allowed: http, https, about)")
-    if parsed.scheme.lower() in ("http", "https") and not parsed.netloc:
+    if not parsed.netloc:
         raise ValidationError("invalid URL format")
+    # Keep older presets inspectable for explicit repair. Launch always checks the authority.
+    if stored:
+        return
+    authority = parsed.netloc
+    host_port = authority.rsplit("@", 1)[-1]
+    try:
+        host = parsed.hostname
+        _ = parsed.port  # Access validates the numeric syntax and range.
+        if not host or host_port.endswith(":") or "\\" in authority or any(c.isspace() for c in authority):
+            raise ValueError
+        if authority.count("@") > 1 or re.search(r"%(?![0-9A-Fa-f]{2})", authority):
+            raise ValueError
+        if "[" in authority or "]" in authority:
+            if not re.fullmatch(r"\[[^\[\]]+\](?::[0-9]+)?", host_port) or ":" not in host:
+                raise ValueError
+        else:
+            ascii_host = host.encode("idna").decode("ascii")
+            if re.search(r"[^a-zA-Z0-9._-]", ascii_host) or len(ascii_host.rstrip(".")) > 253:
+                raise ValueError
+    except ValueError:
+        raise ValidationError("invalid URL host or port") from None
+
+
+def validate_url(url: str) -> None:
+    _parse_url(url)
+
+
+def validate_start_urls(urls: list[str], tabs: int | None = None, *, stored: bool = False) -> None:
+    if not isinstance(urls, list):
+        raise ValidationError("start_urls must be a list of strings")
+    if len(urls) > MAX_START_URLS:
+        raise ValidationError(f"start_urls cannot contain more than {MAX_START_URLS} URLs")
+    if tabs is not None and len(urls) > tabs:
+        raise ValidationError("number of start URLs cannot exceed the requested tab count")
+    for url in urls:
+        _parse_url(url, stored=stored)
 
 
 def validate_cookie_url_filter(url: str) -> None:
@@ -225,6 +264,8 @@ def validate_launch_config(
     config: LaunchConfig,
     profile_engine: str | None = None,
     require_browser_executable: bool = False,
+    *,
+    stored: bool = False,
 ) -> None:
     effective_engine = config.engine or profile_engine or "direct"
 
@@ -234,11 +275,7 @@ def validate_launch_config(
     if config.default_tabs is not None and config.default_tabs < 1:
         raise ValidationError("default_tabs must be at least 1")
 
-    if len(config.start_urls) > MAX_START_URLS:
-        raise ValidationError(f"start_urls cannot contain more than {MAX_START_URLS} URLs")
-
-    for u in config.start_urls:
-        validate_url(u)
+    validate_start_urls(config.start_urls, stored=stored)
 
     if config.browser is not None:
         validate_browser(config.browser, effective_engine, require_browser_executable)
@@ -282,7 +319,7 @@ def validate_required_fields(profile: Profile) -> None:
         )
     validate_tags(profile.tags)
     if profile.launch_config is not None:
-        validate_launch_config(profile.launch_config, profile.engine)
+        validate_launch_config(profile.launch_config, profile.engine, stored=True)
 
 
 def validate_duplicate_ids(profiles: list[Profile]) -> None:
