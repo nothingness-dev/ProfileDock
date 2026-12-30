@@ -9,55 +9,70 @@ python scripts/setup_project.py --dev --with-playwright --test
 Or install manually:
 
 ```bash
-pip install -r requirements-dev.lock
-pip install -e ".[playwright]"
-playwright install chromium
+python -m pip install -c requirements-dev.lock -e ".[dev]"
+python -m pip check
+python -m playwright install chromium
 ```
 
-`requirements.txt` contains runtime requirements. `requirements-dev.lock` contains reproducible development and test requirements: exact pins so any fresh clone produces the same library versions. `pyproject.toml` remains the package metadata and optional-extra source.
+The Python 3.12 reference constraints pin selected packages. The project extras in
+`pyproject.toml` determine which dependencies are installed. Resolve other supported
+interpreters in fresh environments with `python -m pip install -e ".[test]"` for tests
+or `.[dev]` for tooling. Check changes to constraints against actual package metadata,
+markers and clean installs. Avoid copying a full environment freeze into this file.
 
-Regenerate the lockfile only after intentional dependency changes:
+## Local validation
+
+Run from the checkout with the virtual environment active.
 
 ```bash
-pip install -e ".[dev]"
-pip freeze > requirements-dev.lock
+python -m ruff check
+python -m ruff format --check
+python -m mypy
+python -m pytest -m "not browser" -q -rs
+python -m coverage run -m pytest -m "not browser" -q
+python -m coverage report -m
+python -m coverage xml
+python -m build
 ```
 
-Review the diff before committing; platform-specific pins differ between operating systems.
+The coverage run measures statements and branches in the application imported by
+the pytest process. Use a single pytest process for this command. Separate CLI and
+controller subprocesses are outside the measurement. Coverage is informational.
+Review missing branches before proposing a threshold. Keep local reports private.
+Build produces an sdist and a wheel built from that sdist. Install the wheel with
+`python -m pip install <wheel-path>` in an empty environment outside the checkout.
+Verify `python -m pip check`, both version commands, help and MCP discovery there.
 
-## Test suite
+## Browser prerequisites
 
-Run all tests:
+Install Chromium for the current Playwright version. On Linux CI use
+`python -m playwright install --with-deps chromium`. Set
+`PROFILEDOCK_TEST_MANUAL_BROWSER` to an absolute path to a dedicated Chrome or
+Chromium executable for Manual and Direct persistence tests. Provide a display
+for headed tests (for example via `xvfb-run -a` on Linux).
 
 ```bash
-python -m pytest -q
+python -m pytest -m browser -q -rs
+python -m pytest -m browser --require-browser -q -rs --durations=10
 ```
 
-Run unit tests without browser-marked integration tests:
+A missing browser prerequisite skips the affected local cases by default.
+Required mode fails setup instead. An explicitly invalid executable, broken
+installation, crash, timeout or application exception needs investigation.
+The test extra is still required for the full suite, even without browser binaries.
+Use isolated test profiles and loopback pages. Never point fixtures at real data.
+Use separate basetemp and cache directories for concurrent pytest invocations.
+Reproduce timing failures separately by node ID with the original timeout.
 
-```bash
-python -m pytest -q -m "not browser"
-```
+## GitHub Actions
 
-Run browser tests after installing Playwright Chromium or a supported system browser:
-
-```bash
-python -m pytest -q -m browser
-```
-
-Tests use temporary data roots and must never write into real user application-data directories. Controller tests create and terminate their own processes.
-
-### Test isolation budget
-
-The unit suite (`-m "not browser"`) targets sub-second isolation: every unit test should complete in well under 0.5 seconds of call time, keeping the full unit run around 15 seconds on developer hardware. Benchmark with:
-
-```bash
-python -m pytest -q -m "not browser" --durations=25
-```
-
-Reference numbers (Windows 11, Python 3.13): full suite ≈2 minutes for 550+ tests including browser-marked integration tests; median unit test <0.05 s. The unit suite alone (`-m "not browser"`) runs in about a minute on this hardware, dominated by the failed-startup rollback lifecycle test (~30 s, a real process-timeout scenario). Browser-marked tests are exempt from the sub-second budget; they launch real processes and take up to ~11 s each.
-
-If a new unit test appears above the 1 s mark in `--durations` without exercising a real process or timeout path, look for accidental sleeps, redundant metadata migrations per assertion, or filesystem work outside `tmp_path` before accepting the cost.
+CI runs on main pushes, pull requests to main and manual dispatch. The Ubuntu
+Python 3.12 quality job runs static checks, wheel smoke tests and branch coverage.
+Compatibility jobs test Python 3.10 and 3.14 on Linux plus Python 3.12 on Windows
+and macOS. These targets require verification on the corresponding runners.
+Ubuntu runs live tests sequentially under Xvfb to reduce browser contention.
+The live job rejects skipped tests and empty reports. No job publishes packages
+or uploads profiles, test logs or coverage data.
 
 ## Important coverage
 

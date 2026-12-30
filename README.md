@@ -17,7 +17,7 @@ Python 3.10 or newer is required. Google Chrome or Chromium is required for the 
 python scripts/setup_project.py --dev
 ```
 
-This creates an isolated `.venv` — nothing touches your system Python — and installs the exact pinned dependency versions from `requirements-dev.lock`. Activate it, then verify:
+This creates an isolated `.venv` — nothing touches your system Python — and installs the development extra using `requirements-dev.lock` as constraints. Activate it, then verify:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1

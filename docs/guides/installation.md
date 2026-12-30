@@ -24,7 +24,7 @@ The setup script creates a virtual environment in `.venv`: a self-contained fold
 This gives you two guarantees:
 
 - **No conflicts with your computer.** Your system Python's packages are never read or modified. Other projects and their virtual environments are untouched, and installing ProfileDock cannot break anything else on the machine.
-- **No conflicts inside the project.** Package versions are resolved together at install time. With `--dev`, every dependency is pinned to the exact tested version from `requirements-dev.lock`, so a fresh clone always produces the same working set of versions — no resolution surprises, no drift over time.
+- **Dependency resolution.** The setup script requests the selected extra in one pip transaction. Development installs use reference constraints. Python, platform markers and available wheels can affect resolution.
 
 The only thing a virtual environment shares with your system is the Python interpreter itself: the environment is created from whatever Python version you ran the setup script with, and it uses that interpreter's standard library. If you later uninstall or upgrade that Python installation, recreate the environment by deleting `.venv` and running the setup script again.
 
@@ -41,7 +41,9 @@ python scripts/setup_project.py --dev --with-playwright
 python scripts/setup_project.py --dev --with-playwright --test
 ```
 
-`--dev` installs `requirements-dev.lock`, a lockfile that pins every development and test dependency to the exact tested version. It is the recommended choice for anyone working on ProfileDock or running its tests, because it guarantees a reproducible environment: the same clone on any machine gets the same library versions. `--with-playwright` installs the Playwright extra and Chromium. `--test` installs the test extra when necessary and runs pytest after setup. The options are non-interactive and may be combined.
+`--dev` installs the editable development extra with reference constraints from `requirements-dev.lock`. The constraints are maintained against Python 3.12. They do not freeze every transitive, build or platform dependency. `--with-playwright` also installs Chromium. `--test` runs pytest with test dependencies. Missing optional browsers are reported separately. See [development](development.md) for required live tests.
+
+For the minimal CLI use `python -m pip install -e .`. Select `.[interactive]` for Textual, `.[playwright]` for browser automation and controller dependencies, `.[encryption]` for encrypted backups or `.[metrics]` for optional psutil sampling. Manual profile management does not require Playwright. A real Manual launch needs a supported browser.
 
 ## Manual setup on Windows PowerShell
 
