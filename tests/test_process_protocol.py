@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -580,6 +581,8 @@ def test_start_direct_chrome_validation_and_launch(executable_stub, tmp_path):
             side_effect=[True, True, True, True, False, False],
         ),
         patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+        patch("profiledock.process.direct.os.kill"),
+        patch("profiledock.process.direct._signal_posix_process_group"),
         patch("subprocess.run"),
     ):
         close_controller(str(data_dir), timeout=0)
@@ -626,10 +629,15 @@ def test_direct_chrome_close_failure_preserves_state(tmp_path):
     with (
         patch("profiledock.process_manager._alive", return_value=True),
         patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+        patch("profiledock.process.direct.os.kill") as terminate,
+        patch("profiledock.process.direct._signal_posix_process_group") as force,
         patch("profiledock.process_manager.subprocess.run"),
     ):
         with pytest.raises(BrowserLaunchError, match="did not close"):
             close_controller(str(data_dir), timeout=0)
+    if sys.platform != "win32":
+        terminate.assert_called_once_with(12345, signal.SIGTERM)
+        force.assert_called_once_with(12345, signal.SIGKILL)
     assert state_file.exists()
 
 

@@ -74,6 +74,7 @@ def test_manual_conflicting_presets_require_explicit_clear(manager):
 
 
 @pytest.mark.browser
+@pytest.mark.system_browser
 def test_manual_real_lifecycle(manager):
     binary = os.environ.get("PROFILEDOCK_TEST_MANUAL_BROWSER")
     if not binary:
@@ -132,11 +133,13 @@ def test_stopped_direct_does_not_start_playwright(manager):
 
 
 @pytest.mark.browser
+@pytest.mark.system_browser
 def test_manual_cookie_and_storage_survive_close(manager):
     _check_persistence(manager, "manual")
 
 
 @pytest.mark.browser
+@pytest.mark.system_browser
 def test_direct_cookie_and_storage_survive_close(manager):
     _check_persistence(manager, "direct")
 

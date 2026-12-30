@@ -27,8 +27,6 @@ from profiledock.process_manager import (
 )
 from profiledock.profile_manager import ProfileManager
 
-pytestmark = pytest.mark.browser
-
 
 def _process_alive(pid: int) -> bool:
     return _alive(pid)
@@ -68,20 +66,8 @@ def _terminate_owned_tree(pid: int) -> None:
         raise RuntimeError(f"test controller {pid} did not exit")
 
 
-@pytest.fixture(scope="session")
-def browser_available(tmp_path_factory):
-    playwright = pytest.importorskip("playwright.sync_api")
-    probe = tmp_path_factory.mktemp("browser-probe") / "browser-data"
-    try:
-        with playwright.sync_playwright() as instance:
-            context, _ = _launch_context(instance, str(probe), True)
-            context.close()
-    except playwright.Error as exc:
-        pytest.skip(f"no supported browser found: {exc}")
-
-
 @pytest.fixture
-def controller_env(tmp_path, browser_available):
+def controller_env(tmp_path):
     manager = ProfileManager(tmp_path)
     profile = manager.create("Test")
     data_dir = Path(profile.data_dir)
@@ -113,6 +99,7 @@ def _close(data_dir: Path, owned_pids: set[int], pid: int) -> None:
     owned_pids.discard(pid)
 
 
+@pytest.mark.browser
 def test_start_reports_ready_with_actual_page_count(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=3)
@@ -128,6 +115,7 @@ def test_start_reports_ready_with_actual_page_count(controller_env):
     assert is_running(str(data_dir))
 
 
+@pytest.mark.browser
 def test_controller_applies_launch_preset_options(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = start_controller(
@@ -143,6 +131,7 @@ def test_controller_applies_launch_preset_options(controller_env):
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_ready_state_publishes_before_slow_start_urls(controller_env):
 
     import threading
@@ -186,6 +175,7 @@ def test_ready_state_publishes_before_slow_start_urls(controller_env):
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_duplicate_launch_is_rejected(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     _start(data_dir, owned_pids)
@@ -207,12 +197,14 @@ def test_malformed_running_state_blocks_launch_and_is_preserved(controller_env):
         start_controller(str(data_dir), 1, headless=True)
 
 
+@pytest.mark.browser
 def test_close_exits_controller_and_removes_state(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=2)
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_relaunch_after_graceful_close(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     first = _start(data_dir, owned_pids, tabs=2)
@@ -222,6 +214,7 @@ def test_relaunch_after_graceful_close(controller_env):
     _close(data_dir, owned_pids, second["pid"])
 
 
+@pytest.mark.browser
 def test_persistent_state_survives_controller_cycles(controller_env):
     playwright = pytest.importorskip("playwright.sync_api")
     manager, profile, data_dir, owned_pids = controller_env
@@ -253,6 +246,7 @@ def test_persistent_state_survives_controller_cycles(controller_env):
     )
 
 
+@pytest.mark.browser
 def test_error_file_not_created_on_success(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     err = error_path(str(data_dir))
@@ -262,6 +256,7 @@ def test_error_file_not_created_on_success(controller_env):
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_channel_included_in_controller_state(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=1)
@@ -270,6 +265,7 @@ def test_channel_included_in_controller_state(controller_env):
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_launch_with_http_proxy_and_credentials(controller_env):
 
     from profiledock.process_manager import start_controller
@@ -286,6 +282,7 @@ def test_launch_with_http_proxy_and_credentials(controller_env):
     _close(data_dir, owned_pids, state["pid"])
 
 
+@pytest.mark.browser
 def test_sigterm_to_controller_cleans_up_browser_and_state(controller_env):
 
     if sys.platform == "win32":
@@ -379,6 +376,7 @@ def test_start_controller_preserves_native_exit_diagnostic(controller_env):
     assert "native startup failure" in error["message"]
 
 
+@pytest.mark.browser
 def test_error_file_cleaned_after_successful_launch(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     err = error_path(str(data_dir))
@@ -393,6 +391,7 @@ def test_error_file_cleaned_after_successful_launch(controller_env):
     assert not err.exists()
 
 
+@pytest.mark.browser
 def test_unexpected_process_exit_cleans_running_state(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=1)
@@ -403,6 +402,7 @@ def test_unexpected_process_exit_cleans_running_state(controller_env):
     assert not state_path(str(data_dir)).exists()
 
 
+@pytest.mark.browser
 def test_close_after_manual_closure_reports_not_running(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=1)
@@ -414,6 +414,7 @@ def test_close_after_manual_closure_reports_not_running(controller_env):
     assert not state_path(str(data_dir)).exists()
 
 
+@pytest.mark.browser
 def test_relaunch_after_unexpected_controller_exit(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     first = _start(data_dir, owned_pids, tabs=2)
@@ -424,6 +425,7 @@ def test_relaunch_after_unexpected_controller_exit(controller_env):
     _close(data_dir, owned_pids, second["pid"])
 
 
+@pytest.mark.browser
 def test_close_racing_with_manual_closure(controller_env):
     import threading
 
@@ -516,6 +518,7 @@ def test_controller_wait_stops_when_context_closes():
     assert context.checks == 2
 
 
+@pytest.mark.browser
 def test_list_shows_stopped_after_manual_closure(controller_env):
     from typer.testing import CliRunner
 
@@ -538,6 +541,7 @@ def test_list_shows_stopped_after_manual_closure(controller_env):
     assert "stopped" in result.output
 
 
+@pytest.mark.browser
 def test_close_timeout_with_dead_pid(controller_env):
     manager, profile, data_dir, owned_pids = controller_env
     state = _start(data_dir, owned_pids, tabs=1)

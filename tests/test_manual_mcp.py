@@ -107,6 +107,7 @@ def test_manual_transport_error(dispatcher, manager, transport):
 
 
 @pytest.mark.browser
+@pytest.mark.system_browser
 def test_manual_real_management(dispatcher, manager):
     import os
 

@@ -924,22 +924,19 @@ def test_migrated_profile_launches_with_persistent_browser_state(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     _, source_data = make_source(source)
-    try:
-        with playwright.sync_playwright() as instance:
-            source_context, _ = _launch_context(instance, str(source_data), True)
-            source_context.add_cookies(
-                [
-                    {
-                        "name": "migrated-session",
-                        "value": "preserved",
-                        "url": "https://example.com",
-                        "expires": time.time() + 3600,
-                    }
-                ]
-            )
-            source_context.close()
-    except playwright.Error as exc:
-        pytest.skip(f"no supported browser found: {exc}")
+    with playwright.sync_playwright() as instance:
+        source_context, _ = _launch_context(instance, str(source_data), True)
+        source_context.add_cookies(
+            [
+                {
+                    "name": "migrated-session",
+                    "value": "preserved",
+                    "url": "https://example.com",
+                    "expires": time.time() + 3600,
+                }
+            ]
+        )
+        source_context.close()
 
     destination = make_paths(tmp_path / "destination")
     report = migrate_project(source, destination)
@@ -961,13 +958,10 @@ def test_migrated_profile_launches_with_persistent_browser_state(tmp_path):
                 runtime_dir=destination.runtime_dir / "p1",
             )
 
-    try:
-        with playwright.sync_playwright() as instance:
-            destination_context, _ = _launch_context(instance, str(destination_data), True)
-            cookies = destination_context.cookies("https://example.com")
-            destination_context.close()
-    except playwright.Error as exc:
-        pytest.skip(f"no supported browser found: {exc}")
+    with playwright.sync_playwright() as instance:
+        destination_context, _ = _launch_context(instance, str(destination_data), True)
+        cookies = destination_context.cookies("https://example.com")
+        destination_context.close()
     assert any(cookie["name"] == "migrated-session" and cookie["value"] == "preserved" for cookie in cookies)
 
 
