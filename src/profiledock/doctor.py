@@ -19,8 +19,8 @@ from .data_root import (
     ensure_within_root,
     resolve_data_root,
     validate_path_component,
+    verify_owned_path,
 )
-from .fsops import rmtree_with_retry
 from .models import METADATA_SCHEMA_VERSION, MetadataDocument, Profile, migrate_metadata_value, utc_now
 from .process_manager import (
     _system_browser_executable,
@@ -580,11 +580,21 @@ def check_orphan_directories(root: Path) -> DiagnosticCheck:
 
 
 def _preserved_profile_entries(root: Path) -> list[Path]:
-    profiles_dir = DataPaths.from_root(root).profiles_dir
-    if not profiles_dir.exists():
-        return []
+    paths = DataPaths.from_root(root)
     return sorted(
-        entry for entry in profiles_dir.iterdir() if entry.name.startswith((".quarantine_", ".deleting-"))
+        entry
+        for folder in (paths.profiles_dir, paths.runtime_dir, paths.profiles_file.parent)
+        if folder.is_dir() and not _is_link(folder)
+        for entry in folder.iterdir()
+        if entry.name.startswith(
+            (
+                ".quarantine_",
+                ".deleting-",
+                ".removing-",
+                ".profiles.json.removing-",
+                ".profiles.json.bak.removing-",
+            )
+        )
     )
 
 
@@ -901,21 +911,13 @@ def repair_environment(
                     ".temp_migrating_*",
                 ):
                     stale_temp_dirs.extend(profiles_dir.glob(pattern))
-                cleaned_temps = 0
-                for temp_path in stale_temp_dirs:
-                    if temp_path.is_dir() and not _is_link(temp_path):
-                        try:
-                            ensure_tree_safe(temp_path, paths.root)
-                            rmtree_with_retry(temp_path)
-                            cleaned_temps += 1
-                        except OSError:
-                            pass
-                if cleaned_temps > 0:
+                if stale_temp_dirs:
                     repairs.append(
                         DiagnosticCheck(
                             id="repair_incomplete_operations",
-                            status=STATUS_OK,
-                            summary=f"Cleaned up {cleaned_temps} incomplete operation directory(ies).",
+                            status=STATUS_WARNING,
+                            summary=f"Preserved {len(stale_temp_dirs)} staging entries of unverified ownership. "
+                            "Close sessions and inspect private data before manual cleanup.",
                         )
                     )
         except MetadataLockedError:
@@ -1034,7 +1036,7 @@ def _repair_recreate_and_reattach(
     profiles_dir = paths.profiles_dir
     if recreate_missing_directories:
         recreated_count = 0
-        recreated_paths: list[Path] = []
+        recreated_paths: list[tuple[Path, os.stat_result]] = []
         preserved_entries = _preserved_profile_entries(paths.root)
         try:
             for p in doc.profiles:
@@ -1051,15 +1053,16 @@ def _repair_recreate_and_reattach(
                     if is_active_for_mutation(p.data_dir, paths.runtime_dir / p.id):
                         raise StorageError("cannot recreate data for an active profile")
                     ensure_within_root(p_data_path, paths.root)
-                    rollback_path = p_data_path.parent if not p_data_path.parent.exists() else p_data_path
-                    p_data_path.mkdir(parents=True, mode=0o700, exist_ok=False)
-                    recreated_paths.append(rollback_path)
+                    if not p_data_path.parent.exists():
+                        p_data_path.parent.mkdir(mode=0o700)
+                        recreated_paths.append((p_data_path.parent, p_data_path.parent.lstat()))
+                    p_data_path.mkdir(mode=0o700)
+                    recreated_paths.append((p_data_path, p_data_path.lstat()))
                     recreated_count += 1
         except Exception:
-            for recreated in reversed(recreated_paths):
-                if recreated.exists():
-                    ensure_tree_safe(recreated, paths.root)
-                    shutil.rmtree(recreated, ignore_errors=True)
+            for recreated, identity in reversed(recreated_paths):
+                verify_owned_path(recreated, paths.root, identity)
+                recreated.rmdir()
             raise
         if recreated_count > 0:
             repairs.append(

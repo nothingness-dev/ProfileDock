@@ -20,6 +20,7 @@ from .data_root import (
     ensure_tree_safe,
     ensure_within_root,
     validate_path_component,
+    verify_owned_path,
 )
 from .fsops import replace_with_retry as _replace_with_retry
 from .fsops import rmtree_with_retry, sha256_file
@@ -107,15 +108,17 @@ class RestoreConflictError(RestoreError):
     category = "invalid_input"
 
 
-def _restore_quarantines(quarantined: list[tuple[Path, Path]]) -> list[str]:
+def _restore_quarantines(quarantined: list[tuple[Path, Path, os.stat_result]]) -> list[str]:
 
     failures: list[str] = []
-    for q_dir, final_dir in reversed(quarantined):
-        if q_dir.exists() and not final_dir.exists():
-            try:
-                _replace_with_retry(q_dir, final_dir)
-            except OSError as exc:
-                failures.append(f"could not move '{q_dir.name}' back to '{final_dir.name}': {exc}")
+    for q_dir, final_dir, original in reversed(quarantined):
+        try:
+            verify_owned_path(q_dir, final_dir.parent, original)
+            if os.path.lexists(final_dir):
+                raise FileExistsError
+            _replace_with_retry(q_dir, final_dir)
+        except (OSError, DataRootError):
+            failures.append("could not restore quarantined directory")
     return failures
 
 
@@ -646,6 +649,9 @@ def _restore_stream(
         )
         temp_restore_root.mkdir(parents=True, mode=0o700)
 
+        staging_identity = temp_restore_root.lstat()
+        cleanup_failed = False
+        published: dict[Path, os.stat_result] = {}
         restored_results: list[RestoreProfileResult] = []
         finalized_dirs: list[tuple[Path, Path]] = []
 
@@ -685,7 +691,7 @@ def _restore_stream(
                 ensure_within_root(target_final_prof_dir, data_paths.root)
                 finalized_dirs.append((temp_prof_dir, target_final_prof_dir))
 
-            quarantined_existing: list[tuple[Path, Path]] = []
+            quarantined_existing: list[tuple[Path, Path, os.stat_result]] = []
             try:
                 for _, final_dir in finalized_dirs:
                     if final_dir.exists():
@@ -694,8 +700,9 @@ def _restore_stream(
                             dst_profiles_dir / f".quarantine_{final_dir.name}_{uuid4().hex[:8]}",
                             data_paths.root,
                         )
+                        original = final_dir.lstat()
                         _replace_with_retry(final_dir, q_dir)
-                        quarantined_existing.append((q_dir, final_dir))
+                        quarantined_existing.append((q_dir, final_dir, original))
             except Exception as exc:
                 rollback_failures = _restore_quarantines(quarantined_existing)
                 if rollback_failures:
@@ -708,7 +715,11 @@ def _restore_stream(
 
             try:
                 for temp_dir, final_dir in finalized_dirs:
+                    staged = temp_dir.lstat()
+                    if os.path.lexists(final_dir):
+                        raise RestoreError("destination changed during restore")
                     _replace_with_retry(temp_dir, final_dir)
+                    published[final_dir] = staged
 
                 new_profiles_map = {p.id: p for p in current_doc.profiles}
                 for prof in to_restore:
@@ -764,19 +775,21 @@ def _restore_stream(
                         data_paths.root,
                     )
 
-                for q_dir, _ in quarantined_existing:
+                for q_dir, _, original in quarantined_existing:
                     try:
                         ensure_tree_safe(q_dir, data_paths.root)
+                        verify_owned_path(q_dir, data_paths.root, original)
                         rmtree_with_retry(q_dir)
                     except (DataRootError, OSError):
-                        pass
+                        cleanup_failed = True
 
             except Exception as exc:
                 cleanup_failures: list[str] = []
-                for _temp_dir, final_dir in finalized_dirs:
+                for final_dir, staged in published.items():
                     if final_dir.exists():
                         try:
                             ensure_tree_safe(final_dir, data_paths.root)
+                            verify_owned_path(final_dir, data_paths.root, staged)
                             rmtree_with_retry(final_dir)
                         except (DataRootError, OSError) as rmtree_exc:
                             cleanup_failures.append(
@@ -791,12 +804,17 @@ def _restore_stream(
                 raise
 
         finally:
-            if temp_restore_root.exists():
+            if os.path.lexists(temp_restore_root):
                 try:
                     ensure_tree_safe(temp_restore_root, data_paths.root)
+                    verify_owned_path(temp_restore_root, data_paths.root, staging_identity)
                     rmtree_with_retry(temp_restore_root)
                 except (DataRootError, OSError):
-                    pass
+                    cleanup_failed = True
+
+        if cleanup_failed:
+            for result_item in restored_results:
+                result_item.message = "Restored, cleanup incomplete. Do not repeat restore. Inspect sensitive staging data with Doctor."
 
         return RestoreReport(
             archive_path=str(archive),

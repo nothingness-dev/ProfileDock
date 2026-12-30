@@ -1,4 +1,4 @@
-import shutil
+import os
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
@@ -13,6 +13,7 @@ from .data_root import (
     ensure_within_root,
     resolve_data_root,
     validate_path_component,
+    verify_owned_path,
 )
 from .engine import resolve_engine_strict
 from .fsops import rmtree_with_retry
@@ -124,15 +125,27 @@ class ProfileManager:
             break
         if not profile_id:
             raise StorageError("could not allocate a unique profile ID")
+        original = profile_dir.lstat()
+        data_dir = profile_dir / "browser-data"
+        created_data = None
         try:
             profile_dir.chmod(0o700)
-            data_dir = profile_dir / "browser-data"
             data_dir.mkdir(mode=0o700)
+            created_data = data_dir.lstat()
             data_dir.chmod(0o700)
             profile = Profile(profile_id, name, utc_now(), str(data_dir), engine=engine)
             add_profile_atomic(profile, self.profiles_file, self.profiles_dir, self.backup_file)
         except Exception:
-            shutil.rmtree(profile_dir, ignore_errors=True)
+            try:
+                verify_owned_path(profile_dir, self.root, original)
+                if created_data is not None:
+                    verify_owned_path(data_dir, self.root, created_data)
+                    data_dir.rmdir()
+                profile_dir.rmdir()
+            except (OSError, DataRootError):
+                raise StorageError(
+                    "Creation failed and cleanup is incomplete. Inspect profile directories with Doctor."
+                ) from None
             raise
         return profile
 
@@ -157,7 +170,7 @@ class ProfileManager:
             raise ProfileRunningError("profile is already running; close it before deletion")
         if profile_root.exists():
             ensure_tree_safe(profile_root, self.root)
-        moved: list[tuple[Path, Path]] = []
+        moved: list[tuple[Path, Path, os.stat_result]] = []
 
         def quarantine(current: Profile) -> None:
             if current.identity != profile.identity or current.name != profile.name:
@@ -169,21 +182,40 @@ class ProfileManager:
                     destination = ensure_within_root(
                         source.with_name(f".deleting-{profile.id}-{uuid.uuid4().hex}"), self.root
                     )
+                    original = source.lstat()
                     source.replace(destination)
-                    moved.append((source, destination))
+                    moved.append((source, destination, original))
 
         try:
             remove_profile_atomic(
                 profile.id, self.profiles_file, self.profiles_dir, self.backup_file, before_remove=quarantine
             )
         except Exception:
-            for source, destination in reversed(moved):
-                if not source.exists():
+            incomplete = False
+            for source, destination, original in reversed(moved):
+                try:
+                    verify_owned_path(destination, self.root, original)
+                    if os.path.lexists(source):
+                        incomplete = True
+                        continue
                     destination.replace(source)
+                except (OSError, DataRootError):
+                    incomplete = True
+            if incomplete:
+                raise StorageError(
+                    "Deletion rollback incomplete. Preserve staged data and run Doctor."
+                ) from None
             raise
-        for _, destination in moved:
-            ensure_tree_safe(destination, self.root)
-            rmtree_with_retry(destination)
+        incomplete = False
+        for _, destination, original in moved:
+            try:
+                ensure_tree_safe(destination, self.root)
+                verify_owned_path(destination, self.root, original)
+                rmtree_with_retry(destination)
+            except (OSError, DataRootError):
+                incomplete = True
+        if incomplete:
+            raise StorageError("Profile deleted, cleanup incomplete. Do not retry deletion. Run Doctor.")
         return profile
 
     def _updated_profile(self, doc: MetadataDocument, profile_id: str) -> Profile:

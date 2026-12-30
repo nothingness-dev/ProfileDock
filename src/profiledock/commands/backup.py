@@ -311,6 +311,8 @@ def restore_command(
     if report.restored:
         typer.echo("Restored profiles:")
         for p in report.restored:
+            if p.message != "successfully restored":
+                typer.echo(p.message)
             eng_label = p.engine or "default (direct)"
             typer.echo(
                 f"  + {p.name} ({p.id}) [engine: {eng_label}] - {p.file_count} files ({p.total_bytes} bytes)"

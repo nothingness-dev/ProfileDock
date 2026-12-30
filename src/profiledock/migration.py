@@ -14,6 +14,7 @@ from .data_root import (
     ensure_tree_safe,
     ensure_within_root,
     validate_path_component,
+    verify_owned_path,
 )
 from .fsops import replace_with_retry as _replace_with_retry
 from .fsops import rmtree_with_retry, sha256_file
@@ -344,29 +345,44 @@ def _remove_source(layout: SourceLayout, profiles: list[Profile]) -> None:
                 False,
             )
         )
-    moved: list[tuple[Path, Path, bool]] = []
+    moved: list[tuple[Path, Path, bool, os.stat_result]] = []
     try:
         for original, quarantine, is_directory in staged:
+            identity = original.lstat()
             original.replace(quarantine)
-            moved.append((original, quarantine, is_directory))
+            moved.append((original, quarantine, is_directory, identity))
     except Exception:
-        for original, quarantine, _ in reversed(moved):
-            if quarantine.exists() and not original.exists():
+        incomplete = False
+        for original, quarantine, _, identity in reversed(moved):
+            try:
+                verify_owned_path(quarantine, layout.root, identity)
+                if os.path.lexists(original):
+                    incomplete = True
+                    continue
                 quarantine.replace(original)
+            except (OSError, DataRootError):
+                incomplete = True
+        if incomplete:
+            raise MigrationError(
+                "Destination committed. Source rollback incomplete. Preserve staged data."
+            ) from None
         raise
-    for _, quarantine, is_directory in moved:
-        if is_directory:
-            try:
+    incomplete = False
+    for _, quarantine, is_directory, identity in moved:
+        try:
+            if is_directory:
                 ensure_tree_safe(quarantine, layout.root)
+            verify_owned_path(quarantine, layout.root, identity)
+            if is_directory:
                 rmtree_with_retry(quarantine)
-            except (DataRootError, OSError):
-                pass
-        else:
-            try:
-                ensure_within_root(quarantine, layout.root)
-                quarantine.unlink(missing_ok=True)
-            except (DataRootError, OSError):
-                pass
+            else:
+                quarantine.unlink()
+        except (DataRootError, OSError):
+            incomplete = True
+    if incomplete:
+        raise MigrationError(
+            "Destination committed, source cleanup incomplete. Inspect hidden .removing- entries before further changes."
+        )
     for directory in (layout.profiles_dir, layout.runtime_dir):
         if directory is not None and directory.exists():
             try:
@@ -455,7 +471,7 @@ def migrate_project(
             to_migrate.append(profile)
 
         temporary_directories: list[tuple[Path, Path]] = []
-        finalized_directories: list[Path] = []
+        owned: dict[Path, os.stat_result] = {}
         try:
             stale_temporary = list(destination_profiles.glob(".m-*"))
             for profile in to_migrate:
@@ -480,6 +496,7 @@ def migrate_project(
                     destination_profiles / f".m-{uuid4().hex[:12]}", destination_root
                 )
                 temporary.mkdir(mode=0o700)
+                owned[temporary] = temporary.lstat()
                 temporary_data = temporary / "browser-data"
                 temporary_directories.append((temporary, final_profile))
                 shutil.copytree(
@@ -498,8 +515,11 @@ def migrate_project(
                     raise MigrationError(f"source profile data changed during migration: {profile.id}")
 
             for temporary, final_profile in temporary_directories:
+                verify_owned_path(temporary, destination_root, owned[temporary])
+                if os.path.lexists(final_profile):
+                    raise ConflictError("destination changed during migration")
                 _replace_with_retry(temporary, final_profile)
-                finalized_directories.append(final_profile)
+                owned[final_profile] = owned.pop(temporary)
 
             new_profiles = list(existing_profiles)
             for profile in to_migrate:
@@ -530,14 +550,18 @@ def migrate_project(
                     destination_root,
                 )
         except Exception as exc:
-            for temporary, _ in temporary_directories:
-                if temporary.exists():
-                    ensure_tree_safe(temporary, destination_root)
-                    shutil.rmtree(temporary, ignore_errors=True)
-            for final_profile in finalized_directories:
-                if final_profile.exists():
-                    ensure_tree_safe(final_profile, destination_root)
-                    shutil.rmtree(final_profile, ignore_errors=True)
+            incomplete = False
+            for directory, identity in owned.items():
+                try:
+                    ensure_tree_safe(directory, destination_root)
+                    verify_owned_path(directory, destination_root, identity)
+                    rmtree_with_retry(directory)
+                except (DataRootError, OSError):
+                    incomplete = True
+            if incomplete:
+                raise MigrationError(
+                    "Migration rollback incomplete. Inspect destination staging data."
+                ) from None
             if isinstance(exc, (MigrationError, ValidationError)):
                 raise
             if isinstance(exc, OSError):

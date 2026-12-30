@@ -272,3 +272,10 @@ def resolve_data_root(
         except OSError as exc:
             raise DataRootError(f"cannot prepare data root: {exc}") from exc
     return paths
+
+
+def verify_owned_path(path: Path, root: Path, original: os.stat_result) -> None:
+    """Refuse cleanup or rollback if the operation's staged object was replaced."""
+    ensure_within_root(path, root)
+    if _is_link(path) or not original.st_ino or not os.path.samestat(original, path.lstat()):
+        raise DataRootError("staged object identity changed", category="security_violation")

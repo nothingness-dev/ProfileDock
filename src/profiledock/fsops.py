@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .data_root import _is_link
+from .data_root import _is_link, ensure_tree_safe, verify_owned_path
 
 
 def sha256_file(path: Path) -> str:
@@ -37,11 +37,17 @@ def replace_with_retry(source: Path, target: Path, timeout: float = 2.0) -> None
 
 
 def rmtree_with_retry(directory: Path, timeout: float = 5.0) -> None:
-
+    try:
+        original = directory.lstat()
+    except FileNotFoundError:
+        return
     deadline = time.monotonic() + timeout
     poll_interval = 0.02
     while True:
         try:
+            if poll_interval > 0.02:
+                ensure_tree_safe(directory, directory.parent)
+            verify_owned_path(directory, directory.parent, original)
             shutil.rmtree(directory, ignore_errors=False)
             return
         except FileNotFoundError:

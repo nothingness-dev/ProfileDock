@@ -1,8 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
-from profiledock import doctor, storage
+from profiledock import doctor, restore, storage
+from profiledock.backup import create_backup_archive
 from profiledock.data_root import DataRootError, validate_path_component
 
 
@@ -75,3 +77,82 @@ def test_limits_and_schema(manager):
     with path.open("wb") as file:
         file.truncate(STATE_LIMIT + 1)
     assert state_file_is_unreadable(path)
+
+
+def test_restore_residue(manager, tmp_path, monkeypatch):
+    p = manager.create("Demo")
+    marker = Path(p.data_dir) / "marker"
+    marker.write_text("before")
+    archive = tmp_path / "test.tar.gz"
+    create_backup_archive([p], manager.paths, archive)
+    marker.write_text("after")
+    remove = restore.rmtree_with_retry
+
+    def fail(path):
+        if path.name.startswith(".quarantine_"):
+            raise PermissionError("secret")
+        remove(path)
+
+    monkeypatch.setattr(restore, "rmtree_with_retry", fail)
+    report = restore.restore_backup_archive(archive, manager.paths, overwrite=True)
+    assert marker.read_text() == "before"
+    assert "cleanup" in report.restored[0].message.lower()
+    assert "secret" not in repr(report)
+
+
+def test_delete_replacement_survives(manager, monkeypatch):
+    from profiledock import profile_manager
+
+    p = manager.create("Demo")
+    check = profile_manager.ensure_tree_safe
+
+    def swap(path, root):
+        if path.name.startswith(".deleting-"):
+            path.rename(path.with_name("preserved"))
+            path.mkdir()
+            (path / "external").write_bytes(b"private")
+        return check(path, root)
+
+    monkeypatch.setattr(profile_manager, "ensure_tree_safe", swap)
+    with pytest.raises(storage.StorageError, match="Profile deleted, cleanup incomplete"):
+        manager.delete(p)
+    assert manager.list_profiles() == []
+    assert next(manager.profiles_dir.glob(".deleting-*/external")).read_bytes() == b"private"
+    assert doctor.check_recoverable_profile_data(manager.root).status == doctor.STATUS_WARNING
+
+
+def test_collision_adapters(manager):
+    from typer.testing import CliRunner
+
+    from profiledock.cli import app
+    from profiledock.commands.mcp_management import manage
+    from profiledock.tui.backend import BackendError, _create
+
+    manager.create("Straße")
+    before = manager.profiles_file.read_bytes()
+    result = CliRunner().invoke(app, ["--data-root", str(manager.root), "create", "STRASSE"])
+    assert result.exit_code != 0 and "duplicate" in result.output
+    with pytest.raises(BackendError, match="duplicate") as error:
+        _create(manager, {"name": "STRASSE"})
+    assert error.value.category == "invalid_input"
+    with pytest.raises(ValueError, match="duplicate"):
+        manage(manager, "profile_create", {"name": "STRASSE"})
+    assert manager.profiles_file.read_bytes() == before
+
+
+def test_cleanup_stops_on_replacement_during_retry(tmp_path, monkeypatch):
+    from profiledock import fsops
+
+    target = tmp_path / "owned"
+    target.mkdir()
+
+    def replace_before_retry(path, **kwargs):
+        path.rename(tmp_path / "moved")
+        path.mkdir()
+        (path / "external").touch()
+        raise PermissionError
+
+    monkeypatch.setattr(fsops.shutil, "rmtree", replace_before_retry)
+    with pytest.raises(DataRootError):
+        fsops.rmtree_with_retry(target)
+    assert (target / "external").exists()

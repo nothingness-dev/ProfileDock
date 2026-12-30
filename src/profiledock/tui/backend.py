@@ -1409,6 +1409,8 @@ def _restore(paths: DataPaths, values: dict[str, object]) -> Text:
         style="dim",
     )
     for item in report.restored:
+        if item.message != "successfully restored":
+            body.append(f"\n{item.message}", style="yellow")
         body.append(f"\n  + {item.name} ({item.id})", style="green")
     for item in report.skipped:
         body.append(f"\n  = {item.name} ({item.id})", style="yellow")

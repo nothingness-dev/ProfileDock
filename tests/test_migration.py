@@ -996,3 +996,18 @@ def test_migrate_excludes_runtime_state_files(tmp_path):
 
     loaded = load_metadata(destination_paths.profiles_file)
     assert len(loaded.profiles) == 1
+
+
+def test_remove_source_reports_residual_data(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    make_source(source)
+    destination = make_paths(tmp_path / "destination")
+    with patch("profiledock.migration.rmtree_with_retry", side_effect=PermissionError("synthetic-secret")):
+        with pytest.raises(
+            MigrationError, match="Destination committed, source cleanup incomplete"
+        ) as caught:
+            migrate_project(source, destination, remove_source=True)
+    assert "synthetic-secret" not in str(caught.value)
+    assert load_metadata(destination.profiles_file).profiles[0].id == "p1"
+    assert list((source / "profiles").glob(".removing-*/browser-data"))

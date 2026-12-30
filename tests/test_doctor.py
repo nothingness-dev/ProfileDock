@@ -703,7 +703,8 @@ def test_repair_incomplete_operations_cleanup(tmp_path, name):
 
     repairs = repair_environment(tmp_path)
     assert any(r.id == "repair_incomplete_operations" for r in repairs)
-    assert not stale_temp.exists()
+    assert (stale_temp / "partial.txt").read_bytes() == b"data"
+    assert any(r.id == "repair_incomplete_operations" and r.status == STATUS_WARNING for r in repairs)
 
 
 @pytest.mark.parametrize("prefix", [".quarantine_p1_", ".deleting-p1-"])
@@ -796,7 +797,7 @@ def test_repair_does_not_inspect_preserved_directory_trees(tmp_path):
         repair_environment(tmp_path)
 
     assert preserved.is_dir()
-    assert not scratch.exists()
+    assert scratch.is_dir()
 
 
 def test_repair_preserves_interrupted_restore_before_finalization(tmp_path):
@@ -1206,32 +1207,29 @@ def test_orphan_check_ignores_transient_operation_directories(tmp_path):
     assert "deleting" not in res.summary
 
 
-def test_repair_temp_cleanup_retries_through_transient_file_locks(tmp_path, monkeypatch):
+def test_owned_restore_cleanup_retries_through_transient_file_locks(tmp_path, manager, monkeypatch):
+    import shutil
 
-    import shutil as shutil_module
+    from profiledock.backup import create_backup_archive
+    from profiledock.restore import restore_backup_archive
 
-    from profiledock import doctor as doctor_module
+    profile = manager.create("transient")
+    archive = tmp_path / "test.tar.gz"
+    create_backup_archive([profile], manager.paths, archive)
+    attempts = []
+    real_rmtree = shutil.rmtree
 
-    layout = paths(tmp_path)
-    stale_temp = layout.profiles_dir / ".temp_restore_abc123"
-    stale_temp.mkdir(parents=True)
-
-    real_rmtree = shutil_module.rmtree
-    attempts = {"count": 0}
-
-    def flaky_rmtree(path, *args, **kwargs):
-        if str(path) == str(stale_temp) and attempts["count"] < 1:
-            attempts["count"] += 1
-            raise PermissionError(5, "Access is denied (transient AV scan)")
+    def flaky(path, *args, **kwargs):
+        if path.name.startswith(".temp_restore_"):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise PermissionError(5, "transient lock")
         return real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(doctor_module.shutil, "rmtree", flaky_rmtree)
-
-    repairs = repair_environment(tmp_path)
-    assert any(r.id == "repair_incomplete_operations" for r in repairs), (
-        "cleanup was skipped by a transient lock instead of retried"
-    )
-    assert not stale_temp.exists()
+    monkeypatch.setattr(shutil, "rmtree", flaky)
+    report = restore_backup_archive(archive, manager.paths, overwrite=True)
+    assert report.restored[0].message == "successfully restored"
+    assert len(attempts) == 2 and not attempts[0].exists()
 
 
 def test_repair_failure_is_reported_not_swallowed(tmp_path):

@@ -47,8 +47,6 @@ def test_delete_retries_directory_removal_while_files_are_locked(manager, monkey
     import shutil as shutil_module
     import time as time_module
 
-    from profiledock import profile_manager as pm_module
-
     profile = manager.create("LockedTree")
     profile_id = profile.id
 
@@ -62,7 +60,7 @@ def test_delete_retries_directory_removal_while_files_are_locked(manager, monkey
             raise PermissionError(5, "Access is denied (transient AV scan)")
         return real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(pm_module.shutil, "rmtree", flaky_rmtree)
+    monkeypatch.setattr(shutil_module, "rmtree", flaky_rmtree)
     monkeypatch.setattr(time_module, "sleep", lambda *_: None)
 
     manager.delete(profile.id)
