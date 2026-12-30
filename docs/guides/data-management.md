@@ -307,7 +307,41 @@ entry.
 
 Deletion is permanent unless an independent backup exists.
 
+## Profile identity
+
+Create and rename compare trimmed names using Unicode case folding followed by NFC normalization.
+For example, `Work` conflicts with ` work `, and composed and decomposed spellings of `Café`
+conflict. The comparison key does not replace the displayed spelling. New names cannot contain
+control characters. Profile IDs use 1–64 ASCII letters, digits, underscores or hyphens, beginning
+with a letter or digit. IDs that differ only by case and Windows device IDs such as `CON` and
+`COM1` are unsafe even on a case-sensitive filesystem.
+
+Normal selectors still try the exact ID first, then an ID prefix, then the exact display name.
+Matching is case-sensitive. Ambiguous prefixes stop selection. The TUI binds its selection
+to the original profile and data root. A historical display-name conflict can be repaired one
+profile at a time. Review IDs before renaming, especially when a name resembles an ID.
+
+```bash
+profiledock list
+profiledock rename 4a90b126 "Work archive"
+profiledock doctor
+```
+
+CLI, Textual and MCP creation share the same locked write checks. For a combined backup,
+resolve conflicting names first or back up each profile separately by full ID. Restore and
+migration can also reject collisions at the destination. Overwrite cannot transfer another
+profile's name to an unrelated ID. Duplicate IDs or shared directories require independent
+recovery review. Avoid editing IDs or moving browser directories to resolve a name conflict.
+
 ## Recovery
+
+Metadata and its backup are UTF-8 JSON without a BOM. Empty or truncated files, invalid
+encoding and repeated object keys are errors. The 64 MiB limit for each metadata document
+leaves room for many profiles with presets. Runtime JSON is limited to 16 MiB per file,
+matching the existing archive manifest ceiling. These are byte limits before decoding.
+Reads check regular files, bytes consumed and file identity. Oversized files are rejected
+without truncation. Preserve an oversized document for offline review and use a compatible
+newer reader for a future schema. Repair does not downgrade a future schema.
 
 Run diagnostics before manual edits:
 
@@ -316,9 +350,28 @@ profiledock doctor
 profiledock doctor --repair
 ```
 
-Doctor can recover a valid metadata backup, migrate legacy metadata, remove verifiably stale runtime state, and clean known incomplete temporary operations. When recovery rewrites a corrupt `profiles.json` from its backup, the unreadable primary is first preserved beside it under a diagnostic name (`.profiles.json.corrupt-<hex>`) so nothing recoverable or diagnostic is lost. If primary and backup metadata are both corrupted, or runtime state is ambiguous, ProfileDock preserves evidence and requires manual review.
+Doctor can recover a valid metadata backup, migrate legacy metadata, and remove verifiably stale runtime state. Unreadable runtime state requires manual verification of browser ownership. When recovery rewrites a corrupt `profiles.json` from its backup, the unreadable primary is first preserved beside it under a diagnostic name (`.profiles.json.corrupt-<hex>`) so nothing recoverable or diagnostic is lost. If primary and backup metadata are both corrupted, or runtime state is ambiguous, ProfileDock preserves evidence and requires manual review.
 
-Directories named `profiles/.quarantine_<id>_<suffix>` and `profiles/.deleting-<id>-<suffix>` contain original data staged during restore or deletion. An interruption can leave the only remaining browser session there. Doctor preserves these entries and reports `recoverable_profile_data`, even when a replacement profile directory exists or metadata is missing or corrupt. It does not automatically choose a copy to restore or decide that the original is disposable. Disposable restore and migration staging directories can still be cleaned under the metadata lock.
+Directories named `profiles/.quarantine_<id>_<suffix>` and `profiles/.deleting-<id>-<suffix>` contain original data staged during restore or deletion. An interruption can leave the only remaining browser session there. Doctor preserves these entries and reports `recoverable_profile_data`, even when a replacement profile directory exists or metadata is missing or corrupt. It does not automatically choose a copy to restore or decide that the original is disposable. Doctor also preserves unverified restore and migration staging directories
+(`.temp_restore_*`, `.m-*`, `.temp_migrating_*`). A recognizable name alone cannot establish
+who created a directory. Check both roots after a migration, including hidden `.removing-`
+entries for source data or metadata. Inspect runtime directories as well as profile data.
+
+### Incomplete cleanup
+
+A restore can commit and still leave a private copy behind. The CLI and TUI show the
+cleanup warning. In CLI JSON inspect each restored profile's `message`. The MCP restore
+tool only returns counts and does not support overwrite. Check Doctor and the selected
+root separately for residue. Deletion or migration can report an error *after* metadata
+has committed. If the message says the destination was committed or the profile was
+deleted, verify the resulting inventory before taking any further action. Repeating the
+original command can destroy the remaining copy. Treat leftover files as sensitive,
+including browser cookies, saved credentials and launch options. Ordinary file removal
+does not guarantee physical erasure.
+
+On POSIX, normal Direct and Manual shutdown first asks the identified browser process to
+exit so it can flush session data. Forced termination, a crash or a Windows platform-specific
+shutdown can behave differently. Confirm the session stopped before making a backup.
 
 Before manual recovery:
 
