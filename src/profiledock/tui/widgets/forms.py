@@ -10,7 +10,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static
+from textual.widgets import Button, Checkbox, Input, Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from ..actions import (
@@ -474,6 +474,10 @@ class FormPanel(VerticalScroll):
         color: $error;
         margin-bottom: 1;
     }
+    FormPanel #field-urls {
+        height: 5;
+        width: 1fr;
+    }
     FormPanel Input {
         border: none;
         background: $panel;
@@ -847,6 +851,9 @@ class FormPanel(VerticalScroll):
 
     def _field_value(self, spec: FieldSpec) -> object:
         try:
+            if spec.name == "urls":
+                text = self.query_one("#field-urls", TextArea).text
+                return [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()] or None
             if spec.kind in (FieldKind.TEXT, FieldKind.NUMBER, FieldKind.PATH):
                 field = self.query_one(f"#field-{spec.name}", Input)
                 if field.disabled and spec.name in {"proxy", "user_agent", "locale", "timezone"}:
@@ -1022,6 +1029,8 @@ class FormPanel(VerticalScroll):
         return Label(spec.hint, classes="field-hint") if spec.hint else None
 
     def _build_field(self, spec: FieldSpec, preselect_profile: str) -> Widget:
+        if spec.name == "urls":
+            return self._simple_row(spec, TextArea(id="field-urls", tab_behavior="focus"))
         if spec.kind in (FieldKind.TEXT, FieldKind.NUMBER, FieldKind.PATH):
             restrict = "[0-9]" if spec.kind is FieldKind.NUMBER else None
             control: Widget = FormInput(
@@ -1107,6 +1116,10 @@ class FormPanel(VerticalScroll):
             classes="advanced" if spec.advanced else None,
         )
 
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        event.stop()
+        self._refresh_preview()
+
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
         self._refresh_preview()
@@ -1148,6 +1161,7 @@ class FormPanel(VerticalScroll):
         self.post_message(self.ControlChanged())
         if self._spec and self._spec.id == "launch" and event.value != self._last_profile:
             self._last_profile = event.value
+            self.query_one("#field-urls", TextArea).load_text("")
             for field in self.query(FormInput):
                 if field.id and field.id.startswith("field-"):
                     field.value = ""

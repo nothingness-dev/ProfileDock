@@ -13,7 +13,7 @@ from ..launch_service import (
     preview_tabs,
 )
 from ..models import Profile
-from .actions import ENGINE_INHERIT, IDENTITY_FIELDS
+from .actions import ENGINE_INHERIT, IDENTITY_FIELDS, launch_urls
 
 
 def form_plan(profile: Profile, values: dict[str, object]) -> tuple[LaunchPlan, list[str]]:
@@ -23,7 +23,7 @@ def form_plan(profile: Profile, values: dict[str, object]) -> tuple[LaunchPlan, 
         tabs = int(raw) if raw else None
     except ValueError:
         raise LaunchPlanError("Tabs must be a positive integer.") from None
-    urls = [u for u in str(values.get("urls") or "").split(",") if u.strip()]
+
     identity: dict[str, str | None] = {}
     for key in IDENTITY_FIELDS:
         value = str(values.get(key) or "").strip()
@@ -32,7 +32,7 @@ def form_plan(profile: Profile, values: dict[str, object]) -> tuple[LaunchPlan, 
         profile,
         engine=None if engine == ENGINE_INHERIT else engine or None,
         tabs=preview_tabs(profile, tabs),
-        urls=urls or None,
+        urls=launch_urls(values.get("urls")),
         browser=str(values.get("browser") or "").strip() or None,
         proxy=identity["proxy"],
         user_agent=identity["user_agent"],

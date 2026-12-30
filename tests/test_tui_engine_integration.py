@@ -252,6 +252,18 @@ async def test_launch_switch_preview_pilot(env, monkeypatch):
         await wait_until(pilot, lambda: len(app._rows) == 2)
         await app.begin_action(ACTIONS_BY_ID["launch"], p.id)
         await pilot.pause()
+        await pilot.press("ctrl+o")
+        editor = app.query_one("#field-urls")
+        editor.focus()
+        url = "https://example.test/a,b?next=x,y"
+        editor.load_text(url)
+        editor.move_cursor((0, len(url)))
+        await pilot.press("enter")
+        editor.insert("about:blank")
+        await pilot.pause()
+        assert app.query_one("#form-pane").values()["urls"] == [url, "about:blank"]
+        await pilot.press("tab")
+        assert app.focused is not editor
         app.query_one("#field-tabs").value = "7"
         app.query_one("#field-proxy").value = "http://user:private@localhost"
         app.query_one("#toggle-headless").value = True
@@ -266,6 +278,7 @@ async def test_launch_switch_preview_pilot(env, monkeypatch):
             and not values["proxy"]
             and not values["headless"]
             and not values["tabs"]
+            and not values["urls"]
         )
         assert app.query_one("#field-proxy").disabled
         app.query_one("#form-dry-run").press()
@@ -371,3 +384,29 @@ async def test_manual_override_requires_explicit_clears_pilot(env, monkeypatch):
         assert not form.validate()
         assert "private" not in form.preview_command(form.values())
         assert not form.values()["flags"] and not form.values()["headless"]
+
+
+def test_launch_url_boundaries(env):
+    from profiledock.tui.actions import build_argv
+    from profiledock.tui.launch import form_plan
+
+    _, _, p = env
+    url = "https://example.test/a,b?next=x,y"
+    for raw in (url, [url], url + "\r\nabout:blank"):
+        values = {"tabs": "2", "urls": raw, "profile": p.id}
+        expected = (url, "about:blank") if isinstance(raw, str) and "\n" in raw else (url,)
+        assert form_plan(p, values)[0].urls == expected
+        argv = build_argv(ACTIONS_BY_ID["launch"], values)
+        assert tuple(argv[i + 1] for i, v in enumerate(argv) if v == "--url") == expected
+
+
+def test_comma_before_scheme_is_part_of_query(env):
+    from profiledock.tui.actions import build_argv
+    from profiledock.tui.launch import form_plan
+
+    _, _, p = env
+    url = "https://example.test/a?list=x,https://example.test/b"
+    for raw in (url, [url]):
+        values = {"tabs": "1", "urls": raw, "profile": p.id}
+        assert form_plan(p, values)[0].urls == (url,)
+        assert build_argv(ACTIONS_BY_ID["launch"], values)[-2:] == ["--url", url]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -159,8 +160,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
                 "urls",
                 "Start URLs",
                 FieldKind.TEXT,
-                placeholder="https://… (comma separated)",
-                hint="comma separated",
+                hint="one per line",
                 advanced=True,
                 argv="repeat",
                 flag_name="url",
@@ -604,6 +604,31 @@ def _cli_flag(spec: FieldSpec) -> str:
     return f"--{name.replace('_', '-')}"
 
 
+def launch_urls(value: object) -> list[str] | None:
+    """The editor supplies a list. Legacy string callers used commas between URLs."""
+    if value is None:
+        return None
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    if not isinstance(value, str):
+        raise ValueError("Expected one startup URL per line.")
+    parts = value.replace("\r\n", "\n").split("\n")
+    if len(parts) == 1:
+        # Legacy strings can separate bare origins. Never split inside a path, query or fragment.
+        first, comma, rest = value.partition(",")
+        parts = []
+        while (
+            comma
+            and re.fullmatch(r"about:blank|https?://[^/?#,]+", first.strip(), re.IGNORECASE)
+            and rest.lstrip().lower().startswith(("http://", "https://", "about:"))
+        ):
+            parts.append(first)
+            value = rest
+            first, comma, rest = value.partition(",")
+        parts.append(value)
+    return [part for part in parts if part.strip()] or None
+
+
 def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
     if action.id == "cookies":
         scope = CookieScope.parse(values)
@@ -615,6 +640,13 @@ def build_argv(action: ActionSpec, values: dict[str, object]) -> list[str]:
     for spec in action.fields:
         mode = _argv_mode(spec)
         value = values.get(spec.name)
+        if action.id == "launch" and spec.name == "urls":
+            urls = launch_urls(value)
+            if urls == []:
+                raise ValueError("TUI only. An empty override suppresses saved URLs.")
+            for url in urls or []:
+                tail.extend([_cli_flag(spec), url.strip()])
+            continue
         if mode == "boolean":
             if value:
                 tail.append(_cli_flag(spec))
