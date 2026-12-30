@@ -234,3 +234,42 @@ def test_incremental_recovery(manager):
     manager.rename(second.id, "Separate")
     assert manager.get(first.id).name == "Shared"
     assert manager.get(second.id).name == "Separate"
+
+
+@pytest.mark.parametrize("limit,reason", [(2, "size limit"), (3, "changed during read")])
+def test_structured_read_rejects_growth_after_initial_size_check(tmp_path, monkeypatch, limit, reason):
+    import os
+
+    from profiledock.structured_io import read_document
+
+    path = tmp_path / "profiles.json"
+    path.write_bytes(b"[]")
+    original = os.fstat
+
+    def grow(fd):
+        info = original(fd)
+        if os.path.samestat(info, path.stat()):
+            with path.open("ab") as writer:
+                writer.write(b" ")
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", grow)
+        with pytest.raises(OSError, match=reason):
+            read_document(path, limit)
+    assert path.read_bytes() == b"[] "
+
+
+def test_private_staging_cleanup_keeps_replacement_and_tolerates_absence(tmp_path):
+    from profiledock.fsops import cleanup_staging_file
+
+    path = tmp_path / "private.tmp"
+    path.write_bytes(b"original")
+    identity = path.lstat()
+    path.rename(tmp_path / "held")
+    cleanup_staging_file(path, identity)
+    path.write_bytes(b"another writer")
+    with pytest.raises(OSError, match="Private staging file may remain"):
+        cleanup_staging_file(path, identity)
+    assert path.read_bytes() == b"another writer"
+    assert (tmp_path / "held").read_bytes() == b"original"
