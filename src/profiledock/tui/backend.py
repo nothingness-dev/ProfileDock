@@ -982,7 +982,9 @@ def _screenshot(paths: DataPaths, profile: Profile, values: dict[str, object]) -
             raise BackendError(f"output directory does not exist: {out_path.parent}", "invalid_input")
     else:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        out_path = Path.cwd() / f"{profile.name}-{timestamp}.png"
+        from ..validation import capture_stem
+
+        out_path = Path.cwd() / f"{capture_stem(profile)}-{timestamp}.png"
     resolved_output = out_path.resolve()
     if resolved_output.is_relative_to(Path(profile.data_dir).resolve()):
         raise BackendError("Save the screenshot outside the profile's browser-data folder.", "invalid_input")

@@ -19,7 +19,7 @@ from ..process_manager import (
 from ..profile_manager import AmbiguousProfileError, ProfileManager, ProfileNotFoundError
 from ..redaction import display_url
 from ..storage import StorageError
-from ..validation import ValidationError, validate_cookie_url_filter, validate_url
+from ..validation import ValidationError, capture_stem, validate_cookie_url_filter, validate_url
 
 
 def _get_manager() -> ProfileManager:
@@ -420,7 +420,7 @@ def screenshot_command(
         profile = _get_manager().resolve(profile_id)
         if output is None:
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            output = Path(f"{profile.name}-{timestamp}.png")
+            output = Path(f"{capture_stem(profile)}-{timestamp}.png")
         output = _validate_capture_output(output.expanduser(), ".png", "screenshot")
         res = _send_capture_command(
             profile, cmd="screenshot", url=url, tab=tab, output=output, extra_args={"full_page": full_page}
@@ -500,7 +500,7 @@ def pdf_command(
         profile = _get_manager().resolve(profile_id)
         if output is None:
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            output = Path(f"{profile.name}-{timestamp}.pdf")
+            output = Path(f"{capture_stem(profile)}-{timestamp}.pdf")
         output = _validate_capture_output(output.expanduser(), ".pdf", "pdf")
         res = _send_capture_command(profile, cmd="pdf", url=url, tab=tab, output=output, extra_args={})
     except (

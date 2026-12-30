@@ -322,6 +322,23 @@ def validate_timestamp(timestamp_str: str, field_name: str) -> None:
         raise ValidationError(f"{field_name} must include a timezone offset")
 
 
+def capture_stem(profile: Profile) -> str:
+    """Keep portable display names, using the validated ID for unsafe filenames."""
+    from .redaction import terminal_text
+
+    name = profile.name
+    if (
+        name in {".", ".."}
+        or name.startswith(("-", "~"))
+        or any(c in '<>:"/\\|?*' for c in name)
+        or terminal_text(name) != name
+        or len(name.encode("utf-8", "replace")) > 220
+        or re.fullmatch(r"con|prn|aux|nul|(?:com|lpt)[1-9]", name.split(".")[0].rstrip(), re.I)
+    ):
+        return validate_path_component(profile.id)
+    return name
+
+
 def profile_name_key(name: str) -> str:
     """Portable uniqueness key. Selectors still use the original display name."""
     return unicodedata.normalize("NFC", name.strip().casefold())
