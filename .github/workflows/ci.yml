@@ -117,14 +117,11 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Run isolated live tests sequentially
         run: |
-          PROFILEDOCK_TEST_MANUAL_BROWSER=$(python - <<'PY'
-          from playwright.sync_api import sync_playwright
-          with sync_playwright() as pw:
-              print(pw.chromium.executable_path)
-          PY
-          )
+          # Use the runner's installed Chrome with its native sandbox for headed
+          # launches. Playwright still uses its own pinned Chromium revision.
+          export PROFILEDOCK_TEST_MANUAL_BROWSER=/opt/google/chrome/chrome
           test -x "$PROFILEDOCK_TEST_MANUAL_BROWSER"
-          export PROFILEDOCK_TEST_MANUAL_BROWSER
+          "$PROFILEDOCK_TEST_MANUAL_BROWSER" --version
           xvfb-run -a python -m pytest -m browser --require-browser -q -rs --junitxml=.tmp/live.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET

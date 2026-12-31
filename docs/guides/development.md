@@ -86,7 +86,11 @@ The isolated wheel check verifies both CLI versions against installed metadata,
 MCP discovery and the JSON listing of a synthetic Manual profile.
 Compatibility jobs test Python 3.10 and 3.14 on Linux plus Python 3.12 on Windows
 and macOS. These targets require verification on the corresponding runners.
-Ubuntu runs live tests sequentially under Xvfb to reduce browser contention.
+Ubuntu runs live tests sequentially under Xvfb. Headed Manual and Direct
+tests use the runner’s installed Chrome at `/opt/google/chrome/chrome` with
+its native sandbox. Playwright and headless Direct fixtures use the Chromium
+revision installed by Playwright. Check both installations when diagnosing
+early browser exits. A missing executable fails the job.
 The live job rejects skipped tests and empty reports. No job publishes packages
 or uploads profiles, test logs or coverage data.
 
