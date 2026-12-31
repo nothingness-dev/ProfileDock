@@ -22,7 +22,9 @@ markers and clean installs. Avoid copying a full environment freeze into this fi
 
 ## Local validation
 
-Run from the checkout with the virtual environment active.
+Run from the checkout with the virtual environment active. See the
+[installation guide](installation.md) for Python 3.10+ setup on Windows,
+macOS and Linux. No scratch directories need to be prepared.
 
 ```bash
 python -m ruff check
@@ -61,13 +63,27 @@ Required mode fails setup instead. An explicitly invalid executable, broken
 installation, crash, timeout or application exception needs investigation.
 The test extra is still required for the full suite, even without browser binaries.
 Use isolated test profiles and loopback pages. Never point fixtures at real data.
-Use separate basetemp and cache directories for concurrent pytest invocations.
+Each pytest invocation creates a private workspace under the checkout’s
+`.tmp/` directory before fixtures run. This keeps the cache and temporary
+profiles separate across concurrent and nested runs, including on Windows.
+Normal teardown removes that workspace. Legacy directories are left alone.
+If startup fails, verify that `.tmp` is a writable directory, not a file,
+symlink or junction. Check sync locks before retrying. Never delete a shared
+scratch directory to recover a single run.
+
+Explicit `--basetemp` and `-o cache_dir=...` overrides take precedence.
+Use distinct disposable paths for each run. Pytest can erase the contents
+of an explicit base path. Concurrent coverage and JUnit runs also need distinct
+report destinations. Keep browser runs sequential.
 Reproduce timing failures separately by node ID with the original timeout.
 
 ## GitHub Actions
 
 CI runs on main pushes, pull requests to main and manual dispatch. The Ubuntu
 Python 3.12 quality job runs static checks, wheel smoke tests and branch coverage.
+The source archive must include the test fixtures, setup files and docs.
+The isolated wheel check verifies both CLI versions against installed metadata,
+MCP discovery and the JSON listing of a synthetic Manual profile.
 Compatibility jobs test Python 3.10 and 3.14 on Linux plus Python 3.12 on Windows
 and macOS. These targets require verification on the corresponding runners.
 Ubuntu runs live tests sequentially under Xvfb to reduce browser contention.

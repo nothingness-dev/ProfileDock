@@ -7,7 +7,7 @@
 - Google Chrome or Chromium for the default Direct engine.
 - Playwright Chromium only when using the Playwright engine or browser integration tests.
 
-The base runtime depends on Typer and the Python standard library. Browser automation is optional.
+The base runtime uses Typer and Rich, plus tzdata on Windows. Browser automation is optional.
 
 ## Automated isolated setup
 
@@ -54,10 +54,10 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-For development:
+For development on Python 3.12 (omit the constraints on other supported versions):
 
 ```powershell
-pip install -r requirements-dev.lock
+python -m pip install -c requirements-dev.lock -e ".[dev]"
 ```
 
 For the Playwright engine:
@@ -78,10 +78,10 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-For development:
+For development on Python 3.12 (omit the constraints on other supported versions):
 
 ```bash
-pip install -r requirements-dev.lock
+python -m pip install -c requirements-dev.lock -e ".[dev]"
 ```
 
 For the Playwright engine:
