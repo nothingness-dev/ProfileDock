@@ -1,0 +1,4 @@
+include requirements.txt requirements-dev.lock scripts/setup_project.py
+include tests/conftest.py
+recursive-include tests/fixtures *.json
+recursive-include docs *.md

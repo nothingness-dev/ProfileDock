@@ -32,6 +32,23 @@ jobs:
       - run: python -m ruff format --check
       - run: python -m mypy
       - run: python -m build
+      - name: Verify source distribution test inputs
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import tarfile
+
+          archive, = Path("dist").glob("*.tar.gz")
+          with tarfile.open(archive) as source:
+              files = {Path(*Path(m.name).parts[1:]) for m in source if m.isfile()}
+          required = {Path(name) for name in (
+              "requirements.txt", "requirements-dev.lock", "scripts/setup_project.py", "tests/conftest.py"
+          )}
+          required.update(Path("tests/fixtures").rglob("*.json"))
+          required.update(Path("docs").rglob("*.md"))
+          if missing := required - files:
+              raise SystemExit(f"Missing source distribution files: {sorted(missing)}")
+          PY
       - name: Check core wheel outside the checkout
         run: |
           python -m venv "$RUNNER_TEMP/core"
@@ -39,11 +56,22 @@ jobs:
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           python -m pip check
-          profiledock --version
+          version=$(python -c "from importlib.metadata import version; print(version('profiledock'))")
+          test "$(profiledock --version)" = "profiledock $version"
+          test "$(python -m profiledock --version)" = "profiledock $version"
+          profiledock --help
           python -m profiledock --help
           python -c "from profiledock.mcp_server import list_tools; assert list_tools()"
           profiledock --data-root "$RUNNER_TEMP/data" create Demo --engine manual
-          profiledock --data-root "$RUNNER_TEMP/data" list --json
+          profiledock --data-root "$RUNNER_TEMP/data" list --json > "$RUNNER_TEMP/list.json"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path("list.json").read_text(encoding="utf-8"))
+          assert result["output_version"] == 1 and result["command"] == "list"
+          profile, = result["data"]
+          assert profile["name"] == "Demo" and profile["engine"] == "manual"
+          PY
       - run: python -m coverage run -m pytest -q -m "not browser"
       - run: python -m coverage report
       - run: python -m coverage xml
