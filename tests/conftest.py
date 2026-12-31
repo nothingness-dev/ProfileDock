@@ -159,3 +159,29 @@ def browser_prerequisites(request):
     params = getattr(getattr(request.node, "callspec", None), "params", {})
     if params.get("navigation_env") == "direct" and not executable.is_file():
         _missing_browser(request.config, "Missing full Chromium. Run python -m playwright install chromium")
+
+
+@pytest.fixture
+def linux_executable_stub():
+    """The simulated Linux search must see ELF even when pytest runs on Windows or macOS."""
+
+    def write(path):
+        path.write_bytes(b"\x7fELF")
+        path.chmod(0o755)
+
+    return write
+
+
+@pytest.fixture
+def patch_spawn():
+    """Replace only the target engine's Popen, keeping process probes such as /bin/ps real."""
+    import subprocess
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    def replace(engine, **kwargs):
+        local = SimpleNamespace(**vars(subprocess))
+        local.Popen = Mock(**kwargs)
+        return patch(f"profiledock.process.{engine}.subprocess", local)
+
+    return replace

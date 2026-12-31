@@ -198,12 +198,12 @@ def test_duplicate_launch_is_blocked_while_starting(tmp_path):
         start_controller(str(data_dir), tabs=1, headless=True)
 
 
-def test_failed_startup_rolls_back_all_runtime_artifacts(tmp_path):
+def test_failed_startup_rolls_back_all_runtime_artifacts(tmp_path, patch_spawn):
     data_dir = tmp_path / "abc123" / "browser-data"
     data_dir.mkdir(parents=True)
     stuck = _sleep_process()
     try:
-        with patch("profiledock.process_manager.subprocess.Popen", return_value=stuck):
+        with patch_spawn("playwright", return_value=stuck):
             with pytest.raises(BrowserLaunchError, match="timed out"):
                 start_controller(str(data_dir), tabs=1, headless=True, startup_timeout=0.5)
         assert stuck.poll() is not None

@@ -58,7 +58,7 @@ def test_retained_tab_generation(code):
     assert controller._generation_stale({"generation": previous})
 
 
-def test_tcp_only_endpoint(manager, monkeypatch):
+def test_tcp_only_endpoint(manager, monkeypatch, patch_spawn):
     p = manager.create("Listening", engine="direct")
     monkeypatch.setattr(mcp, "_get_manager", lambda: manager)
     executable = Path(os.sys.executable)
@@ -71,7 +71,7 @@ def test_tcp_only_endpoint(manager, monkeypatch):
             (Path(p.data_dir) / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser/demo\n")
             return Mock(pid=os.getpid(), poll=lambda: None)
 
-        with patch("profiledock.process.direct.subprocess.Popen", side_effect=spawn):
+        with patch_spawn("direct", side_effect=spawn):
             start_direct_chrome(p.data_dir, 1, executable_path=executable)
         report = mcp.MCPToolDispatcher().call_tool("profile_capabilities", dict(profile_id=p.id))
         assert report["browser_available"] and not report["automation_available"]

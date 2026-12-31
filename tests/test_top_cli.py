@@ -4,6 +4,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from profiledock.cli import EXIT_USER_ERROR, app
@@ -180,11 +182,15 @@ def test_top_stopped_profile_live_is_none():
     assert row["disk_total_bytes"] == 10000
 
 
-def test_top_help_lists_options():
-    result = runner.invoke(app, ["top", "--help"])
+@pytest.mark.parametrize(
+    "env", [{}, {"FORCE_COLOR": "1", "TERM": "xterm-256color"}], ids=["default", "color"]
+)
+def test_top_help_lists_options(env):
+    result = runner.invoke(app, ["top", "--help"], env=env)
     assert result.exit_code == 0
+    help_text = Text.from_ansi(result.output).plain
     for flag in ("--watch", "-w", "--interval", "-i", "--json"):
-        assert flag in result.output
+        assert flag in help_text
 
 
 def test_format_cpu_percent():

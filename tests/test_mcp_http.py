@@ -7,6 +7,7 @@ loopback.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import threading
@@ -345,7 +346,21 @@ def test_origin_allowlist_rejected_for_all_loopback_addresses(host: str) -> None
 
 
 @pytest.mark.parametrize("host", ["127.0.0.2", "127.1.2.3"])
-def test_all_ipv4_loopback_addresses_do_not_require_remote_flag(host: str) -> None:
+def test_all_ipv4_loopback_addresses_do_not_require_remote_flag(host: str, monkeypatch) -> None:
+    bind = MCPHTTPServer.server_bind
+
+    def bind_available_loopback(server):
+        assert server.server_address == (host, 0)
+        try:
+            bind(server)
+        except OSError as exc:
+            if exc.errno != errno.EADDRNOTAVAIL:
+                raise
+            # macOS may assign only 127.0.0.1. Policy has already checked the requested host.
+            server.server_address = ("127.0.0.1", 0)
+            bind(server)
+
+    monkeypatch.setattr(MCPHTTPServer, "server_bind", bind_available_loopback)
     server = MCPHTTPServer(host=host, port=0, token="t")
     try:
         assert server.loopback_bind is True

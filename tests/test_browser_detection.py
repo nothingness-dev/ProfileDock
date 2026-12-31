@@ -30,17 +30,17 @@ def test_browser_rows_cover_only_supported_families():
     assert labels == ["Google Chrome", "Chromium"]
 
 
-def test_preferred_alias_selects_requested_family(executable_stub, tmp_path):
+def test_preferred_alias_selects_requested_family(linux_executable_stub, tmp_path):
     chrome = tmp_path / "google-chrome"
     chromium = tmp_path / "chromium"
-    executable_stub(chrome)
-    executable_stub(chromium)
+    linux_executable_stub(chrome)
+    linux_executable_stub(chromium)
 
     def find_which(name):
         return {"google-chrome": str(chrome), "chromium": str(chromium)}.get(name)
 
     with (
-        patch("profiledock.browser_detection.sys.platform", "linux"),
+        patch("profiledock.browser_detection.sys", platform="linux"),
         patch("profiledock.browser_detection._BROWSER_ROWS", (("Google Chrome", ()), ("Chromium", ()))),
         patch("profiledock.browser_detection.shutil.which", side_effect=find_which),
     ):

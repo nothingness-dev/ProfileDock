@@ -764,13 +764,13 @@ def test_direct_launch_maps_urls_and_window_size(executable_stub, tmp_path):
     assert captured_args.count("about:blank") == 2
 
 
-def test_system_browser_preference_selects_requested_family(tmp_path, executable_stub):
+def test_system_browser_preference_selects_requested_family(tmp_path, linux_executable_stub):
     from profiledock.process_manager import _system_browser_executable
 
     chrome = tmp_path / "google-chrome"
     chromium = tmp_path / "chromium"
-    executable_stub(chrome)
-    executable_stub(chromium)
+    linux_executable_stub(chrome)
+    linux_executable_stub(chromium)
 
     def find_browser(name):
         if name == "google-chrome":
@@ -781,7 +781,7 @@ def test_system_browser_preference_selects_requested_family(tmp_path, executable
 
     fixed = tmp_path / "fixed-chromium"
     with (
-        patch("profiledock.browser_detection.sys.platform", "linux"),
+        patch("profiledock.browser_detection.sys", platform="linux"),
         patch(
             "profiledock.browser_detection._BROWSER_ROWS",
             (("Google Chrome", ()), ("Chromium", (str(fixed),))),
@@ -791,7 +791,7 @@ def test_system_browser_preference_selects_requested_family(tmp_path, executable
         assert _system_browser_executable("chrome") == chrome
         assert _system_browser_executable("chromium") == chromium
         assert _system_browser_executable("unsupported") is None
-        executable_stub(fixed)
+        linux_executable_stub(fixed)
         assert _system_browser_executable("chromium") == fixed
         assert _system_browser_executable() == chrome
         chrome.unlink()
@@ -821,7 +821,7 @@ def test_start_direct_chrome_operates_without_playwright(executable_stub, tmp_pa
             assert state["engine"] == "direct"
 
 
-def test_controller_spawn_detaches_into_its_own_process_group(tmp_path):
+def test_controller_spawn_detaches_into_its_own_process_group(tmp_path, patch_spawn):
 
     import subprocess
 
@@ -845,7 +845,7 @@ def test_controller_spawn_detaches_into_its_own_process_group(tmp_path):
         return DummyProcess()
 
     with (
-        patch("profiledock.process_manager.subprocess.Popen", side_effect=capture_popen),
+        patch_spawn("playwright", side_effect=capture_popen),
         patch("profiledock.process_manager._stop_process"),
     ):
         with pytest.raises(BrowserLaunchError):
@@ -1264,7 +1264,7 @@ def test_controller_rejects_redundant_launch_arguments():
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def test_controller_credentials_use_environment():
+def test_controller_credentials_use_environment(patch_spawn):
 
     from profiledock.process_manager import BrowserLaunchError, start_controller
 
@@ -1287,7 +1287,7 @@ def test_controller_credentials_use_environment():
         return DummyProcess()
 
     with (
-        patch("profiledock.process_manager.subprocess.Popen", side_effect=capture_popen),
+        patch_spawn("playwright", side_effect=capture_popen),
         patch("profiledock.process_manager._stop_process"),
     ):
         with pytest.raises(BrowserLaunchError):

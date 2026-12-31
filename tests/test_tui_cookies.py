@@ -319,7 +319,7 @@ async def test_changed_request_cannot_execute(tui, profiles, controller, change,
         form.query_one("#toggle-clear").value = True
         form.query_one("#field-domain").value = "one.test"
         form.submit()
-        await pilot.pause()
+        await until(pilot, lambda: tui.screen.query("#confirm-cancel"))
         assert tui._pending
         if change == "profile":
             form.query_one("#picker-profile").set_selection(second.id)

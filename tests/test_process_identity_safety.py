@@ -321,7 +321,7 @@ def test_close_preserves_unverified_playwright_orphan_state(tmp_path, closing, r
 
 @pytest.mark.parametrize("identity_available", [False, True])
 def test_owned_process_is_stopped_after_launch_failure_or_verified_close(
-    executable_stub, tmp_path, identity_available
+    executable_stub, tmp_path, identity_available, patch_spawn
 ):
     data_dir = tmp_path / "p1" / "browser-data"
     data_dir.mkdir(parents=True)
@@ -341,7 +341,7 @@ def test_owned_process_is_stopped_after_launch_failure_or_verified_close(
 
     try:
         with (
-            patch("profiledock.process.direct.subprocess.Popen", side_effect=spawn),
+            patch_spawn("direct", side_effect=spawn),
             patch("profiledock.process.direct._CDP_PORT_WAIT_SECONDS", 0),
         ):
             if identity_available:
