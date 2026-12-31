@@ -153,17 +153,22 @@ def _check_persistence(manager, engine):
     binary = os.environ.get("PROFILEDOCK_TEST_MANUAL_BROWSER")
     if not binary:
         pytest.skip("Set PROFILEDOCK_TEST_MANUAL_BROWSER to a test browser executable")
-    reports = queue.Queue()
+    reports = {step: queue.Queue() for step in ("initial", "reopen", "separate")}
+    requested = {step: threading.Event() for step in reports}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != "/":
+            step = self.path.removeprefix("/")
+            if step not in reports:
                 self.send_response(204)
                 self.end_headers()
-                if self.path.startswith("/report/"):
-                    reports.put(self.path)
+                parts = self.path.split("/")
+                if len(parts) == 5 and parts[1] == "report" and parts[2] in reports:
+                    reports[parts[2]].put("/".join(parts[3:]))
                 return
+            requested[step].set()
             self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "text/html")
             self.end_headers()
             self.wfile.write(b"""<title>Storage test</title><script>
@@ -171,7 +176,7 @@ def _check_persistence(manager, engine):
                 const cookie = document.cookie.includes('fixture=ok');
                 localStorage.setItem('fixture','ok');
                 document.cookie='fixture=ok; Max-Age=3600; SameSite=Lax';
-                fetch('/report/' + stored + '/' + cookie);
+                fetch('/report' + location.pathname + '/' + stored + '/' + cookie);
             </script>""")
 
         def log_message(self, *args):
@@ -179,21 +184,37 @@ def _check_persistence(manager, engine):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
         first = manager.create("Primary", engine=engine)
         second = manager.create("Separate", engine=engine)
+        if engine == "manual":
+            # Headed Chrome can wait for first-run UI before opening the test page.
+            # Seed only these fresh test directories, without adding Manual flags.
+            for profile in (first, second):
+                (Path(profile.data_dir) / "First Run").touch(exist_ok=False)
+        thread.start()
         try:
-            for profile, expected in [(first, "false/false"), (first, "true/true"), (second, "false/false")]:
+            for step, profile, expected in [
+                ("initial", first, "false/false"),
+                ("reopen", first, "true/true"),
+                ("separate", second, "false/false"),
+            ]:
                 start_direct_chrome(
                     profile.data_dir,
                     1,
                     executable_path=Path(binary),
                     manual=engine == "manual",
-                    start_urls=[url],
+                    start_urls=[url + step],
                 )
                 try:
-                    assert reports.get(timeout=10) == "/report/" + expected
+                    try:
+                        actual = reports[step].get(timeout=10)
+                    except queue.Empty:
+                        pytest.fail(
+                            f"{engine} {step}: missing storage report, "
+                            f"page requested={requested[step].is_set()}, status={get_status(profile.data_dir)}"
+                        )
+                    assert actual == expected, step
                     time.sleep(1)
                 finally:
                     close_controller(profile.data_dir, timeout=5)
