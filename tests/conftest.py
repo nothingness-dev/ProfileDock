@@ -1,10 +1,37 @@
 import io
 import json
+import stat
 import tarfile
+import tempfile
+from pathlib import Path
 
 import pytest
 
 from profiledock.profile_manager import ProfileManager
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Never give pytest a shared directory it could recursively clear."""
+    scratch = config.rootpath / ".tmp"
+    try:
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        info = scratch.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise pytest.UsageError(f"Expected a real directory at {scratch}")
+        run = tempfile.TemporaryDirectory(prefix="pt-", dir=scratch)
+    except OSError as exc:
+        raise pytest.UsageError(f"Cannot create private pytest workspace under {scratch}: {exc}") from exc
+    config.add_cleanup(run.cleanup)
+    workspace = Path(run.name)
+    if config.option.basetemp is None:
+        config.option.basetemp = str(workspace / "base")
+    # pytest expands environment variables when resolving cache_dir.
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    patch.setenv("PROFILEDOCK_PYTEST_RUN", workspace.name)
 
 
 @pytest.fixture(autouse=True)

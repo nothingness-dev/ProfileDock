@@ -56,12 +56,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 120
+asyncio_default_fixture_loop_scope = "function"
 # Project-local scratch root so runs never collide with a locked global
 # pytest-of-<user> directory (observed as WinError 5 on some Windows setups).
 # The cache lives under .tmp/ too: OneDrive sync locks .pytest_cache at the
 # repo root (WinError 5 when the cache provider writes nodeids).
-addopts = "--basetemp=.tmp/pytest --cache-clear"
-cache_dir = ".tmp/pytest-cache"
+# tests/conftest.py allocates a private directory before pytest creates its cache.
+cache_dir = ".tmp/$PROFILEDOCK_PYTEST_RUN/cache"
 markers = [
     "system_browser: uses PROFILEDOCK_TEST_MANUAL_BROWSER instead of Playwright",
     "browser: end-to-end tests that launch a real Chromium or Chrome process",
