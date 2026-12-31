@@ -151,6 +151,24 @@ def _stat_identity(info: os.stat_result) -> _FileStamp:
     )
 
 
+def _source_handle_stamp(handle: IO[bytes], path: Path, expected: _FileStamp, message: str) -> _FileStamp:
+    opened = _stat_identity(os.fstat(handle.fileno()))
+    if sys.platform == "win32":
+        # Windows path and handle APIs can report different mode/time metadata.
+        # Bind them by file ID, then compare each full stamp against its own view.
+        if (
+            not expected.inode
+            or not stat.S_ISREG(opened.mode)
+            or (opened.device, opened.inode, opened.size) != (expected.device, expected.inode, expected.size)
+            or _stat_identity(path.lstat()) != expected
+            or _is_link(path)
+        ):
+            raise BackupError(message)
+    elif opened != expected:
+        raise BackupError(message)
+    return opened
+
+
 @dataclass
 class _Inventory:
     files: dict[str, _FileStamp] = field(default_factory=dict)
@@ -352,14 +370,13 @@ def _recheck_contents(profile: Profile, inventory: _Inventory, manifest: dict[st
             ):
                 raise BackupError(message)
             with path.open("rb") as handle:
-                if _stat_identity(os.fstat(handle.fileno())) != expected:
-                    raise BackupError(message)
+                opened = _source_handle_stamp(handle, path, expected, message)
                 reader = _HashingFileReader(handle)
                 while reader.bytes_read < expected.size:
                     if not reader.read(min(1024 * 1024, expected.size - reader.bytes_read)):
                         raise BackupError(message)
                 if (
-                    _stat_identity(os.fstat(handle.fileno())) != expected
+                    _stat_identity(os.fstat(handle.fileno())) != opened
                     or reader.hexdigest != manifest["files"][relative]["sha256"]
                 ):
                     raise BackupError(message)
@@ -417,8 +434,7 @@ def _archive_profile(
             if _stat_identity(before) != inventory.files[rel_path]:
                 raise BackupError(changed_message)
             with fpath.open("rb") as handle:
-                if _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before):
-                    raise BackupError(changed_message)
+                opened = _source_handle_stamp(handle, fpath, inventory.files[rel_path], changed_message)
                 reader = _HashingFileReader(handle)
                 tar.addfile(tarinfo, reader)
                 checksum = reader.hexdigest
@@ -429,7 +445,7 @@ def _archive_profile(
                     raise BackupError(changed_message) from exc
                 if (
                     size != tarinfo.size
-                    or _stat_identity(os.fstat(handle.fileno())) != _stat_identity(before)
+                    or _stat_identity(os.fstat(handle.fileno())) != opened
                     or _stat_identity(after) != _stat_identity(before)
                 ):
                     raise BackupError(changed_message)

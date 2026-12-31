@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 import tarfile
 from pathlib import Path
 from unittest.mock import patch
@@ -614,15 +615,28 @@ def test_backup_rejects_file_changed_during_backup(tmp_path):
 def test_backup_rejects_file_deleted_during_backup(tmp_path):
     paths, p_data, profile = _profile_with_secret(tmp_path)
     out_archive = tmp_path / "out.tar.gz"
-    real_addfile = tarfile.TarFile.addfile
+    if sys.platform == "win32":
+        # Windows denies unlink while the source is open. Delete just before open.
+        original_open = Path.open
 
-    def deleting_addfile(self, tarinfo, fileobj=None):
-        result = real_addfile(self, tarinfo, fileobj)
-        if tarinfo.name.endswith("keep.txt"):
-            (p_data / "keep.txt").unlink()
-        return result
+        def deleting_open(path, *args, **kwargs):
+            if path == p_data / "keep.txt":
+                path.unlink()
+            return original_open(path, *args, **kwargs)
 
-    with patch.object(tarfile.TarFile, "addfile", deleting_addfile):
+        removal = patch.object(Path, "open", deleting_open)
+    else:
+        real_addfile = tarfile.TarFile.addfile
+
+        def deleting_addfile(self, tarinfo, fileobj=None):
+            result = real_addfile(self, tarinfo, fileobj)
+            if tarinfo.name.endswith("keep.txt"):
+                (p_data / "keep.txt").unlink()
+            return result
+
+        removal = patch.object(tarfile.TarFile, "addfile", deleting_addfile)
+
+    with removal:
         with pytest.raises(BackupError, match="changed during backup"):
             create_backup_archive([profile], paths, out_archive)
 
@@ -928,3 +942,65 @@ def test_archive_write_failure_keeps_destination_and_hides_internal_error(tmp_pa
         create_backup_archive([profile], paths, out, force=True)
     assert "synthetic-private-content" not in str(caught.value)
     assert out.read_bytes() == b"keep" and not list(tmp_path.glob(".backup_tmp_*"))
+
+
+def test_windows_source_handle_has_its_own_timestamp_view(tmp_path, monkeypatch):
+    """Simulate differing path/handle timestamps without losing the handle change check."""
+    import os
+    from types import SimpleNamespace
+
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    source = (root / "keep.txt").stat()
+    original = os.fstat
+    timestamp_delta = 1
+    changing = False
+
+    def handle_stat(fd):
+        nonlocal timestamp_delta
+        info = original(fd)
+        if not os.path.samestat(info, source):
+            return info
+        if changing:
+            timestamp_delta += 1
+        return SimpleNamespace(
+            st_dev=info.st_dev,
+            st_ino=info.st_ino,
+            st_mode=info.st_mode,
+            st_size=info.st_size,
+            st_mtime_ns=info.st_mtime_ns,
+            st_ctime_ns=source.st_ctime_ns + timestamp_delta,
+        )
+
+    monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(os, "fstat", handle_stat)
+    archive = tmp_path / "stable.tar.gz"
+    create_backup_archive([profile], paths, archive)
+    assert archive.exists()
+    changing = True
+    with pytest.raises(BackupError, match="changed during backup"):
+        create_backup_archive([profile], paths, tmp_path / "changed.tar.gz")
+    assert not (tmp_path / "changed.tar.gz").exists()
+
+
+def test_windows_source_rejects_different_handle_with_identical_contents(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from profiledock import backup
+
+    paths, root, profile = _profile_with_secret(tmp_path)
+    source = root / "keep.txt"
+    substitute = tmp_path / "substitute"
+    substitute.write_bytes(source.read_bytes())
+    original_open = Path.open
+
+    def redirect(path, *args, **kwargs):
+        return original_open(substitute if path == source else path, *args, **kwargs)
+
+    monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(Path, "open", redirect)
+    output = tmp_path / "out.tar.gz"
+    with pytest.raises(BackupError, match="changed during backup"):
+        create_backup_archive([profile], paths, output)
+    assert not output.exists()
