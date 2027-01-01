@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -22,10 +23,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def replace_with_retry(source: Path, target: Path, timeout: float = 2.0) -> None:
+def replace_with_retry(
+    source: Path, target: Path, timeout: float = 2.0, *, before_replace: Callable[[], None] | None = None
+) -> None:
     deadline = time.monotonic() + timeout
     poll_interval = 0.005
     while True:
+        if before_replace is not None:
+            before_replace()
         try:
             source.replace(target)
             return

@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from .state import (
     _valid_process_create_time,
     _valid_state,
     error_path,
+    require_current,
     state_path,
 )
 
@@ -131,6 +133,8 @@ def get_status(
                 ):
                     return "stopped"
                 return "stale"
+            if clean_stale and not channel.current(path, state):
+                return "error"
             if state.get("closing"):
                 if clean_stale:
                     _unlink_quietly(path)
@@ -152,6 +156,8 @@ def get_status(
             if _launcher_starting(state):
                 return "starting"
             if clean_stale and not effective:
+                if not channel.current(path, state):
+                    return "error"
                 _unlink_quietly(path)
                 return "stopped"
             return "stale"
@@ -175,10 +181,12 @@ def get_status(
                 ):
                     return "stale"
             if clean_stale:
+                if not channel.current(path, state):
+                    return "stale" if effective else "error"
                 if not _reap_recorded_browser(state, timeout=1.0):
                     return "error"
-                if effective and _read_state(path) != state:
-                    return "stale"
+                if not channel.current(path, state):
+                    return "stale" if effective else "error"
                 _unlink_quietly(path)
                 return "stopped" if state.get("closing") else "crashed"
             return "stale"
@@ -195,6 +203,8 @@ def get_status(
         browser_pid = int(state.get("browser_pid", 0) or 0)
         if browser_pid > 0 and not _is_matching_process_impl(browser_pid, state.get("browser_create_time")):
             if clean_stale and not effective:
+                if not channel.current(path, state):
+                    return "error"
                 _unlink_quietly(path)
                 return "crashed"
             return "stale"
@@ -234,16 +244,21 @@ def is_active_for_mutation(
     if not state:
         return os.path.lexists(path)
     profile_id = Path(data_dir).parent.name
+    original = state
     state = (
         _upgrade_legacy_state(path, state, profile_id, persist=False)
         if read_only
         else _upgrade_legacy_state(path, state, profile_id)
     )
+
+    def changed() -> bool:
+        return not channel.current(path, original if read_only else state)
+
     if state.get("engine") in ("direct", "manual"):
         if not _valid_direct_state(state, profile_id):
             return True
         pid = int(state.get("pid", -1))
-        return pid == 0 or _is_matching_process_impl(pid, state.get("process_create_time"))
+        return pid == 0 or _is_matching_process_impl(pid, state.get("process_create_time")) or changed()
     upgraded = dict(state)
     if not _valid_state(upgraded, profile_id):
         return True
@@ -258,7 +273,7 @@ def is_active_for_mutation(
         and browser_pid > 0
         and not _matching_impl(browser_pid, upgraded.get("browser_create_time"))
     ):
-        return False
+        return changed()
 
     if browser_pid > 0 and _matching_impl(browser_pid, upgraded.get("browser_create_time")):
         return True
@@ -266,6 +281,7 @@ def is_active_for_mutation(
         _alive_impl(controller_pid)
         or _controller_available_impl(upgraded)
         or (controller_pid <= 0 and _launcher_starting(upgraded))
+        or changed()
     )
 
 
@@ -279,15 +295,19 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
     from profiledock.process_manager import is_running as _is_running_impl
 
     path = state_path(data_dir, runtime_dir)
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("timeout must be finite and nonnegative")
     initial_state = _read_state(path)
     if path.exists() and not initial_state:
         raise ProfileRunningError(
             "profile running state is invalid; refusing to remove ambiguous state. "
             "Run 'profiledock doctor --repair' for diagnostics and verify session ownership."
         )
-    if initial_state:
-        initial_state = _upgrade_legacy_state(path, initial_state, Path(data_dir).parent.name)
-    if initial_state and initial_state.get("engine") in ("direct", "manual"):
+    if not initial_state:
+        raise ProfileRunningError("profile is not running", stopped=True)
+    initial_state = _upgrade_legacy_state(path, initial_state, Path(data_dir).parent.name)
+    require_current(path, initial_state)
+    if initial_state.get("engine") in ("direct", "manual"):
         if not _valid_direct_state(initial_state, Path(data_dir).parent.name):
             raise ProfileRunningError(
                 "profile running state is invalid; refusing to signal an unverified process"
@@ -305,11 +325,12 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
                 and _valid_process_create_time(actual_create_time)
                 and abs(actual_create_time - expected_create_time) >= 2.0
             ):
+                require_current(path, initial_state)
                 _unlink_quietly(path)
                 raise ProfileRunningError(
                     "profile process is not running (PID was reused by another process)", stopped=True
                 )
-    if initial_state and initial_state.get("engine") not in ("direct", "manual"):
+    if initial_state.get("engine") not in ("direct", "manual"):
         if not _valid_state(initial_state, Path(data_dir).parent.name):
             raise ProfileRunningError(
                 "profile running state is invalid; refusing unauthenticated controller access"
@@ -323,6 +344,7 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
         raw_browser_pid = initial_state.get("browser_pid")
         controller_pid = raw_controller_pid if type(raw_controller_pid) is int else 0
         if controller_pid > 0 and not _alive_impl(controller_pid) and not initial_state.get("closing"):
+            require_current(path, initial_state)
             if type(raw_browser_pid) is int and raw_browser_pid > 0:
                 stopped = _terminate_matching_process(
                     raw_browser_pid,
@@ -336,23 +358,13 @@ def close_controller(data_dir: str, timeout: float = 15, runtime_dir: Path | Non
                     raise BrowserLaunchError(
                         "browser process could not be stopped or verified; runtime state was retained"
                     )
+            require_current(path, initial_state)
             _unlink_quietly(path)
             raise ProfileRunningError("profile is not running", stopped=True)
     if not _is_running_impl(data_dir, runtime_dir):
         raise ProfileRunningError("profile is not running", stopped=True)
-    state = _read_state(path)
-    if not state:
-        raise ProfileRunningError("profile is not running", stopped=True)
-
-    if state.get("engine") in ("direct", "manual"):
-        _close_direct(path, state, timeout)
-        return
-
-    state = _upgrade_legacy_state(path, state, Path(data_dir).parent.name)
-    if not _valid_state(state, Path(data_dir).parent.name):
-        raise ProfileRunningError(
-            "profile running state is invalid; refusing unauthenticated controller access"
-        )
-    if state != initial_state:
-        raise ProfileRunningError("Controller session changed; check the current profile")
-    _close_playwright(path, state, timeout)
+    require_current(path, initial_state)
+    if initial_state.get("engine") in ("direct", "manual"):
+        _close_direct(path, initial_state, timeout)
+    else:
+        _close_playwright(path, initial_state, timeout)

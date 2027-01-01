@@ -474,8 +474,7 @@ def test_identity_loss_before_force_kill_prevents_second_signal(tmp_path, operat
     with (
         patch("profiledock.process_manager._alive", return_value=True),
         patch("profiledock.process_manager._is_matching_process", side_effect=[True, False]) as matching,
-        patch("profiledock.process_manager._atomic_private_json"),
-        patch("profiledock.process.identity.time.monotonic", side_effect=[0, 1]),
+        patch("profiledock.process.identity.time.monotonic", side_effect=range(10)),
         patch("profiledock.process_manager.subprocess.run") as signal,
         patch("profiledock.process.direct.os.kill") as single_signal,
         patch("profiledock.process.direct._signal_posix_process_group") as direct_signal,
@@ -517,3 +516,191 @@ def test_posix_group_signal_only_targets_a_group_leader(pgid):
         else:
             process_os.killpg.assert_not_called()
             process_os.kill.assert_called_once_with(1234, signal.SIGTERM)
+
+
+@pytest.mark.parametrize("engine", ["manual", "direct"])
+def test_close_rejects_session_replaced_during_status(tmp_path, engine):
+    data = tmp_path / "p1" / "browser-data"
+    path = write_state(data, direct_state("p1"))
+    replacement = direct_state("p1", pid=5252, engine=engine)
+
+    def replace(*args):
+        path.write_text(json.dumps(replacement))
+        return True
+
+    with (
+        patch("profiledock.process_manager._alive", return_value=False),
+        patch("profiledock.process_manager.is_running", side_effect=replace),
+        patch("profiledock.process.manager._close_direct") as close,
+        pytest.raises(ProfileRunningError, match="session changed"),
+    ):
+        close_controller(str(data))
+    close.assert_not_called()
+    assert json.loads(path.read_text()) == replacement
+
+
+def test_status_retains_session_replaced_during_probe(tmp_path):
+    data = tmp_path / "p1" / "browser-data"
+    path = write_state(data, direct_state("p1"))
+    replacement = direct_state("p1", pid=5252)
+
+    def replace(*args, **kwargs):
+        path.write_text(json.dumps(replacement))
+        return False
+
+    with patch("profiledock.process_manager._is_matching_process", side_effect=replace):
+        assert get_status(str(data)) == "error"
+    assert json.loads(path.read_text()) == replacement
+
+
+@pytest.mark.parametrize("stage", ["verify", "wait", "force"])
+def test_direct_close_retains_replacement_and_dialog(tmp_path, stage):
+    from profiledock.process.direct import _close_direct
+
+    state = direct_state("p1")
+    path = write_state(tmp_path / "p1" / "browser-data", state)
+    marker = path.with_name("pending-dialog.json")
+    replacement = direct_state("p1", pid=5252)
+
+    def replace():
+        path.write_text(json.dumps(replacement))
+        marker.write_text("replacement")
+        return True
+
+    with (
+        patch("profiledock.process_manager._alive", side_effect=[True, stage == "force", False, False]),
+        patch(
+            "profiledock.process_manager._is_matching_process",
+            side_effect=lambda *a, **kw: replace() if stage == "verify" else True,
+        ),
+        patch("profiledock.process.direct.os.kill", side_effect=lambda *a: replace()) as term,
+        patch(
+            "profiledock.process.direct.subprocess.run", side_effect=lambda *a, **kw: replace()
+        ) as taskkill,
+        patch("profiledock.process.direct._signal_posix_process_group") as force,
+        pytest.raises(ProfileRunningError, match="session changed"),
+    ):
+        _close_direct(path, state, timeout=0)
+    assert term.call_count + taskkill.call_count == int(stage != "verify")
+    force.assert_not_called()
+    assert json.loads(path.read_text()) == replacement
+    assert marker.read_text() == "replacement"
+
+
+def test_unrepresentable_launcher_time_is_invalid(tmp_path):
+    data = tmp_path / "p1" / "browser-data"
+    state = dict(
+        protocol_version=2,
+        engine="playwright",
+        profile_id="p1",
+        controller_pid=0,
+        controller_started_at=datetime.now(timezone.utc).isoformat(),
+        port=0,
+        token="x" * 32,
+        tabs=1,
+        status="starting",
+        launcher_pid=4242,
+        launcher_create_time=10**400,
+    )
+    path = write_state(data, state)
+    assert get_status(str(data)) == "error"
+    assert json.loads(path.read_text()) == state
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_manual_launch_preserves_replaced_starting_record(executable_stub, tmp_path, failed):
+    data = tmp_path / "p1" / "browser-data"
+    data.mkdir(parents=True)
+    executable = tmp_path / "chrome.exe"
+    executable_stub(executable)
+    replacement = direct_state("p1", pid=5252)
+    path = state_path(str(data))
+    process = SimpleNamespace(pid=4242)
+
+    def spawn(*args, **kwargs):
+        path.write_text(json.dumps(replacement))
+        if failed:
+            raise OSError("startup failed")
+        return process
+
+    with (
+        patch("profiledock.process_manager.subprocess.Popen", side_effect=spawn),
+        patch("profiledock.process_manager._get_process_create_time", return_value=100.0),
+        patch("profiledock.process_manager._stop_process") as stop,
+        pytest.raises(BrowserLaunchError),
+    ):
+        start_direct_chrome(str(data), 1, executable_path=executable, manual=True)
+    assert json.loads(path.read_text()) == replacement
+    assert not error_path(str(data)).exists()
+    if failed:
+        stop.assert_not_called()
+    else:
+        stop.assert_called_once_with(process)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_session_replaced_during_mutation_check_blocks_changes(tmp_path, read_only):
+    data = tmp_path / "p1" / "browser-data"
+    path = write_state(data, direct_state("p1"))
+    replacement = direct_state("p1", pid=5252)
+
+    def replace(*args, **kwargs):
+        path.write_text(json.dumps(replacement))
+        return False
+
+    with patch("profiledock.process_manager._is_matching_process", side_effect=replace):
+        assert is_active_for_mutation(str(data), read_only=read_only)
+    assert json.loads(path.read_text()) == replacement
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_shutdown_publication_failure_never_signals(tmp_path, replaced):
+    from profiledock.process.direct import _close_direct
+
+    state = direct_state("p1")
+    path = write_state(tmp_path / "p1" / "browser-data", state)
+    replacement = direct_state("p1", pid=5252)
+
+    def fail_publish(source, target):
+        if replaced:
+            path.write_text(json.dumps(replacement))
+            raise PermissionError("locked")
+        raise OSError("read only")
+
+    with (
+        patch("profiledock.process_manager._alive", side_effect=[True, False, False]),
+        patch("profiledock.process_manager._is_matching_process", return_value=True),
+        patch.object(Path, "replace", fail_publish),
+        patch("profiledock.process.direct.os.kill") as term,
+        patch("profiledock.process.direct.subprocess.run") as taskkill,
+        pytest.raises(ProfileRunningError if replaced else BrowserLaunchError),
+    ):
+        _close_direct(path, state, timeout=0)
+    term.assert_not_called()
+    taskkill.assert_not_called()
+    assert json.loads(path.read_text()) == (replacement if replaced else state)
+    assert not list(path.parent.glob(".*.tmp"))
+
+
+def test_legacy_upgrade_respects_runtime_replacement(tmp_path):
+    from profiledock.process import state
+
+    legacy = direct_state("p1", protocol_version=1)
+    path = write_state(tmp_path / "p1" / "browser-data", legacy)
+    replacement = direct_state("p1", pid=5252)
+    publish = state._atomic_private_json
+
+    def replace(*args, **kwargs):
+        path.write_text(json.dumps(replacement))
+        publish(*args, **kwargs)
+
+    with patch("profiledock.process_manager._atomic_private_json", side_effect=replace):
+        assert get_status(str(tmp_path / "p1" / "browser-data")) == "error"
+    assert json.loads(path.read_text()) == replacement
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf")])
+def test_nonfinite_close_timeout_rejected_before_lookup(tmp_path, timeout):
+    with patch("profiledock.process.manager._read_state") as read, pytest.raises(ValueError, match="finite"):
+        close_controller(str(tmp_path / "p1" / "browser-data"), timeout=timeout)
+    read.assert_not_called()

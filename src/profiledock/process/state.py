@@ -7,11 +7,13 @@ from pathlib import Path
 from typing import Any, TypeGuard
 from uuid import uuid4
 
+from ..data_root import _is_link
 from ..fsops import cleanup_staging_file, verify_staging_file
 from ..fsops import replace_with_retry as _replace_with_retry
 from ..fsops import write_all as _write_all
 from ..redaction import redact_sensitive_data
 from ..structured_io import STATE_LIMIT, parse_document, read_document
+from .errors import ProfileRunningError
 
 _MAX_ERROR_BYTES = 4096
 RUNNING_STATE_PROTOCOL_VERSION = 2
@@ -95,7 +97,19 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _atomic_private_bytes(path: Path, payload: bytes) -> None:
+StateDict = dict[str, Any]
+
+
+def current(path: Path, state: StateDict) -> bool:
+    return not _is_link(path) and not _is_link(path.parent) and _read_state(path) == state
+
+
+def require_current(path: Path, state: StateDict) -> None:
+    if not current(path, state):
+        raise ProfileRunningError("Browser session changed. Check the current profile.")
+
+
+def _atomic_private_bytes(path: Path, payload: bytes, *, expected: StateDict | None = None) -> None:
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     identity = None
     fd = None
@@ -109,7 +123,12 @@ def _atomic_private_bytes(path: Path, payload: bytes) -> None:
         fd = None
         verify_staging_file(temporary, identity)
         os.chmod(temporary, 0o600)
-        _replace_with_retry(temporary, path)
+
+        def check_owner() -> None:
+            if expected is not None:
+                require_current(path, expected)
+
+        _replace_with_retry(temporary, path, before_replace=check_owner)
         identity = None
     finally:
         if fd is not None:
@@ -120,14 +139,11 @@ def _atomic_private_bytes(path: Path, payload: bytes) -> None:
         cleanup_staging_file(temporary, identity)
 
 
-def _atomic_private_json(path: Path, value: dict[str, Any]) -> None:
+def _atomic_private_json(path: Path, value: dict[str, Any], *, expected: StateDict | None = None) -> None:
     payload = json.dumps(value).encode("utf-8")
     if len(payload) > STATE_LIMIT:
         raise OSError("runtime record exceeds size limit")
-    _atomic_private_bytes(path, payload)
-
-
-StateDict = dict[str, Any]
+    _atomic_private_bytes(path, payload, expected=expected)
 
 
 def _valid_process_create_time(value: object) -> TypeGuard[int | float]:
@@ -182,11 +198,7 @@ def _valid_state(value: StateDict, profile_id: str | None = None) -> bool:
     if (
         "launcher_create_time" in value
         and value["launcher_create_time"] is not None
-        and (
-            type(value["launcher_create_time"]) not in (int, float)
-            or not math.isfinite(value["launcher_create_time"])
-            or value["launcher_create_time"] <= 0
-        )
+        and not _valid_process_create_time(value["launcher_create_time"])
     ):
         return False
     if "closing" in value and type(value["closing"]) is not bool:
@@ -298,8 +310,8 @@ def _upgrade_legacy_state(
 
         from profiledock.process_manager import _atomic_private_json as _atomic_private_json_impl
 
-        _atomic_private_json_impl(path, upgraded)
-    except OSError:
+        _atomic_private_json_impl(path, upgraded, expected=value)
+    except (OSError, ProfileRunningError):
         return value
     return upgraded
 

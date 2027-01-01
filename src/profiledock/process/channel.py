@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from ..data_root import _is_link
-from .state import StateDict, _read_state, _valid_process_create_time
+from .state import StateDict, _valid_process_create_time
+from .state import current as current
 
 MAX_SECONDS = 3600
 _deadline: ContextVar[float | None] = ContextVar("controller_deadline", default=None)
@@ -122,10 +122,6 @@ def server_context() -> tuple[ssl.SSLContext, str]:
             )
         ctx.load_cert_chain(path)
     return ctx, cert.fingerprint(hashes.SHA256()).hex()
-
-
-def current(path: Path, state: StateDict) -> bool:
-    return not _is_link(path) and not _is_link(path.parent) and _read_state(path) == state
 
 
 def connect(state: StateDict, deadline: float, path: Path | None = None) -> ssl.SSLSocket:
