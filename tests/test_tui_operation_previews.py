@@ -49,6 +49,22 @@ async def wait_for(pilot, condition):
     assert condition(), "TUI did not reach the expected state"
 
 
+async def click_ready(tui, pilot, selector):
+    def ready():
+        button = tui.screen.query(selector).first() if tui.screen.query(selector) else None
+        return (
+            button is not None
+            and not button.disabled
+            and not button.has_class("-active")
+            and button.region.area > 0
+            and tui.get_widget_at(*button.region.center)[0] is button
+        )
+
+    await wait_for(pilot, ready)
+    button = tui.screen.query_one(selector)
+    assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
+
+
 def preview_text(tui):
     return str(tui.query_one("#output-body").content)
 
@@ -246,23 +262,21 @@ async def test_restore_preview_keeps_confirmation_and_returns_to_form(tmp_path, 
         form = await open_form(tui, pilot, "u")
         form.query_one("#field-archive").value = str(archive)
         before = snapshot(tmp_path)
-        await pilot.click("#form-dry-run")
+        await click_ready(tui, pilot, "#form-dry-run")
         await wait_for(pilot, lambda: "Create Imported" in preview_text(tui))
         assert snapshot(tmp_path) == before
 
-        await pilot.click("#operation-preview-continue")
-        await wait_for(pilot, lambda: tui.screen.query("#confirm-ok"))
-        await pilot.click("#confirm-cancel")
+        await click_ready(tui, pilot, "#operation-preview-continue")
+        await click_ready(tui, pilot, "#confirm-cancel")
         await wait_for(pilot, lambda: tui._pending is None)
-        await pilot.click("#operation-preview-back")
+        await click_ready(tui, pilot, "#operation-preview-back")
         assert form.query_one("#field-archive").value == str(archive)
         assert snapshot(tmp_path) == before
 
-        await pilot.click("#form-dry-run")
+        await click_ready(tui, pilot, "#form-dry-run")
         await wait_for(pilot, lambda: "Ready" in preview_text(tui))
-        await pilot.click("#operation-preview-continue")
-        await wait_for(pilot, lambda: tui.screen.query("#confirm-ok"))
-        await pilot.click("#confirm-ok")
+        await click_ready(tui, pilot, "#operation-preview-continue")
+        await click_ready(tui, pilot, "#confirm-ok")
         await wait_for(pilot, lambda: "Restore completed" in preview_text(tui))
         imported = manager.resolve(profile.id)
         assert (paths.profiles_dir / imported.id / "browser-data" / "marker.txt").read_bytes() == (
