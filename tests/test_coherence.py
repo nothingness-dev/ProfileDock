@@ -401,3 +401,33 @@ def test_invalid_observation(data_root, monkeypatch):
     dispatcher = MCPToolDispatcher()
     assert dispatcher.call_tool("profile_coherence", {"profile_id": profile.id}) == data
     assert dispatcher.read_resource(profile.id, "coherence-report") == data
+
+
+@pytest.mark.parametrize("command,option", [("proxy-test", "--write"), ("coherence", "--fix")])
+@pytest.mark.parametrize(
+    "field,value", [("proxy", "http://127.0.0.1:19090"), ("timezone", "Europe/Paris"), ("locale", "fr-FR")]
+)
+def test_lookup_does_not_overwrite_concurrent_edit(data_root, monkeypatch, command, option, field, value):
+    manager = ProfileManager(data_root)
+    profile = manager.create("Conflict", engine="direct")
+    manager.update_launch_config(profile.id, proxy="http://127.0.0.1:18080")
+    saved = []
+
+    def lookup(*args, **kwargs):
+        manager.update_launch_config(profile.id, **{field: value})
+        saved.append(data_root.profiles_file.read_bytes())
+        if command == "proxy-test":
+            return dict(ok=True, exit_ip="127.0.0.1", timezone="Asia/Tokyo", locale="ja-JP", latency_ms=1)
+        return check_coherence(
+            **kwargs,
+            opener=FakeOpener(
+                {e: _payload_response(JP_PAYLOAD) for e in check_coherence.__globals__["GEO_ENDPOINTS"]}
+            ),
+        )
+
+    target = "proxy_test.proxy_test" if command == "proxy-test" else "coherence.check_coherence"
+    monkeypatch.setattr("profiledock." + target, lookup)
+    result = runner.invoke(app, [command, profile.id, option])
+    assert result.exit_code == 1, result.output
+    assert "changed" in result.output
+    assert saved == [data_root.profiles_file.read_bytes()]

@@ -222,7 +222,7 @@ def proxy_test_command(
         if not updates:
             fail("no timezone/locale suggestion available to write")
         try:
-            manager.update_launch_config(profile_to_write, **updates)
+            manager.apply_egress_suggestion(profile_to_write, **updates)
         except (ProfileNotFoundError, StorageError, ValidationError, ValueError) as exc:
             fail_exception(exc)
         written = ", ".join(f"{k}={v}" for k, v in updates.items())

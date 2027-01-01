@@ -325,6 +325,27 @@ class ProfileManager:
         profile = self.resolve(identifier)
         return profile.launch_config or LaunchConfig()
 
+    def apply_egress_suggestion(self, profile: Profile, **updates: str) -> Profile:
+        """Compare the lookup inputs and destinations under the metadata lock."""
+        if not updates.keys() <= {"locale", "timezone"}:
+            raise ValueError("Invalid egress suggestion")
+
+        def update(current: Profile) -> LaunchConfig:
+            config = current.launch_config or LaunchConfig()
+            previous = profile.launch_config or LaunchConfig()
+            if any(
+                getattr(previous, field) != getattr(config, field)
+                for field in ("proxy", "timezone", "locale")
+            ):
+                raise ProfileChangedError("Preset changed during lookup. Review it and retry.")
+            return replace(
+                config,
+                timezone=updates.get("timezone", config.timezone),
+                locale=updates.get("locale", config.locale),
+            )
+
+        return self.edit_launch_config(profile.id, update, expected=profile.identity)
+
     def update_launch_config(self, identifier: str | Profile, **kwargs: Any) -> Profile:
         profile = self._target(identifier)
 

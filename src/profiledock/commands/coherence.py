@@ -87,7 +87,7 @@ def coherence_command(
             updates["locale"] = report.suggested_locale
         try:
             if updates:
-                manager.update_launch_config(profile, **updates)
+                manager.apply_egress_suggestion(profile, **updates)
         except (ProfileNotFoundError, StorageError, ValidationError, ValueError) as exc:
             fail_exception(exc)
         fix_applied = bool(updates)

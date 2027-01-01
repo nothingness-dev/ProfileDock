@@ -197,3 +197,11 @@ PROFILEDOCK_NON_INTERACTIVE=1 profiledock launch Work --tabs 3
 ```
 
 Truthy environment values are `1`, `true`, `yes`, and `on`. Missing tab counts and confirmations fail instead of prompting. Automation should provide `--yes` for destructive operations and `--json` for machine output.
+
+### Concurrent preset edits during a lookup
+
+`proxy-test --write` and `coherence --fix` check the saved proxy, timezone
+and locale again under the metadata lock before applying suggestions.
+If any of these values changed during the lookup, review the current
+preset and repeat the lookup if appropriate. Other preset changes, such
+as the default tab count, are preserved.
