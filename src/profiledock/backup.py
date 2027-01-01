@@ -22,6 +22,7 @@ from .process_manager import is_active_for_mutation
 from .restore import MAX_MEMBER_SIZE_BYTES, MAX_TOTAL_EXTRACT_BYTES, ArchiveProfileResult
 from .version import __version__
 
+_PUBLISH_WITH_RENAME = os.name == "nt"
 BACKUP_ARCHIVE_SCHEMA_VERSION = restore.LEGACY_ARCHIVE_VERSION  # Default for untagged selections.
 
 # Encrypted backups wrap the standard .tar.gz payload in a self-describing
@@ -683,7 +684,7 @@ class _BackupStage:
         try:
             if force:
                 self.path.replace(output)
-            elif sys.platform == "win32":
+            elif _PUBLISH_WITH_RENAME:
                 self.path.rename(output)
             else:
                 os.link(self.path, output)
@@ -695,7 +696,7 @@ class _BackupStage:
             raise BackupError("could not publish backup archive. Check destination permissions.") from exc
 
         self.published = True
-        if not force and sys.platform != "win32":
+        if not force and not _PUBLISH_WITH_RENAME:
             try:
                 if not self.owns_path():
                     raise OSError("staging identity changed")

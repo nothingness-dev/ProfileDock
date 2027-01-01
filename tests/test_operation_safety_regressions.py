@@ -118,7 +118,7 @@ def test_backup_does_not_replace_file_created_at_publication(tmp_path, monkeypat
     env = environment(tmp_path / "data")
     output = tmp_path / "out.tar.gz"
     if publication == "posix_link":
-        monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(backup, "_PUBLISH_WITH_RENAME", False)
     if publication == "native" and sys.platform == "win32":
         original = Path.rename
 
@@ -170,7 +170,7 @@ def test_concurrent_backups_without_force_have_one_winner(tmp_path, monkeypatch)
 def test_unsupported_exclusive_publication_never_falls_back_to_replacement(tmp_path, monkeypatch):
     env = environment(tmp_path / "data")
     output = tmp_path / "out.tar.gz"
-    monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(backup, "_PUBLISH_WITH_RENAME", False)
 
     def unsupported(*args):
         raise OSError(errno.EOPNOTSUPP, "hard links unavailable")
@@ -186,7 +186,7 @@ def test_unsupported_exclusive_publication_never_falls_back_to_replacement(tmp_p
 def test_publication_cleanup_preserves_original_error_and_published_archive(tmp_path, monkeypatch, conflict):
     env = environment(tmp_path / "data")
     output = tmp_path / "out.tar.gz"
-    monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(backup, "_PUBLISH_WITH_RENAME", False)
     original_unlink, original_link = Path.unlink, backup.os.link
 
     def cannot_remove(temporary, *args, **kwargs):
