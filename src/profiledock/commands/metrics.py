@@ -1,4 +1,5 @@
 import json
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -124,7 +125,7 @@ def top_command(
     """
     from ..cli import runtime_path
 
-    if interval <= 0:
+    if not math.isfinite(interval) or interval <= 0:
         fail("interval must be greater than 0")
     try:
         profiles, _single = _resolve_profiles(profile_id)

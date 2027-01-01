@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -251,7 +252,7 @@ def status_command(
     """
     from ..cli import _render_table, get_status, runtime_path
 
-    if watch and interval <= 0:
+    if watch and (not math.isfinite(interval) or interval <= 0):
         fail("interval must be greater than 0")
     if watch and json_output:
         fail(
@@ -459,7 +460,7 @@ def launch_command(
     """
     from ..cli import runtime_path, start_controller, start_direct_chrome
 
-    if wait_timeout <= 0:
+    if not math.isfinite(wait_timeout) or wait_timeout <= 0:
         fail("wait timeout must be greater than 0")
     if dry_run:
         from ..capabilities import preview_launch
@@ -770,7 +771,7 @@ def close_command(
     """
     from ..cli import close_controller, runtime_path
 
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         fail("timeout must be greater than 0")
     if all_profiles and profile_id is not None:
         fail("cannot specify both a profile identifier and --all")

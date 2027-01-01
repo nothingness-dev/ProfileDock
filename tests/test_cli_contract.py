@@ -205,3 +205,23 @@ def test_confirmation_decline_aborts_without_deleting(tmp_path):
     assert result.exit_code == EXIT_USER_ERROR
     listed = runner.invoke(app, ["--data-root", str(tmp_path), "list", "--json"])
     assert len(json.loads(listed.stdout)["data"]) == 1
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["launch", "TimeCheck", "--dry-run", "--tabs", "1", "--wait-timeout"],
+        ["close", "TimeCheck", "--timeout"],
+        ["status", "--watch", "--json", "--interval"],
+        ["top", "--json", "--interval"],
+    ],
+)
+def test_nonfinite_durations_rejected_before_dispatch(tmp_path, args, value):
+    root = ["--data-root", str(tmp_path / "profiles")]
+    assert runner.invoke(app, [*root, "create", "TimeCheck", "--engine", "manual"]).exit_code == 0
+    with patch("profiledock.cli.close_controller") as close:
+        result = runner.invoke(app, [*root, *args, value])
+    close.assert_not_called()
+    assert result.exit_code == EXIT_USER_ERROR, result.output
+    assert "must be" in result.output

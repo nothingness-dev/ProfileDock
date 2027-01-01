@@ -11,6 +11,10 @@ profiledock doctor
 
 Use `--json` on supported commands for automation. Human output may improve without notice; JSON follows the versioned contract.
 
+Use positive finite seconds for launch and close timeouts and for
+status watch and top refresh intervals. Values such as `nan` and `inf`
+are rejected before dispatch.
+
 ## Runtime status
 
 After closing a browser window, check whether another window or a background
@@ -34,6 +38,12 @@ profile location and process evidence again before reporting an external
 exit. A reused PID, an older record or missing identity evidence may need
 manual review. Windows permissions and platform differences in process
 creation times can limit verification. Do not remove runtime files by hand.
+
+If the session changes during a close, refresh status before deciding
+whether to close the new session. A close request targets the original
+session. If Manual or Direct cannot save the closing record, check the
+runtime directory permissions and available disk space. The browser
+may still be running. Avoid deleting runtime records to force a retry.
 
 Manual and Direct track the browser process. Manual status never starts
 automation or opens a debugging connection. For Playwright, a leftover
