@@ -3,6 +3,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -94,6 +95,7 @@ class Connection:
     def __init__(self, payload):
         self.payload = payload
         self.response = b""
+        self.replied = threading.Event()
 
     def __enter__(self):
         return self
@@ -109,14 +111,25 @@ class Connection:
 
     def sendall(self, payload):
         self.response = payload
+        self.replied.set()
 
 
 class Server:
     def __init__(self, connections):
-        self.connections = iter(connections)
+        self.connections = connections
+        self.pending = iter(connections)
+        self.closed = threading.Event()
 
     def accept(self):
-        return next(self.connections), None
+        connection = next(self.pending, None)
+        if connection is None:
+            # An idle listener stays open while the final request is in flight.
+            self.closed.wait(3)
+            raise OSError("Test listener closed")
+        return connection, None
+
+    def close(self):
+        self.closed.set()
 
 
 def _serve_framed(server, context, token):
@@ -125,6 +138,9 @@ def _serve_framed(server, context, token):
     # In-memory protocol doubles already supply decoded application frames.
     with patch.object(channel, "accept", side_effect=lambda conn, ctx: (conn, channel.deadline_after(3))):
         _wait_for_close(server, context, token)
+        # Shutdown is acknowledged by a worker after admission has stopped.
+        for connection in server.connections:
+            assert connection.replied.wait(3), "Missing controller reply"
 
 
 def test_close_protocol_rejects_oversized_commands():
