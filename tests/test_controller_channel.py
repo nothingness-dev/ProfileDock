@@ -94,7 +94,23 @@ def test_pending_command(endpoint, monkeypatch, reason):
 
     monkeypatch.setattr(controller.queue.Queue, "put", observe)
 
+    if reason == "shutdown":
+        send = controller._send_line
+        stopped_at_ack = []
+
+        def observe_ack(connection, payload):
+            stopped_at_ack.append(stop_event.is_set())
+            send(connection, payload)
+
+        monkeypatch.setattr(controller, "_send_line", observe_ack)
+
+    startup_entered = threading.Event()
+    stop_event = None
+
     def startup(stop):
+        nonlocal stop_event
+        stop_event = stop
+        startup_entered.set()
         release.wait(5)
         return []
 
@@ -113,6 +129,7 @@ def test_pending_command(endpoint, monkeypatch, reason):
 
     thread.start()
     try:
+        assert startup_entered.wait(2)
         until = channel.deadline_after(3)
         with channel.connect(state, until) as client:
             client.sendall(ipc._encode_controller_command("tabs", {}, token))
@@ -129,6 +146,7 @@ def test_pending_command(endpoint, monkeypatch, reason):
                 replaced.set()
             elif reason == "shutdown":
                 close()
+                assert stopped_at_ack == [True]
             release.set()
             if client.fileno() != -1:
                 client.settimeout(3)

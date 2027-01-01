@@ -710,6 +710,13 @@ def _wait_for_close(
     failures: list[dict[str, Any]] = []
     workers: list[threading.Thread] = []
 
+    def acknowledge_close(connection: socket.socket, response: bytes) -> None:
+        # Stop admitting work before the caller can observe a successful close.
+        with admission:
+            shutdown.set()
+            command_queue.put(None)
+        _send_line(connection, response)
+
     def serve(connection: socket.socket) -> None:
         try:
             connection, deadline = transport.accept(connection, tls)
@@ -790,9 +797,7 @@ def _wait_for_close(
                 if time.monotonic() >= deadline or not active():
                     _close_quietly(connection)
                     return
-                _send_line(connection, b'{"status":"ok"}\n')
-                shutdown.set()
-                command_queue.put(None)
+                acknowledge_close(connection, b'{"status":"ok"}\n')
                 return
 
             with admission:
@@ -817,9 +822,7 @@ def _wait_for_close(
         elif matched.startswith("probe:"):
             _send_line(connection, b"ok\n")
         else:
-            _send_line(connection, b"ok\n")
-            shutdown.set()
-            command_queue.put(None)
+            acknowledge_close(connection, b"ok\n")
 
     def listener() -> None:
         while not shutdown.is_set():
